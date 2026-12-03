@@ -312,6 +312,17 @@ def test_silence_has_no_range_rather_than_an_undefined_one():
     assert loudness_range(np.zeros(48000 * 5), 48000) == 0.0
 
 
+@pytest.mark.parametrize("samples", [16000, 46400, 47999])
+def test_a_clip_under_3_s_has_its_range_refused_by_name(samples):
+    y = 0.3 * np.sin(2 * np.pi * 220 * np.arange(samples) / 16000)
+    with pytest.raises(kudio.FeatureError) as caught:
+        loudness_range(y, 16000)
+    assert str(caught.value) == (f"loudness_range(): needs at least 3 s (48000 samples at "
+                                 f"16000 Hz), what one short-term measurement spans, and "
+                                 f"got {samples / 16000:g} s ({samples} samples)")
+    assert loudness_range(np.zeros(48000), 16000) == 0.0
+
+
 def test_a_stray_bang_does_not_set_the_range():
     """The percentiles are the whole reason it is 10-to-95 and not min-to-max."""
     sr = 48000
@@ -420,16 +431,39 @@ def test_a_corrupt_clip_is_not_measured_as_silence():
             normalize_lufs(y, sr)
 
 
+def test_a_clip_too_short_to_measure_keeps_the_words_kudiostudio_reads(tmp_path):
+    """KudioStudio 2.4's tools/batch.py tells a file too short to measure by
+    "loudness() needs at least" in the reason convert_folder records for it,
+    and normalize_lufs() said only its own name."""
+    short = 0.1 * np.ones(3000)
+    from kudio.core.loudness import TOO_SHORT
+    assert TOO_SHORT == "loudness() needs at least"
+    for call, name in ((lambda: kudio.normalize_lufs(short, 16000), 'normalize_lufs'),
+                       (lambda: kudio.match_loudness(short, 0.1 * np.ones(16000), 16000),
+                        'match_loudness')):
+        with pytest.raises(kudio.FeatureError) as caught:
+            call()
+        assert str(caught.value).startswith(f"{name}(): loudness() needs at least 0.400 s ")
+    (tmp_path / "in").mkdir()
+    kudio.save_wave(tmp_path / "in" / "short.wav", short, 16000)
+    result = kudio.convert_folder(tmp_path / "in", tmp_path / "out", lufs=-23.0)
+    (_, reason), = result.failed
+    assert TOO_SHORT in reason and reason.startswith("FeatureError: normalize_lufs(): ")
+    with pytest.raises(kudio.FeatureError) as caught:
+        kudio.loudness(short, 16000)
+    assert str(caught.value).startswith("loudness(): needs at least 0.400 s ")
+
+
 def test_the_curve_and_its_range_do_not_read_a_corrupt_clip_as_silence():
     """They are refused, as the other measurements of a clip are; otherwise a curve
     of it would be nan from the NaN on, and its range nan."""
     sr = 16000
     y = _speech_like(sr).copy()
     y[100] = np.nan
-    with pytest.raises(kudio.FeatureError, match=r"^loudness_over_time\(\) got 1 sample\(s\) "
+    with pytest.raises(kudio.FeatureError, match=r"^loudness_over_time\(\): got 1 sample\(s\) "
                                                  r"that are not finite"):
         kudio.loudness_over_time(y, sr, window=kudio.MOMENTARY)
-    with pytest.raises(kudio.FeatureError, match=r"^loudness_range\(\) got 3 sample\(s\)"):
+    with pytest.raises(kudio.FeatureError, match=r"^loudness_range\(\): got 3 sample\(s\)"):
         kudio.loudness_range(np.tile(y, 3), sr)
     with pytest.warns(UserWarning):
         with pytest.raises(kudio.FeatureError, match="clip with samples"):
@@ -495,3 +529,18 @@ def test_the_gate_is_where_the_warning_starts():
     assert loudness(normalize_lufs(over, sr, lufs=-23.0), sr) == pytest.approx(-23.0, abs=0.01)
     with pytest.warns(UserWarning, match="it was not normalised"):
         assert np.array_equal(normalize_lufs(under, sr, lufs=-23.0), under)
+
+
+def test_true_peak_goes_48_times_up_at_most():
+    """Told a rate in kHz it went 12,000 times up, 309 MB for 1600 samples."""
+    import tracemalloc
+    y = 0.5 * np.sin(2 * np.pi * 220 * np.arange(1600) / 16000)
+    tracemalloc.start()
+    told_khz = kudio.true_peak(y, 16)
+    used = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert used < 20e6
+    assert told_khz == kudio.true_peak(y, 16, oversample=48)
+    assert kudio.true_peak(y, 16000) == kudio.true_peak(y, 16000, oversample=12)
+    with pytest.raises(FeatureError, match=r"^true_peak\(\): oversample is 48 at most"):
+        kudio.true_peak(y, 16000, oversample=49)

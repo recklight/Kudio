@@ -21,7 +21,7 @@ from typing import List, Optional, Tuple
 import numpy as np
 
 from kudio._numbers import whole, within
-from kudio._samples import one_channel
+from kudio._samples import fits, one_channel
 from kudio.core._policy import sample_rate, warn
 from kudio.exceptions import FeatureError
 
@@ -37,27 +37,35 @@ _COMB_MIN = 3
 
 @dataclass(frozen=True)
 class Line:
-    """One line of :class:`TonalLines`."""
+    """One line of :class:`TonalLines`.
 
-    #: frequency, refined between bins by a parabola through the peak
+    :param hz: frequency, refined between bins by a parabola through the peak.
+    :param level_dbfs: the amplitude of a sine at that frequency, in dB under
+        full scale: 0 for a full-scale sine. The parabola takes back most of
+        the 1.42 dB a Hann window loses between two bins; docs/validation.md
+        has the error.
+    :param prominence_db: how far the line stands above the running median of
+        the spectrum around it; 3 dB more for each halving of ``resolution_hz``
+        when the background is noise.
+    """
+
     hz: float
-    #: the amplitude of a sine at that frequency, in dB under full scale:
-    #: 0 for a full-scale sine. The parabola takes back most of the 1.42 dB a
-    #: Hann window loses between two bins; docs/validation.md has the error
     level_dbfs: float
-    #: how far the line stands above the running median of the spectrum
-    #: around it; 3 dB more for each halving of ``resolution_hz`` when the
-    #: background is noise
     prominence_db: float
 
 
 @dataclass(frozen=True)
 class Comb:
-    """Lines on whole multiples of one frequency."""
+    """Lines on whole multiples of one frequency.
 
-    #: fitted to all the members, so it is finer than one bin
+    :param fundamental_hz: fitted to all the members, so it is finer than one
+        bin.
+    :param harmonics: the multiple each member sits on, 1 for the fundamental
+        itself.
+    :param lines: the member lines, as :class:`Line`.
+    """
+
     fundamental_hz: float
-    #: the multiple each member sits on, 1 for the fundamental itself
     harmonics: Tuple[int, ...]
     lines: Tuple[Line, ...]
 
@@ -68,19 +76,26 @@ class Comb:
 
 @dataclass(frozen=True)
 class TonalLines:
-    """What :func:`tonal_lines` found. Empty tuples when nothing stands out."""
+    """What :func:`tonal_lines` found. Empty tuples when nothing stands out.
 
-    #: every line, by frequency
+    :param lines: every line, by frequency.
+    :param combs: the combs, the one with the most prominent member first.
+    :param resolution_hz: the bin width the spectrum was read at, in Hz.
+    :param min_prominence_db: how far a peak had to stand above the spectrum
+        around it, in dB, as :func:`tonal_lines` was given it.
+    """
+
     lines: Tuple[Line, ...]
-    #: the combs, the one with the most prominent member first
     combs: Tuple[Comb, ...]
-    #: the bin width the spectrum was read at, in Hz
     resolution_hz: float
     min_prominence_db: float
 
     @property
     def strongest(self) -> Optional[Line]:
-        """The most prominent line, or None."""
+        """The most prominent line, or None.
+
+        :returns: a :class:`Line`, or None when nothing stands out.
+        """
         return max(self.lines, key=lambda line: line.prominence_db, default=None)
 
     def __str__(self) -> str:
@@ -192,9 +207,12 @@ def tonal_lines(y: np.ndarray, sr: int, *, min_prominence_db: float = 20.0,
                 resolution_hz: float = 5.0, max_lines: int = 100) -> TonalLines:
     """The narrowband lines in *y*, and the combs they form.
 
-    >>> found = kudio.tonal_lines(y, sr)                   # doctest: +SKIP
-    >>> print(found)                                       # doctest: +SKIP
-    10 lines, the strongest at 50.0 Hz, 52 dB above its neighbourhood; 50.00 Hz comb, 10 lines (harmonics 1-10)
+    >>> rng = np.random.default_rng(0)
+    >>> t = np.arange(16000) / 16000
+    >>> hum = 0.2 * sum(np.sin(2 * np.pi * 50 * k * t) / k for k in (1, 2, 3))
+    >>> found = kudio.tonal_lines(hum + 0.01 * rng.standard_normal(16000), 16000)
+    >>> print(found)
+    3 lines, the strongest at 100.0 Hz, 44 dB above its neighbourhood; 50.00 Hz comb, 3 lines (harmonics 1-3)
 
     The spectrum is Welch's, Hann segments half overlapped, as long as the
     clip allows up to the power of two that gives *resolution_hz* or finer. A
@@ -203,6 +221,8 @@ def tonal_lines(y: np.ndarray, sr: int, *, min_prominence_db: float = 20.0,
     that median: read off a single segment, where a bin's power is spread
     widest, the chance for one bin is 2**-100.
 
+    :param y: mono audio.
+    :param sr: its rate, in Hz.
     :param min_prominence_db: how far a peak has to stand above the spectrum
         around it to count.
     :param resolution_hz: the bin width to aim for. Finer splits lines that
@@ -231,9 +251,9 @@ def tonal_lines(y: np.ndarray, sr: int, *, min_prominence_db: float = 20.0,
     y = one_channel(y, 'tonal_lines', FeatureError)
     y = np.ascontiguousarray(np.asarray(y, dtype=np.float64).squeeze())
     if y.ndim != 1:
-        raise FeatureError(f"tonal_lines() takes mono audio, got shape {y.shape}")
+        raise FeatureError(f"tonal_lines(): takes mono audio, got shape {y.shape}")
     if not np.all(np.isfinite(y)):
-        raise FeatureError(f"tonal_lines() got {int(np.count_nonzero(~np.isfinite(y)))} "
+        raise FeatureError(f"tonal_lines(): got {int(np.count_nonzero(~np.isfinite(y)))} "
                            f"sample(s) that are not finite (NaN or inf); repair the "
                            f"clip first")
 
@@ -246,6 +266,7 @@ def tonal_lines(y: np.ndarray, sr: int, *, min_prominence_db: float = 20.0,
         return TonalLines((), (), float(sr) / max(size, 1), float(min_prominence_db))
 
     from scipy.ndimage import median_filter
+    fits(y, 'tonal_lines', FeatureError, power=size)
     from scipy.signal import find_peaks, welch
     freqs, power = welch(y, sr, nperseg=size, noverlap=size // 2, scaling='spectrum')
     db = 10.0 * np.log10(np.maximum(power, 1e-30))

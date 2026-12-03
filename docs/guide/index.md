@@ -22,7 +22,9 @@ is in the [API reference](../reference/index.md).
 | score a transcript, a speaker-verification trial list or a pitch track against its reference | [Recognizers, verifiers and pitch trackers](task-metrics.md) |
 | record, monitor or draw audio while it is still arriving | [Recording and live views](live-audio.md) |
 
-What each metric was compared with, and how closely it agrees, is on
+Each page opens with its functions by job, under *When to use it*, and ends
+with what they refuse or warn about, under *Limits and errors*, and where to
+read on. What each metric was compared with, and how closely it agrees, is on
 [How the metrics are checked](../validation.md).
 
 ## The order a recording is damaged in

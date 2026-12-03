@@ -80,6 +80,9 @@ def main():
     parser.add_argument('--sii-c', required=True, metavar='ZIP',
                         help="DevelopmentKit.zip, as sii.to gives it out")
     args = parser.parse_args()
+    for flag, path in (('--cran', args.cran), ('--sii-c', args.sii_c)):
+        if not Path(path).is_file():
+            parser.error(f"{flag}: {path} is not a file")
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     import kudio
@@ -122,4 +125,5 @@ def main():
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    from _exit import run
+    run(main)

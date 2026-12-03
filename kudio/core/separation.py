@@ -67,30 +67,35 @@ __all__ = ['si_sdr_improvement', 'sdr_improvement', 'pit_si_sdr', 'bss_eval',
 class PitScore(NamedTuple):
     """What :func:`pit_si_sdr` returns. Each tuple is in the order of the
     references: entry j is about reference j and the estimate matched with
-    it."""
+    it.
 
-    #: SI-SDR of each source against its estimate, dB
+    :ivar si_sdr: SI-SDR of each source against its estimate, dB.
+    :ivar si_sdri: the same minus the SI-SDR of the mixture, dB; None without
+        a mixture.
+    :ivar permutation: which estimate was matched with each reference.
+    """
+
     si_sdr: Tuple[float, ...]
-    #: the same minus the SI-SDR of the mixture, dB; None without a mixture
     si_sdri: Optional[Tuple[float, ...]]
-    #: which estimate was matched with each reference
     permutation: Tuple[int, ...]
 
 
 class BssEval(NamedTuple):
     """What :func:`bss_eval` returns, in the order of the references, as
-    :class:`PitScore`."""
+    :class:`PitScore`.
 
-    #: source-to-distortion ratio of each source, dB
+    :ivar sdr: source-to-distortion ratio of each source, dB.
+    :ivar sir: source-to-interferences ratio, dB; inf for a single source,
+        which has no other source to interfere.
+    :ivar sar: sources-to-artifacts ratio, dB.
+    :ivar sdri: SDR minus the SDR of the mixture, dB; None without a mixture.
+    :ivar permutation: which estimate was matched with each reference.
+    """
+
     sdr: Tuple[float, ...]
-    #: source-to-interferences ratio, dB; inf for a single source, which has
-    #: no other source to interfere
     sir: Tuple[float, ...]
-    #: sources-to-artifacts ratio, dB
     sar: Tuple[float, ...]
-    #: SDR minus the SDR of the mixture, dB; None without a mixture
     sdri: Optional[Tuple[float, ...]]
-    #: which estimate was matched with each reference
     permutation: Tuple[int, ...]
 
 
@@ -304,9 +309,6 @@ def bss_eval(refs, ests, mixture=None, *, permutation: Optional[Sequence[int]] =
     """SDR, SIR and SAR of each source by BSS Eval [VGF06], as mir_eval's
     ``bss_eval_sources`` computes them; with the mixture, SDRi too.
 
-    >>> s = kudio.bss_eval(sources, separated, mixture)      # doctest: +SKIP
-    >>> np.mean(s.sdri)                                      # doctest: +SKIP
-
     Each estimate is split, by orthogonal projection, into the part a causal
     filter of 512 taps can make from its own source, what the same filters
     on all the sources add to that (interference), and the rest (artifacts).
@@ -318,6 +320,10 @@ def bss_eval(refs, ests, mixture=None, *, permutation: Optional[Sequence[int]] =
     ests)`` to the bit, and mir_eval is not needed. SDRi is each source's SDR
     minus the SDR of the mixture taken as every estimate.
 
+    :param refs: the sources, ``(sources, samples)``, as :func:`pit_si_sdr`
+        takes them.
+    :param ests: the separated signals, as many as *refs*, in any order.
+    :param mixture: what was separated, one channel; optional, for SDRi.
     :param permutation: which estimate goes with each reference, as
         :func:`pit_si_sdr` returns it. Without one, every estimate is
         decomposed against every source, ``k * k`` decompositions, and the
@@ -331,6 +337,15 @@ def bss_eval(refs, ests, mixture=None, *, permutation: Optional[Sequence[int]] =
         inf. Where the normal equations are singular, as two references of
         two samples, one twice the other, make them, they are solved by least
         squares.
+
+    >>> from scipy.signal import lfilter
+    >>> rng = np.random.default_rng(0)
+    >>> voice = 0.05 * lfilter([1.0], [1.0, -1.3, 0.8], rng.standard_normal(16000))
+    >>> tone = 0.3 * np.sin(2 * np.pi * 440 * np.arange(16000) / 16000)
+    >>> separated = [tone + 0.1 * voice, voice + 0.1 * tone]    # the other order, 10% leakage
+    >>> s = kudio.bss_eval([voice, tone], separated, voice + tone)
+    >>> s.permutation, [round(x, 1) for x in s.sdr], [round(x, 1) for x in s.sdri]
+    ((1, 0), [15.4, 24.8], [19.8, 20.0])
     """
     refs, ests, mixture = _checked('bss_eval', refs, ests, mixture)
     return _bss('bss_eval', refs, ests, mixture, permutation)
@@ -341,7 +356,10 @@ def _bss(name: str, refs: List[np.ndarray], ests: List[np.ndarray],
     """:func:`bss_eval` on signals already checked and cut to one length."""
     k = len(refs)
     if permutation is not None:
-        given = tuple(int(i) for i in permutation)
+        try:
+            given = tuple(int(i) for i in permutation)
+        except (TypeError, ValueError):                 # 'ab', or not a sequence
+            given = ()
         if sorted(given) != list(range(k)):
             raise ValueError(f"{name}(): permutation has to hold each of the "
                              f"{k} estimates' indices once, got {permutation!r}")

@@ -52,7 +52,7 @@ MODULES = ('kudio', 'kudio.core.evaluator', 'kudio.core.quality', 'kudio.core.sr
 #: ``deg``, the same under white noise at 10 dB; ``clip``, 2 s of the
 #: syllables under noise at 15 dB; ``talk`` and ``heard``, 6 s of them over a
 #: floor 30 dB under their peak and the same under noise at 10 dB, for SIIB,
-#: which needs 5.45 s of speech; ``rir``, a synthetic room of 0.3 s; ``sr``; ``kudio``
+#: which needs 5.46 s of speech; ``rir``, a synthetic room of 0.3 s; ``sr``; ``kudio``
 #: and ``np``.
 SCORES = {
     'snr': 'kudio.snr(ref, deg)',

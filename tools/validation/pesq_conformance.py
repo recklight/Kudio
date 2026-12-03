@@ -111,6 +111,9 @@ def main():
     parser.add_argument('--corrigendum-2', metavar='ZIP',
                         help="T-REC-P.862-201803-W!Cor2!ZIP-E.zip, as ITU gives it out")
     args = parser.parse_args()
+    for flag, path in (('--annex-a', args.annex_a), ('--corrigendum-2', args.corrigendum_2)):
+        if path and not Path(path).is_file():
+            parser.error(f"{flag}: {path} is not a file")
 
     start = time.perf_counter()
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -191,4 +194,5 @@ def conformance(kudio, cd):
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    from _exit import run
+    run(main)

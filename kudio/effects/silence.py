@@ -35,9 +35,9 @@ def _sounding(y: np.ndarray, top_db: float, frame_length, hop_length, name: str
     frame = count(frame_length, 'frame_length', name, FeatureError, ' of samples')
     hop = count(hop_length, 'hop_length', name, FeatureError, ' of samples')
     if y.ndim not in (1, 2):
-        raise FeatureError(f"{name}() takes (frames,) or (frames, channels), got shape {y.shape}")
+        raise FeatureError(f"{name}(): takes (frames,) or (frames, channels), got shape {y.shape}")
     if y.ndim == 2 and not y.shape[1]:
-        raise FeatureError(f"{name}() got an array of shape {y.shape}, with no channel in it")
+        raise FeatureError(f"{name}(): got an array of shape {y.shape}, with no channel in it")
     # found on the float reading, where uint8 silence is 0 rather than 128
     x = finite(as_float(y, name, FeatureError), name, FeatureError).T.reshape(-1, len(y)) \
         if y.size else np.zeros((1, len(y)), np.float32)
@@ -88,6 +88,18 @@ def trim_silence(y: np.ndarray, top_db: float = 30.0,
     Returns ``(trimmed_waveform, (start_sample, end_sample))``. The waveform is
     a copy, and a ``(frames, channels)`` array is trimmed along its frames.
 
+    :param y: mono, or ``(frames, channels)``.
+    :param top_db: how far under the loudest frame a frame counts as silent,
+        30 dB by default.
+    :param frame_length: samples in a frame, 2048 by default.
+    :param hop_length: samples between frames, 512 by default.
+
+    >>> tone = 0.5 * np.sin(2 * np.pi * 440 * np.arange(8000) / 16000)
+    >>> y = np.concatenate([np.zeros(8000), tone, np.zeros(8000), tone, np.zeros(8000)])
+    >>> clip, (start, end) = kudio.trim_silence(y)
+    >>> start, end
+    (7168, 33280)
+
     :raises FeatureError: on a *top_db* that is not a finite number above 0, on
         samples that are not finite, and on a size that is not a whole number of
         1 or more.
@@ -110,7 +122,15 @@ def split_on_silence(y: np.ndarray, top_db: float = 30.0,
     Each segment is a copy; a ``(frames, channels)`` array is split along its
     frames.
 
+    :param frame_length: samples in a frame, 2048 by default.
+    :param hop_length: samples between frames, 512 by default.
+    :returns: the segments, in order.
     :raises FeatureError: as :func:`trim_silence` does.
+
+    >>> tone = 0.5 * np.sin(2 * np.pi * 440 * np.arange(8000) / 16000)
+    >>> y = np.concatenate([np.zeros(8000), tone, np.zeros(8000), tone, np.zeros(8000)])
+    >>> [len(part) for part in kudio.split_on_silence(y)]
+    [10240, 10240]
     """
     top_db = _check_top_db(top_db, 'split_on_silence')
     y = channels_last(y, 'split_on_silence', FeatureError, clip=False)

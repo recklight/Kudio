@@ -35,11 +35,15 @@ def list_devices(kind: Optional[str] = None) -> List[dict]:
         'max_output_channels', 'default_samplerate', 'api'}, ...]``, ``api``
         naming the host API: the same microphone is a device under MME, another
         under WASAPI and another under WDM-KS.
+    :raises ValueError: for a *kind* it does not know.
+    :raises DependencyError: when sounddevice is not there.
+    :raises DeviceError: when PortAudio does not start, as on Linux with no
+        sound server.
 
     >>> [d['name'] for d in kudio.list_devices('input')]        # doctest: +SKIP
     """
     if kind not in (None, 'input', 'output'):
-        raise ValueError(f"kind must be 'input', 'output' or None, got {kind!r}")
+        raise ValueError(f"list_devices(): kind must be 'input', 'output' or None, got {kind!r}")
     sd = _sounddevice()
     apis = [api.get('name', '') for api in sd.query_hostapis()]
 
@@ -165,7 +169,16 @@ class _PortAudio:
 
 
 def is_available() -> bool:
-    """Smoke-test the terminal colors and the audio input stack."""
+    """Smoke-test the terminal colors and the audio input stack.
+
+    Opens and starts an input, as :func:`check_device` does.
+
+    :returns: True when the colour test prints and :func:`check_device`
+        passes.
+
+    >>> kudio.is_available()                                    # doctest: +SKIP
+    True
+    """
     from kudio.util.colors import color_test
     return color_test('[kudio] Color test') and check_device()
 
@@ -177,6 +190,12 @@ def check_device() -> bool:
     The input probed is the one :meth:`CheckDevice.input_device` picks with no
     arguments (:meth:`CheckDevice.default_input`), at the first of 16000, 22050
     and 44100 Hz it opens at.
+
+    :returns: True when the input opens; False otherwise, with the reason in
+        the log. It does not raise.
+
+    >>> kudio.check_device()                                    # doctest: +SKIP
+    True
     """
     try:
         with CheckDevice() as cd:
@@ -192,7 +211,15 @@ def check_device() -> bool:
 class CheckDevice:
     """Query and validate PortAudio devices, by sounddevice's index.
 
-    >>> with CheckDevice() as cd:
+    Validating a device means opening an input stream on it and closing it
+    again, and for the default input also starting it; nothing is recorded.
+
+    :param frame_size: frames per block when a device is tried, 1024 by
+        default.
+    :raises DependencyError: when sounddevice is not there.
+    :raises DeviceError: when PortAudio does not start.
+
+    >>> with kudio.CheckDevice() as cd:                         # doctest: +SKIP
     ...     devices = cd.system_devices()
     ...     device, rate, channels = cd.input_device()
     """
@@ -219,6 +246,9 @@ class CheckDevice:
         self.terminate()
 
     def terminate(self) -> None:
+        """Release what the check holds. sounddevice keeps PortAudio for the
+        life of the process, so there is nothing to close; it is here for the
+        ``with`` block."""
         self.p.terminate()
 
     def system_devices(self) -> List[dict]:
@@ -228,6 +258,8 @@ class CheckDevice:
         All of them, because input_device() picks from all of them. On a
         Windows 11 machine with no default recording device, MME, DirectSound
         and WASAPI list no input at all and WDM-KS lists five.
+
+        >>> [d['index'] for d in kudio.CheckDevice().system_devices() if d['in']]  # doctest: +SKIP
         """
         device_list = []
         apis = {}
@@ -259,20 +291,35 @@ class CheckDevice:
             return f"device {device!r}"
 
     def get_device_info(self, device_index: int) -> dict:
+        """sounddevice's description of one device.
+
+        :param device_index: the index, as :func:`list_devices` gives it.
+        :returns: a dict with ``index``, ``name``, ``hostApi``,
+            ``maxInputChannels``, ``maxOutputChannels``,
+            ``defaultSampleRate`` and the four default latencies.
+        :raises sounddevice.PortAudioError: for an index there is no device at.
+
+        >>> kudio.CheckDevice().get_device_info(0)['name']      # doctest: +SKIP
+        """
         return self.p.get_device_info_by_index(device_index)
 
-    def _is_input_device(self, device: int, sr: Optional[int] = None,
-                         channels: Optional[int] = None) -> bool:
+    def _probe(self, device: int, sr: Optional[int] = None,
+               channels: Optional[int] = None) -> Optional[str]:
+        """Why *device* does not open as an input at *sr*, or None when it does."""
         try:
             info = self.get_device_info(device)
             if not info["maxInputChannels"] > 0:
-                return False
+                return "it has no input channels"
             sr = int(info["defaultSampleRate"]) if sr is None else sr
             self.p.opens(device, sr, channels or 1, self.frame_size)
-            return True
+            return None
         except Exception as e:
             log.debug("Device probe failed (device=%s, sr=%s): %s", device, sr, e)
-            return False
+            return str(e) or type(e).__name__
+
+    def _is_input_device(self, device: int, sr: Optional[int] = None,
+                         channels: Optional[int] = None) -> bool:
+        return self._probe(device, sr, channels) is None
 
     def _starts(self, device: int) -> bool:
         try:
@@ -294,8 +341,11 @@ class CheckDevice:
         all on WDM-KS, the last input that opens and starts, going back from
         the end of the list. The device taken is logged at INFO.
 
+        :returns: the device index.
         :raises DeviceError: when the default input does not start, or no
             input starts.
+
+        >>> kudio.CheckDevice().default_input()                 # doctest: +SKIP
         """
         try:
             default = int(self.p.get_default_input_device_info()["index"])
@@ -322,7 +372,17 @@ class CheckDevice:
         return device
 
     def check_available_rate(self, device: int) -> Union[List[int], bool]:
-        """Return the standard sample rates the device accepts, or False."""
+        """Return the standard sample rates the device accepts, or False.
+
+        Each of :attr:`standard_rate`, from 192000 down to 6000 Hz, is tried by
+        opening an input stream at it.
+
+        :param device: the index, as :func:`list_devices` gives it.
+        :returns: the rates that open, highest first; False when the device
+            is no input or does not open at its own rate.
+
+        >>> kudio.CheckDevice().check_available_rate(1)         # doctest: +SKIP
+        """
         if not self._is_input_device(device):
             log.warning("Device unusable: %s", self._describe(device))
             return False
@@ -334,20 +394,36 @@ class CheckDevice:
                      ) -> Tuple[int, int, int]:
         """Resolve and validate an input device; returns (device, rate, channels).
 
-        Missing arguments are auto-detected: the device by
-        :meth:`default_input`, the first working rate of 16000/22050/44100,
-        mono.
+        Missing arguments are worked out: the device by :meth:`default_input`,
+        the rate as the first of 16000, 22050 and 44100 the device opens at,
+        else its own default, mono. A rate that is given is opened or refused,
+        never swapped for another. A channel count past what the device has
+        falls back to 1, with a warning.
 
-        :raises DeviceError: when there is no input, or the device, rate or
-            channel count will not open.
+        :param device: the index, as :func:`list_devices` gives it.
+        :param rate: the rate, in Hz.
+        :param channels: how many channels.
+        :returns: ``(device, rate, channels)`` as opened, kept as
+            :attr:`device`, :attr:`rate` and :attr:`channels` too.
+
+        :raises DeviceError: when there is no input, or the device, the rate
+            given or the channel count will not open; a refused rate as
+            :func:`kudio.record` says it, with the device and the rate.
+
+        >>> kudio.CheckDevice().input_device(rate=16000)        # doctest: +SKIP
         """
         if device is None:
             device = self.default_input()
         if not self._is_input_device(device):
             raise DeviceError(f"Device unusable: {self._describe(device)}")
 
-        # sample rate
-        if not (rate is not None and self._is_input_device(device, rate)):
+        # sample rate: one asked for is the take's rate, so it is opened or refused
+        if rate is not None:
+            why = self._probe(device, rate)
+            if why is not None:
+                raise DeviceError(f"device {device} did not record at {rate} Hz: {why}; "
+                                  f"`kudio devices` lists the devices, and device= picks one")
+        else:
             rate = next((r for r in (16000, 22050, 44100)
                          if self._is_input_device(device, r)), None)
             if rate is None:
@@ -374,6 +450,11 @@ class CheckDevice:
         return self.device, self.rate, self.channels
 
     def show_current_device_info(self) -> None:
+        """Log the selected device at INFO. With none selected yet, select one
+        first, as :meth:`input_device` does with no arguments.
+
+        :raises DeviceError: as :meth:`input_device` does.
+        """
         if self.device is None or self.rate is None:
             self.input_device()
             return

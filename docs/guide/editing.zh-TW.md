@@ -1,19 +1,7 @@
 # 編輯與效果 {#editing-and-effects}
 
 `kudio.effects` 把音訊編輯器對波形做的事寫成函式：淡入淡出、濾波、剪接、修剪、音量，以及
-訓練用的資料擴增。每個函式都收 NumPy 陣列、傳回新的陣列，不會改寫你傳進來的那個。通道劣化
-有自己的一頁：[房間與通道](degradation.md)。
-
-| 要做的事 | 用 |
-|---|---|
-| 不讓片段在開頭或結尾發出喀聲 | [`fade`][kudio.effects.edit.fade] |
-| 去掉低頻隆隆聲、嗡聲，或某個頻帶以外的一切 | [`highpass`][kudio.effects.filters.highpass]、[`lowpass`][kudio.effects.filters.lowpass]、[`bandpass`][kudio.effects.filters.bandpass]、[`bandstop`][kudio.effects.filters.bandstop] |
-| 去掉固定的偏移 | [`remove_dc`][kudio.effects.edit.remove_dc] |
-| 剪掉一段，或補進一段 | [`splice`][kudio.effects.edit.splice] |
-| 去掉錄音室錄音前後的靜音 | [`trim_silence`][kudio.effects.silence.trim_silence]、[`split_on_silence`][kudio.effects.silence.split_on_silence] |
-| 依標籤檔切割錄音 | [`load_labels`][kudio.core.dataset.load_labels] |
-| 設定峰值 | [`normalize`][kudio.effects.augment.normalize]、[`normalize_db`][kudio.effects.augment.normalize_db] |
-| 從一段片段得到更多訓練資料 | [`pitch_shift`][kudio.effects.augment.pitch_shift]、[`time_stretch`][kudio.effects.augment.time_stretch]、[`add_noise_snr`][kudio.effects.augment.add_noise_snr]、[`reverb`][kudio.effects.augment.reverb]、[`spec_augment`][kudio.effects.augment.spec_augment] |
+訓練用的資料擴增。每個函式都收 NumPy 陣列、傳回新的陣列，不會改寫你傳進來的那個。
 
 ??? example "這一頁用到的檔案"
 
@@ -41,6 +29,22 @@
                                    kudio.Label(3.43, 4.87, "speech")])
     ```
 
+## 什麼時候用 {#when-to-use-it}
+
+| 要做的事 | 用 |
+|---|---|
+| 不讓片段在開頭或結尾發出喀聲 | [`fade`][kudio.effects.edit.fade] |
+| 去掉低頻隆隆聲、嗡聲，或某個頻帶以外的一切 | [`highpass`][kudio.effects.filters.highpass]、[`lowpass`][kudio.effects.filters.lowpass]、[`bandpass`][kudio.effects.filters.bandpass]、[`bandstop`][kudio.effects.filters.bandstop] |
+| 去掉固定的偏移 | [`remove_dc`][kudio.effects.edit.remove_dc] |
+| 剪掉一段，或補進一段 | [`splice`][kudio.effects.edit.splice] |
+| 去掉錄音室錄音前後的靜音 | [`trim_silence`][kudio.effects.silence.trim_silence]、[`split_on_silence`][kudio.effects.silence.split_on_silence] |
+| 依標籤檔切割錄音 | [`load_labels`][kudio.core.dataset.load_labels] |
+| 設定峰值 | [`normalize`][kudio.effects.augment.normalize]、[`normalize_db`][kudio.effects.augment.normalize_db] |
+| 從一段片段得到更多訓練資料 | [`pitch_shift`][kudio.effects.augment.pitch_shift]、[`time_stretch`][kudio.effects.augment.time_stretch]、[`add_noise_snr`][kudio.effects.augment.add_noise_snr]、[`reverb`][kudio.effects.augment.reverb]、[`spec_augment`][kudio.effects.augment.spec_augment] |
+
+房間、電話線路和掉包在[房間與通道](degradation.md)，依語音而不是依音量切在
+[語音活動與音高](speech.md)；所有頁面列在[依工作挑頁面](index.md#pick-a-page-by-the-job)。
+
 ## 聲道與取樣率 {#channels-and-sample-rates}
 
 以秒為單位的函式都用 `sr` 收取樣率。這裡每個函式都收單聲道的 `(n,)` 或 `(frames, channels)`。
@@ -59,8 +63,7 @@ y = kudio.fade(y, sr, fade_in_s=0.01, fade_out_s=0.01)
 從長錄音裡切出來的片段，開頭和結尾都停在波形中間，會發出喀聲；兩端各 10 ms 就能去掉，又
 不會聽成淡入淡出。[`fade_in`][kudio.effects.edit.fade_in] 和 [`fade_out`][kudio.effects.edit.fade_out]
 各處理一端。`shape=` 可以是 `'linear'`（預設，用來防喀聲）、`'cosine'`（兩端平坦，用在聽得到的
-淡入淡出）或 `'exponential'`（從 -60 dB 起在 dB 上是直線，用在慢慢淡出）。淡入淡出比片段長，
-或淡入和淡出重疊時，會丟出 [`FeatureError`][kudio.exceptions.FeatureError]。
+淡入淡出）或 `'exponential'`（從 -60 dB 起在 dB 上是直線，用在慢慢淡出）。
 
 [`remove_dc`][kudio.effects.edit.remove_dc] 減去每個聲道的平均值。固定的偏移會吃掉餘裕，
 也會讓 `trim_silence` 修不掉任何東西；會漂移的偏移其實是極低頻，要用 `highpass` 去掉。
@@ -80,8 +83,7 @@ y = kudio.lowpass(y, sr, cutoff=7000)      # hiss
 | [`bandpass`][kudio.effects.filters.bandpass] | 保留 300–3400 Hz | 電話頻帶 |
 | [`bandstop`][kudio.effects.filters.bandstop] | 去掉 45–55 Hz | 50 Hz 市電嗡聲 |
 
-`lowpass` 的截止頻率在 Nyquist 或以上時沒有東西可去，傳回一份複本；其他邊緣必須嚴格落在 0
-和 Nyquist 之間，頻帶邊緣反過來給會被拒絕。[`band_filter`][kudio.effects.filters.band_filter]
+[`band_filter`][kudio.effects.filters.band_filter]
 用 `btype=` 指定種類，給執行時才決定濾波器的程式用。
 
 濾波器先順向再逆向各跑一次（`sosfiltfilt`），所以不會有時間位移，輸出和輸入逐樣本對齊。
@@ -171,8 +173,7 @@ speech 1.44 23040
 
 [`load_labels`][kudio.core.dataset.load_labels] 把 Audacity 標籤軌或 JSON 讀回成以秒為單位
 的 [`Label`][kudio.core.dataset.Label]；轉成樣本要用 `round`，不要用 `int`，`int` 會讓 2.01 s
-少一個樣本。Audacity 的頻率列會被略過；不是標籤的列、不是有限值的時間、結束早於開始，都是
-寫明行號的 `ValueError`。
+少一個樣本。Audacity 的頻率列會被略過。
 
 ## 音量 {#level}
 
@@ -202,8 +203,8 @@ print(round(kudio.snr(y, mix), 2), np.array_equal(mix, kudio.add_noise_snr(y, no
 ```
 
 [`add_noise_snr`][kudio.effects.augment.add_noise_snr] 以 `snr_db` 把單聲道的 `noise` 混進
-`y`，SNR 以整段片段計算，停頓也算在內。較短的雜訊會重複鋪滿，較長的雜訊從依種子決定的位置
-裁切；靜音或固定值的雜訊會丟出 `FeatureError`。整個語料庫請交給
+`y`，SNR 以整段片段計算，停頓也算在內。較短的雜訊從依種子決定的位置開始循環，每個接縫做
+160 個樣本（16 kHz 時 10 ms）的等功率交叉淡化；較長的雜訊從依種子決定的位置裁切。整個語料庫請交給
 [`Synthesizer`][kudio.core.synth.Synthesizer]（[建立含雜訊資料集](synthesis.md)）。
 
 [`reverb`][kudio.effects.augment.reverb] 加上七個相隔 `delay_ms`（50 ms）的回音，每個是前一個
@@ -213,7 +214,27 @@ print(round(kudio.snr(y, mix), 2), np.array_equal(mix, kudio.add_noise_snr(y, no
 [`spec_augment`][kudio.effects.augment.spec_augment] 在 `(frames, bins)` 頻譜圖上隨機遮掉
 頻帶：最多 `freq_mask_width`（8）個 bin 和 `time_mask_width`（16）個音框，預設各一條，寬度
 從 0 起隨機抽。被遮的格子填頻譜圖的平均值，相當於論文裡先正規化再填零[^specaugment]；
-`mask_value=` 可以改。參數在 [編輯與效果](../reference/effects.md)。
+`mask_value=` 可以改。
+
+## 邊界與錯誤 {#limits-and-errors}
+
+| 函式 | 拒絕 | 照做 |
+|---|---|---|
+| [`fade`][kudio.effects.edit.fade]、[`fade_in`][kudio.effects.edit.fade_in]、[`fade_out`][kudio.effects.edit.fade_out] | 比片段長的淡入淡出、重疊的淡入和淡出、不認得的 `shape`（[`FeatureError`][kudio.exceptions.FeatureError]） | |
+| [`highpass`][kudio.effects.filters.highpass]、[`lowpass`][kudio.effects.filters.lowpass]、[`bandpass`][kudio.effects.filters.bandpass]、[`bandstop`][kudio.effects.filters.bandstop]、[`band_filter`][kudio.effects.filters.band_filter] | 沒有嚴格落在 0 和 Nyquist 之間的邊緣、反過來給的頻帶邊緣、不認得的 `btype`、NaN 或 inf（`FeatureError`） | `lowpass` 的截止頻率在 Nyquist 或以上時沒有東西可去，傳回一份複本 |
+| [`splice`][kudio.effects.edit.splice]、[`crossfade`][kudio.effects.edit.crossfade] | 聲道數不同的片段；第一段是 float32 時，接上會超過 3.4e38、float32 的結果放不下的樣本（`FeatureError`） | 接縫比片段長時縮到片段的長度，並發出警告 |
+| [`remove_dc`][kudio.effects.edit.remove_dc]、[`trim_silence`][kudio.effects.silence.trim_silence]、[`split_on_silence`][kudio.effects.silence.split_on_silence]、[`normalize`][kudio.effects.augment.normalize]、[`normalize_db`][kudio.effects.augment.normalize_db]、[`pitch_shift`][kudio.effects.augment.pitch_shift]、[`time_stretch`][kudio.effects.augment.time_stretch]、[`reverb`][kudio.effects.augment.reverb] | NaN 或 inf；`time_stretch` 還拒絕不大於 0 的 `rate`；`trim_silence`、`split_on_silence` 拒絕平方後 float32 放不下的樣本，`pitch_shift` 拒絕大到算出來 float64 放不下的樣本；float32 的片段，`normalize` 拒絕超過 3.4e38 的 `peak`（`FeatureError`） | `trim_silence` 把靜音的片段整段保留，兩個 `normalize` 函式原樣傳回 |
+| [`gain`][kudio.effects.augment.gain]、[`random_gain`][kudio.effects.augment.random_gain] | float32 的片段，乘上增益後會超過 3.4e38、float32 放不下的（`FeatureError`） | |
+| [`add_noise_snr`][kudio.effects.augment.add_noise_snr] | 多於一個聲道、NaN 或 inf、靜音或固定值的雜訊（`FeatureError`） | 數位靜音的片段照樣傳回靜音，不混雜訊，並發出警告 |
+| [`load_labels`][kudio.core.dataset.load_labels] | 不是標籤的列、不是有限值的時間、結束早於開始（寫明行號的 `ValueError`） | |
+| [`spec_augment`][kudio.effects.augment.spec_augment] | 去掉長度 1 的維度後不是 2-D 的頻譜圖（`FeatureError`） | |
+
+## 延伸閱讀 {#further-reading}
+
+- [房間與通道](degradation.md)：房間、電話線路和掉包。
+- [語音活動與音高](speech.md)：找出要從哪裡切的語音。
+- [建立含雜訊資料集](synthesis.md)：把雜訊混進整個語料庫。
+- API 參考的[編輯與效果](../reference/effects.md)：每個參數。
 
 [^specaugment]: D. S. Park, W. Chan, Y. Zhang, C.-C. Chiu, B. Zoph, E. D. Cubuk
     and Q. V. Le, "SpecAugment: A simple data augmentation method for

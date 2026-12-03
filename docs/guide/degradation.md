@@ -10,10 +10,8 @@ in one order:
 talker -> room -> + noise -> link -> file
 ```
 
-This page makes and measures rooms and links; mixing in noise is on
-[Building a noisy dataset](synthesis.md). Everything here takes mono audio and
-refuses a `(frames, channels)` array with [`FeatureError`][kudio.exceptions.FeatureError].
-The examples share three seconds of a stand-in for speech:
+This page makes and measures rooms and links, all of it on mono audio. The
+examples share three seconds of a stand-in for speech:
 
 ```python
 import numpy as np
@@ -33,6 +31,22 @@ A denoiser takes out a noise spectrum, and a room adds none, so
 [`spectral_enhance`][kudio.enhance.spectral.spectral_enhance] does nothing for
 reverberation, and nothing undoes a lost packet. The functions here make these
 degradations under control and measure them.
+
+## When to use it
+
+| To | Use |
+|---|---|
+| build a room's impulse response | [`rir`][kudio.core.room.rir] |
+| put a clip in a room | [`apply_rir`][kudio.core.room.apply_rir] |
+| measure how reverberant a response is | [`rt60`][kudio.core.room.rt60], [`schroeder_curve`][kudio.core.room.schroeder_curve] |
+| send a clip down a phone line | [`telephone`][kudio.effects.channel.telephone] |
+| compand a clip, or take bits away | [`mu_law`][kudio.effects.channel.mu_law], [`a_law`][kudio.effects.channel.a_law], [`bit_depth`][kudio.effects.channel.bit_depth] |
+| lose packets | [`dropouts`][kudio.effects.channel.dropouts] |
+| run a whole link in the order a link does | [`apply_channel`][kudio.effects.channel.apply_channel] |
+
+Mixing in noise is on [Building a noisy dataset](synthesis.md), which runs the
+whole chain over a corpus;
+[Pick a page by the job](index.md#pick-a-page-by-the-job) lists every page.
 
 ## Rooms
 
@@ -54,8 +68,7 @@ decaying noise, the standard model of a diffuse tail. `rt60` is the time the
 envelope takes to fall 60 dB; `drr_db` is how far the direct path sits above the
 reverberant energy: +10 dB or more is a close microphone, around 0 a metre or
 two away. The length defaults to 1.5 × `rt60`, and the same `seed` builds the
-same room. A `drr_db` below what the tail already puts in the 2.5 ms window
-raises `FeatureError`. The room has no early reflections, so it will not stand
+same room. The room has no early reflections, so it will not stand
 in for a measured response; [`reverb`][kudio.effects.augment.reverb] is cruder
 still.
 
@@ -88,7 +101,7 @@ print(f"T30 {room.t30:.2f} s, fit {room.fit:.3f}, reliable: {room.reliable()}")
 ```
 
 ```text
-T30 2.62 s (EDT 18.47 s)  ·  C50 -11.2 dB  ·  DRR -20.3 dB  ·  fit 0.924  — but EDT and T30 disagree, so this may not be an impulse response
+T30 2.62 s (EDT 18.47 s)  ·  C50 -23.9 dB  ·  DRR -20.3 dB  ·  fit 0.924  — but EDT and T30 disagree, so this may not be an impulse response
 T30 0.19 s, fit 0.802, reliable: False
 ```
 
@@ -96,18 +109,35 @@ T30 0.19 s, fit 0.802, reliable: False
 T20, T30 and EDT come from the backward-integrated decay
 curve[^schroeder] ([`schroeder_curve`][kudio.core.room.schroeder_curve]): the
 time to fall from −5 to −25 dB, −5 to −35 dB and 0 to −10 dB, carried on to
-60 dB, the ranges of ISO 3382-1.[^iso3382] C50, C80 and DRR are energy ratios
-around the peak, and `fit` is the R² of the T30 line. The measurement starts at
-the first sample within 20 dB of the peak, so a time of flight is not counted.
+60 dB, the ranges of ISO 3382-1.[^iso3382] C50 and C80 are the energy of the
+first 50 and 80 ms against the rest, counted from the onset, ISO 3382-1's
+t = 0; the DRR is the energy within 2.5 ms of the largest sample against the
+rest; `fit` is the R² of the T30 line. The onset, where the measurement starts,
+is the first sample within 20 dB of the peak, so a time of flight is not
+counted.
 
 Backward integration makes any signal decay, so read
 [`reliable()`][kudio.core.room.Reverberation.reliable] before the figures: it
-asks for a `fit` of at least 0.9 and for EDT within a factor of
-[`MAX_EDT_RATIO`][kudio.core.room.MAX_EDT_RATIO] (2) of T30. It cannot see a
-noise floor: a response less than 45 dB above its noise holds no T30 to quote,
-and from about +10 dB DRR there is no EDT, so `reliable()` judges on the fit
-alone. `rt60` measures the whole band; for an octave, filter with
-`zero_phase=False` and cut at the peak again.
+asks for a `fit` of at least 0.9, for EDT within a factor of
+[`MAX_EDT_RATIO`][kudio.core.room.MAX_EDT_RATIO] (2) of T30, and for the T30
+line to have fallen [`MIN_TAIL_DB`][kudio.core.room.MIN_TAIL_DB] (45 dB) by the
+last sample. A response cut off while it still rings gives a T30 that is short,
+from a curve just as straight;
+[`tail_db`][kudio.core.room.Reverberation] is how far the T30 line has
+fallen by the last sample, and under 45 dB with a straight fit `rt60` warns.
+Cut at 0.3 to 0.6 of its T60, each of 48 rooms I made read 36 to 1.3 % short
+and was caught; whole, none fell less than 89 dB. A low `tail_db` alone is no
+cut: 48 whole rooms over a noise floor 40 to 60 dB down fell only 18 to 23 dB,
+with a fit of 0.76 to 0.89, and `rt60` did not warn; `reliable()` said False
+for each. It does not take a noise floor out: a response less than 45 dB
+above its noise holds no T30 to quote, and from about +10 dB DRR there is no
+EDT, so `reliable()` judges on the fit alone. `rt60` measures the whole band
+unless `band=(low, high)` names one, `(707, 1414)` for the 1 kHz octave. A
+single room can read far off the whole band below 1 kHz: of 64 rooms I made
+with `rir`, one read a C50 12 dB low in the 125 Hz octave, and the DRR was
+more than 2 dB off in 37 of 384 measurements, six octaves each. From 2 kHz up
+all were within 1.6 dB. The averages are in the [`rt60`][kudio.core.room.rt60]
+docstring.
 
 ![Schroeder decay of a synthetic room with its T30 fit, and the same room over a noise floor](../images/degradation-schroeder-light.webp#only-light)
 ![Schroeder decay of a synthetic room with its T30 fit, and the same room over a noise floor](../images/degradation-schroeder-dark.webp#only-dark)
@@ -133,6 +163,15 @@ content stops at 3758 Hz, although a 16000 Hz file holds up to 8000 Hz — it wa
 resamples to 8 kHz, compands through G.711[^g711] mu-law, and comes back at the
 rate and length it went in with.
 
+At 11025 Hz and above, [`audio_report`][kudio.core.report.audio_report] flags
+the result as band-limited, the edge at 3.55 to 3.85 kHz: the way back up from
+8 kHz leaves the band above 4 kHz empty. At 8 kHz nothing goes back up, and the
+companding noise fills 3.4 kHz to Nyquist less than 30 dB under the passband in
+speech, where the edge test asks for 40, so speech is not flagged and
+`band_edge_hz` is nan. Broadband noise comes close to 40 dB and is flagged now
+and then (3 of 40 white-noise clips through A-law). With `codec='none'` an
+8 kHz file is flagged, the edge at about 3.45 kHz.
+
 ### Companding and bit depth
 
 ```python
@@ -157,6 +196,13 @@ the bits linearly. They are the curves, not G.711's segment tables, so close
 enough for augmentation and not a bit-exact decoder. `bit_depth(dither=True)`
 adds TPDF dither two steps wide; pass `seed` with it.
 
+`bit_depth`'s grid is `k / (2**(bits - 1) - 1)`, the same on both sides and
+reaching ±1.0, while a PCM file of that width steps by `1 / 2**(bits - 1)`, so
+writing the result at its own width quantises it a second time. A 997 Hz tone at
+-0.9 dBFS through `bit_depth(y, 8)` measures 48.8 dB, 46.2 dB once written as
+`PCM_U8`, and still 48.8 dB written as `PCM_16` or `FLOAT`: write it one size
+wider than the bits, `PCM_24` for 16.
+
 ### Packet loss
 
 ```python
@@ -177,8 +223,7 @@ on a waveform metric depends on how the pitch period meets the packet length,
 so SNR or SI-SDR cannot choose between them.
 
 `burst=` sets the mean run length in packets, geometric as in Gilbert's
-model,[^gilbert] with runs kept at least one packet apart; past a loss of a
-half that may be impossible, and `dropouts` raises `FeatureError`. `burst=None`,
+model,[^gilbert] with runs kept at least one packet apart. `burst=None`,
 the default, loses packets independently, which already averages
 [`independent_burst`][kudio.effects.channel.independent_burst] packets a run
 (1.05 at 5% loss); `burst=1` is runs of exactly one.
@@ -207,9 +252,8 @@ speech into every hole. The spec is a preset from
 [`CHANNEL_PRESETS`][kudio.effects.channel.CHANNEL_PRESETS] (`telephone`,
 `telephone_a`, `mu_law`, `a_law`, `voip`, `none`), a dict of
 [`CHANNEL_DEFAULTS`][kudio.effects.channel.CHANNEL_DEFAULTS] keys, or a preset
-with overrides. [`channel_spec`][kudio.effects.channel.channel_spec] refuses an
-unknown setting, a loss outside 0 to 1, bits not from 2 to 64, a `burst` under 1
-and anything that is not one finite number, before any audio goes through.
+with overrides, checked by [`channel_spec`][kudio.effects.channel.channel_spec]
+before any audio goes through.
 [`Synthesizer`][kudio.core.synth.Synthesizer] takes the same spec as `channel=`.
 
 ## From the command line
@@ -222,7 +266,28 @@ kudio channel in.wav out.wav --telephone
 kudio channel in.wav out.wav --loss 0.05 --burst 6 --conceal hold --seed 0
 ```
 
-The parameters are in the [reference](../reference/degradation.md).
+## Limits and errors
+
+| Function | Refuses | Goes on |
+|---|---|---|
+| every function that takes audio here, but [`dropouts`][kudio.effects.channel.dropouts] | a `(frames, channels)` array, NaN or inf ([`FeatureError`][kudio.exceptions.FeatureError]) | |
+| [`apply_rir`][kudio.core.room.apply_rir], [`telephone`][kudio.effects.channel.telephone], [`apply_channel`][kudio.effects.channel.apply_channel], [`dropouts`][kudio.effects.channel.dropouts] | samples past 3.4e38, which float32, the type they work in or give back, cannot hold (`FeatureError`) | |
+| [`rir`][kudio.core.room.rir] | an `rt60` that is not above 0; a `drr_db` below what the tail already puts in the 2.5 ms window (`FeatureError`) | a room with a sample of the tail as large as the direct sound, so that `rt60` takes the DRR around it, comes with a warning that gives what `rt60` will read |
+| [`apply_rir`][kudio.core.room.apply_rir] | an impulse response of zeros (`FeatureError`) | |
+| [`rt60`][kudio.core.room.rt60] | a response of zeros; one so large that the sum of its squares is past what float64 holds; a `band` not inside 0 to Nyquist (`FeatureError`) | a response too short to time gives nan for T20, T30, EDT and the fit; one cut off while it still rings, with a `tail_db` under 45 dB and a straight fit, warns, and `reliable()` says False; a whole one sunk in a noise floor has as low a `tail_db` and a fit under 0.9, and `reliable()` says False with no warning; read [`reliable()`][kudio.core.room.Reverberation.reliable] before the figures |
+| [`schroeder_curve`][kudio.core.room.schroeder_curve] | a response so large that the sum of its squares is past what float64 holds (`FeatureError`) | |
+| [`bit_depth`][kudio.effects.channel.bit_depth] | `bits` outside 2 to 64 (`FeatureError`) | |
+| [`dropouts`][kudio.effects.channel.dropouts] | a `(frames, channels)` array, a `loss` outside 0 to 1, a `conceal` it does not know; a `burst` the clip cannot hold at that loss, which can happen past a loss of a half (`FeatureError`) | |
+| [`apply_channel`][kudio.effects.channel.apply_channel], [`channel_spec`][kudio.effects.channel.channel_spec] | a preset or setting it does not know, a loss outside 0 to 1, bits not from 2 to 64, a `burst` under 1, anything that is not one finite number, all before any audio goes through (`FeatureError`) | |
+
+## Further reading
+
+- [Building a noisy dataset](synthesis.md): rooms, noise and links over a whole
+  corpus.
+- [Inspecting a recording](inspection.md#how-reverberant-srmr): how reverberant
+  a recording is, with no response to measure.
+- [Rooms and channels](../reference/degradation.md) in the API reference: every
+  parameter.
 
 [^schroeder]: M. R. Schroeder, "New method of measuring reverberation time", J. Acoust. Soc. Am. 37(3), pp. 409-412, 1965, doi:10.1121/1.1909343.
 [^iso3382]: ISO 3382-1:2009, "Acoustics — Measurement of room acoustic parameters — Part 1: Performance spaces".

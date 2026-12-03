@@ -8,13 +8,14 @@
 [![Docs](https://img.shields.io/badge/docs-recklight.github.io%2FKudio-blue.svg)](https://recklight.github.io/Kudio/)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24219274.svg)](https://doi.org/10.5281/zenodo.24219274)
 
+English | [繁體中文](README.zh-TW.md)
+
 Kudio is a Python library for audio, speech most of all: files, features,
 effects, rooms and phone lines, noisy-data synthesis, denoising, recording, and
-the metrics speech papers report. Most of it is functions over a numpy array
-and a sample rate.
+the metrics speech papers report.
 
 The [documentation](https://recklight.github.io/Kudio/) has a guide to each
-part, the API reference, and
+part, the command line, the API reference, and
 [how each metric is checked](https://recklight.github.io/Kudio/validation/)
 against its reference implementation.
 
@@ -22,24 +23,12 @@ against its reference implementation.
 
 ```bash
 pip install kudio
+pip install "kudio[audio,viz]"    # extras go in brackets, by name
 ```
 
-Python 3.9 or newer. The core install is numpy, scipy, soundfile, soxr, PyYAML
-and tqdm, and reads WAV, FLAC, OGG, MP3 and AIFF. The extras:
-
-| Extra | Adds |
-|---|---|
-| `audio` | recording and playback (sounddevice) |
-| `pesq` | PESQ; PyPI has `pesq` as source only, so it needs a C compiler |
-| `dnsmos` | DNSMOS P.835 and P.808 (onnxruntime; the weights come from Microsoft's DNS-Challenge) |
-| `viz` | plotting helpers (matplotlib) |
-| `data` | dataframes and Excel export (pandas, openpyxl) |
-| `compressed` | m4a, aac and webm (audioread, with ffmpeg on the PATH) |
-| `all` | all of the above except `pesq` |
-
-```bash
-pip install "kudio[audio,viz]"
-```
+Python 3.9 or newer. The core install reads WAV, FLAC, OGG, MP3 and AIFF;
+recording, PESQ, DNSMOS, plots, dataframes and m4a come as extras, listed under
+[Getting started](https://recklight.github.io/Kudio/getting-started/#extras).
 
 ## Quick start
 
@@ -71,57 +60,6 @@ kudio.save_wave("denoised.wav", denoised, sr)
 4.00s @ 16000 Hz · peak -10.1 dBFS · -22.8 LUFS · SNR~7 dB · bandwidth 8000 Hz
 SI-SDR 8.34 dB, STOI 0.725
 ```
-
-## What is in it
-
-| Part | Functions |
-|---|---|
-| [Files](https://recklight.github.io/Kudio/guide/audio-files/) | `file_load`, `save_wave`, `audio_info`, `resample`, `convert_folder` |
-| [Features](https://recklight.github.io/Kudio/guide/features/) | `STFT`, `waveform_to_spectrogram`, `mfcc`, `melspectrogram`, `stack_context`, `Standardizer` |
-| [Inspection](https://recklight.github.io/Kudio/guide/inspection/) | `audio_report`, `loudness`, `normalize_lufs`, `true_peak`, `srmr`, `wada_snr`, `dnsmos` |
-| [Speech and pitch](https://recklight.github.io/Kudio/guide/speech/) | `vad`, `vad_split`, `f0`, `save_labels` |
-| [Editing and effects](https://recklight.github.io/Kudio/guide/editing/) | `fade`, `highpass`, `splice`, `trim_silence`, `pitch_shift`, `add_noise_snr`, `spec_augment` |
-| [Rooms and channels](https://recklight.github.io/Kudio/guide/degradation/) | `rir`, `apply_rir`, `rt60`, `telephone`, `dropouts`, `apply_channel` |
-| [Noisy datasets](https://recklight.github.io/Kudio/guide/synthesis/) | `Synthesizer`, `save_manifest`, `load_manifest`, `split_pairs` |
-| [Denoising](https://recklight.github.io/Kudio/guide/enhancement/) | `spectral_enhance` (seven gain rules, four noise estimators), `StreamEnhancer`, `compare_enhancers`, `enhance_folder` |
-| [Quality metrics](https://recklight.github.io/Kudio/guide/metrics/) | `score`, `pesq`, `si_sdr`, `composite`, `mcd`, `ncm`, `siib`, `bss_eval`, `align`, `score_dataset`, `bootstrap_ci`, `cite` |
-| [Recognizers, verifiers, pitch trackers](https://recklight.github.io/Kudio/guide/task-metrics/) | `wer`, `cer`, `eer`, `min_dcf`, `cllr`, `der`, `jer`, `f0_errors` |
-| [Recording](https://recklight.github.io/Kudio/guide/live-audio/) | `record`, `StreamRecorder`, `SpectrogramStream`, `play_audio`, `list_devices` |
-
-Everything here is importable from the top level, `kudio.…`.
-
-## Command line
-
-```bash
-kudio info clip.wav                            # rate, channels, length, peak
-kudio report clip.wav                          # health check; exit 1 if wrong
-kudio loudness clip.wav --target -23           # exit 1 if it misses EBU R 128
-kudio normalize in.wav out.wav --lufs -23
-kudio vad clip.wav --split-to spans/
-kudio pitch clip.wav --segments
-kudio convert raw/ 16k/ --rate 16000 --recursive
-kudio trim in.wav out.wav --top-db 30
-kudio room --make room.wav --rt60 0.6
-kudio channel in.wav out.wav --telephone
-kudio synth --clean C --noise N --out O --snr -5 0 5 --seed 17
-kudio enhance noisy/ clean/ --recursive
-kudio compare in.wav --reference clean.wav     # rank every method
-kudio align clean.wav processed.wav --metrics
-kudio score enhanced/ --reference clean/ --baseline noisy/
-kudio devices
-```
-
-The commands that check something exit 1 when they find a problem, so
-`kudio report clip.wav || echo "needs another take"` works in a shell script.
-
-## Errors
-
-kudio's own exceptions derive from `kudio.KudioError`: `AudioIOError`,
-`FeatureError` (also a `ValueError`), `DeviceError`, `SynthesisError` and
-`DependencyError` (also an `ImportError`, naming the extra to install).
-Argument checks raise `ValueError` or `TypeError`. A metric refuses NaN and
-int64 samples with a `ValueError` that starts with its name, and scores nan
-with one warning where there is nothing to score.
 
 ## Citing Kudio
 

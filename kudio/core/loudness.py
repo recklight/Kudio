@@ -20,8 +20,8 @@ construction, and within 0.07 dB of it at 16 kHz and 0.29 dB at 8 kHz, from
 """
 from __future__ import annotations
 
+import contextlib
 import logging
-import warnings
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import List, Optional, Tuple
@@ -29,9 +29,29 @@ from typing import List, Optional, Tuple
 import numpy as np
 
 from kudio._numbers import count, within
-from kudio._samples import as_float, channels_last, finite, to_float
-from kudio.core._policy import sample_rate, warn
+from kudio._samples import as_float, channels_last, finite, fits, times, to_float
+from kudio.core._policy import called_as, give, sample_rate, warn
 from kudio.exceptions import FeatureError
+
+#: What KudioStudio 2.4's tools/batch.py looks for in the reason convert_folder
+#: records for a clip, to tell one too short to measure from one that failed.
+TOO_SHORT = "loudness() needs at least"
+
+
+@contextlib.contextmanager
+def _measuring(where: str):
+    """loudness()'s refusals said in the name of *where*, the function called.
+    One that the clip is too short keeps what was measured in it,
+    ``normalize_lufs(): loudness() needs at least 0.400 s ...``, the words
+    :data:`TOO_SHORT` that KudioStudio knows such a clip by."""
+    try:
+        yield
+    except FeatureError as e:
+        said = e.args[0] if e.args and isinstance(e.args[0], str) else ""
+        head = "loudness(): needs at least "
+        if said.startswith(head):
+            e.args = (f"{where}(): {TOO_SHORT} {said[len(head):]}",) + e.args[1:]
+        raise
 
 __all__ = ['loudness', 'normalize_lufs', 'match_loudness',
            'loudness_over_time', 'LoudnessCurve', 'loudness_range',
@@ -83,6 +103,9 @@ _LRA_LOW, _LRA_HIGH = 10.0, 95.0
 
 #: BS.1770-4 Annex 2 asks for at least this rate before the peak is read.
 _TRUE_PEAK_SR = 192000
+#: The most true_peak oversamples by: 192 kHz from 4 kHz. Told a rate in kHz,
+#: 16 for 16000, it went 12,000 times up, and 10 s of audio took 30 GB.
+_MOST_OVERSAMPLE = 48
 
 #: Samples per chunk when oversampling, and the context kept either side so
 #: the interpolation filter never sees an edge that is not really there.
@@ -142,10 +165,11 @@ def _as_channels(y: np.ndarray, name: str = 'loudness') -> np.ndarray:
         return y[:, np.newaxis]
     if y.ndim == 2:
         return y
-    raise FeatureError(f"{name}() takes mono or (samples, channels), got {y.shape}")
+    raise FeatureError(f"{name}(): takes mono or (samples, channels), got {y.shape}")
 
 
-def _block_power(data: np.ndarray, sr: int, block: int, step: int) -> np.ndarray:
+def _block_power(data: np.ndarray, sr: int, block: int, step: int,
+                 where: str = 'loudness') -> np.ndarray:
     """K-weighted mean square per block per channel -- the ``z_ij`` of the
     standard, ``(blocks, channels)``.
 
@@ -160,6 +184,7 @@ def _block_power(data: np.ndarray, sr: int, block: int, step: int) -> np.ndarray
 
     b1, a1, b2, a2 = _k_weighting(int(sr))
     weighted = lfilter(b2, a2, lfilter(b1, a1, data, axis=0), axis=0)
+    fits(weighted, where, FeatureError, squares=block, what='the K-weighted samples')
     # Square once, then average strided views of the result. A short-term
     # window is thirty hops long, so squaring inside the loop squares every
     # sample thirty times -- five seconds on a ten-minute file, which is long
@@ -177,9 +202,8 @@ def _corrupt(data: np.ndarray, where: str, what: str = "loudness") -> bool:
     like silence."""
     bad = int(np.count_nonzero(~np.isfinite(data)))
     if bad:
-        warnings.warn(f"{where}: {bad} sample(s) are not finite (NaN or inf); "
-                      f"the clip is corrupt, so its {what} is undefined",
-                      UserWarning, stacklevel=3)
+        give(f"{where}: {bad} sample(s) are not finite (NaN or inf); "
+             f"the clip is corrupt, so its {what} is undefined", UserWarning, stacklevel=3)
     return bool(bad)
 
 
@@ -214,8 +238,18 @@ def loudness(y: np.ndarray, sr: int, block_size: float = BLOCK_SIZE) -> float:
     that is what you want; lowering it is the only way to measure something
     shorter than a block, and it is then no longer a BS.1770 measurement.
 
-    >>> kudio.loudness(y, sr)                       # doctest: +SKIP
-    -19.4
+    :param sr: the rate of *y*, in Hz.
+    :returns: LUFS; ``-inf`` for silence, ``nan`` for samples that are not
+        finite.
+    :raises FeatureError: for a clip shorter than one block, pointing at
+        *block_size*, and for more than five channels.
+
+    >>> sr = 48000
+    >>> t = np.arange(10 * sr) / sr
+    >>> y = 0.1 * np.sin(2 * np.pi * 997 * t)
+    >>> y[4 * sr:7 * sr] *= 10 ** (-12 / 20)        # three seconds 12 dB down
+    >>> round(float(kudio.loudness(y, sr)), 1)
+    -23.2
     """
     sr = sample_rate(sr, 'loudness', FeatureError)
     data = _as_channels(y)
@@ -223,7 +257,7 @@ def loudness(y: np.ndarray, sr: int, block_size: float = BLOCK_SIZE) -> float:
         return float('nan')
     n_channels = data.shape[1]
     if n_channels > len(_CHANNEL_WEIGHTS):
-        raise FeatureError(f"loudness() handles up to {len(_CHANNEL_WEIGHTS)} "
+        raise FeatureError(f"loudness(): handles up to {len(_CHANNEL_WEIGHTS)} "
                            f"channels, got {n_channels}")
 
     block_size = within(block_size, 'block_size', 'loudness', FeatureError, above=0,
@@ -231,7 +265,7 @@ def loudness(y: np.ndarray, sr: int, block_size: float = BLOCK_SIZE) -> float:
     block = int(round(block_size * sr))
     if block < 1 or data.shape[0] < block:
         raise FeatureError(
-            f"loudness() needs at least {block_size:.3f} s "
+            f"loudness(): needs at least {block_size:.3f} s "
             f"({block} samples at {sr} Hz) but got {data.shape[0]} samples; "
             f"pass a smaller block_size to measure a shorter clip")
 
@@ -264,6 +298,17 @@ class LoudnessCurve:
     :param times: **centre** time of each window, in seconds. A meter reports
         at the end of its window; a picture drawn beside a waveform has to line
         up with the audio that produced it, and the centre is where that is.
+    :param sr: the rate of the clip measured, in Hz.
+    :param window: the length of each window, in seconds.
+    :param hop: seconds between windows.
+
+    >>> sr = 48000
+    >>> t = np.arange(10 * sr) / sr
+    >>> y = 0.1 * np.sin(2 * np.pi * 997 * t)
+    >>> y[4 * sr:7 * sr] *= 10 ** (-12 / 20)        # three seconds 12 dB down
+    >>> curve = kudio.loudness_over_time(y, sr)
+    >>> print(curve)
+    -23.0 LUFS at 1.70s, -35.0 LUFS at 5.50s (12.0 LU apart)
     """
 
     lufs: np.ndarray
@@ -277,19 +322,34 @@ class LoudnessCurve:
 
     @property
     def finite(self) -> np.ndarray:
-        """The measurements that are not digital silence."""
+        """The measurements that are not digital silence.
+
+        :returns: the finite values of :attr:`lufs`, in order.
+        """
         return self.lufs[np.isfinite(self.lufs)]
 
     @property
     def max(self) -> float:
         """The loudest window, ``-inf`` of silence and ``nan`` of a clip with
-        samples that are not finite and no window without them."""
+        samples that are not finite and no window without them.
+
+        >>> sr = 48000
+        >>> t = np.arange(10 * sr) / sr
+        >>> y = 0.1 * np.sin(2 * np.pi * 997 * t)
+        >>> y[4 * sr:7 * sr] *= 10 ** (-12 / 20)        # three seconds 12 dB down
+        >>> curve = kudio.loudness_over_time(y, sr)
+        >>> round(curve.max, 1), round(curve.min, 1)
+        (-23.0, -35.0)
+        """
         values = self.finite
         return float(np.max(values)) if values.size else self._none
 
     @property
     def min(self) -> float:
-        """The quietest window that is not silence; as :attr:`max` without one."""
+        """The quietest window that is not silence; as :attr:`max` without one.
+
+        :returns: LUFS.
+        """
         values = self.finite
         return float(np.min(values)) if values.size else self._none
 
@@ -299,7 +359,16 @@ class LoudnessCurve:
         return float('nan' if _unmeasured(self.lufs) else '-inf')
 
     def loudest(self) -> Tuple[float, float]:
-        """``(seconds, lufs)`` of the loudest window; ``nan`` if all silent."""
+        """``(seconds, lufs)`` of the loudest window; ``nan`` if all silent.
+
+        >>> sr = 48000
+        >>> t = np.arange(10 * sr) / sr
+        >>> y = 0.1 * np.sin(2 * np.pi * 997 * t)
+        >>> y[4 * sr:7 * sr] *= 10 ** (-12 / 20)        # three seconds 12 dB down
+        >>> curve = kudio.loudness_over_time(y, sr)
+        >>> [round(v, 1) for v in curve.loudest()]
+        [1.7, -23.0]
+        """
         return self._extreme(np.argmax)
 
     def quietest(self) -> Tuple[float, float]:
@@ -308,6 +377,17 @@ class LoudnessCurve:
         Silence is excluded deliberately: the quietest moment of a take is
         almost always a pause, and "your quietest moment is the gap between
         two words" is not a finding.
+
+        :returns: seconds and LUFS; ``(nan, -inf)`` when every window is
+            silent.
+
+        >>> sr = 48000
+        >>> t = np.arange(10 * sr) / sr
+        >>> y = 0.1 * np.sin(2 * np.pi * 997 * t)
+        >>> y[4 * sr:7 * sr] *= 10 ** (-12 / 20)        # three seconds 12 dB down
+        >>> curve = kudio.loudness_over_time(y, sr)
+        >>> [round(v, 1) for v in curve.quietest()]
+        [5.5, -35.0]
         """
         return self._extreme(np.argmin)
 
@@ -321,7 +401,22 @@ class LoudnessCurve:
     def spans_below(self, lufs: float,
                     min_seconds: float = 0.0) -> List[Tuple[float, float]]:
         """Where the curve sits below *lufs*, as ``(start, end)`` seconds. ``inf`` is
-        every window, digital silence too, and ``-inf`` none."""
+        every window, digital silence too, and ``-inf`` none.
+
+        :param lufs: the level, in LUFS.
+        :param min_seconds: leave out spans shorter than this. 0 by default.
+        :returns: ``(start, end)`` pairs in seconds, by window centre.
+        :raises FeatureError: for a *lufs* that is not a number.
+
+        >>> sr = 48000
+        >>> t = np.arange(10 * sr) / sr
+        >>> y = 0.1 * np.sin(2 * np.pi * 997 * t)
+        >>> y[4 * sr:7 * sr] *= 10 ** (-12 / 20)        # three seconds 12 dB down
+        >>> curve = kudio.loudness_over_time(y, sr)
+        >>> quiet = curve.spans_below(curve.max - 6, min_seconds=1.0)
+        >>> [(round(a, 1), round(b, 1)) for a, b in quiet]
+        [(4.9, 6.2)]
+        """
         lufs = within(lufs, 'lufs', 'LoudnessCurve.spans_below', FeatureError, of=' of LUFS',
                       inf=True)
         return self._spans(self.lufs < lufs, min_seconds, 'LoudnessCurve.spans_below')
@@ -329,7 +424,21 @@ class LoudnessCurve:
     def spans_above(self, lufs: float,
                     min_seconds: float = 0.0) -> List[Tuple[float, float]]:
         """Where the curve sits above *lufs*, as ``(start, end)`` seconds. ``-inf``
-        is every window that is not digital silence, and ``inf`` none."""
+        is every window that is not digital silence, and ``inf`` none.
+
+        :param lufs: the level, in LUFS.
+        :param min_seconds: leave out spans shorter than this. 0 by default.
+        :returns: ``(start, end)`` pairs in seconds, by window centre.
+        :raises FeatureError: for a *lufs* that is not a number.
+
+        >>> sr = 48000
+        >>> t = np.arange(10 * sr) / sr
+        >>> y = 0.1 * np.sin(2 * np.pi * 997 * t)
+        >>> y[4 * sr:7 * sr] *= 10 ** (-12 / 20)        # three seconds 12 dB down
+        >>> curve = kudio.loudness_over_time(y, sr)
+        >>> [(round(a, 1), round(b, 1)) for a, b in curve.spans_above(-30)]
+        [(1.5, 5.1), (6.0, 8.6)]
+        """
         lufs = within(lufs, 'lufs', 'LoudnessCurve.spans_above', FeatureError, of=' of LUFS',
                       inf=True)
         return self._spans(np.isfinite(self.lufs) & (self.lufs > lufs), min_seconds,
@@ -370,6 +479,16 @@ class LoudnessCurve:
         ``0.0`` when nothing survives the gates: a silent clip has no range
         rather than an undefined one. ``nan`` when a window could not be
         measured, of a clip with samples that are not finite.
+
+        :returns: LU.
+
+        >>> sr = 48000
+        >>> t = np.arange(10 * sr) / sr
+        >>> y = 0.1 * np.sin(2 * np.pi * 997 * t)
+        >>> y[4 * sr:7 * sr] *= 10 ** (-12 / 20)        # three seconds 12 dB down
+        >>> curve = kudio.loudness_over_time(y, sr)
+        >>> round(curve.range_lu, 1)
+        7.3
         """
         if _unmeasured(self.lufs):
             return float('nan')
@@ -388,7 +507,19 @@ class LoudnessCurve:
         return float(high - low)
 
     def summary(self) -> dict:
-        """Everything above as plain numbers, for a report or a CSV row."""
+        """Everything above as plain numbers, for a report or a CSV row.
+
+        :returns: ``windows``, ``range_lu``, ``window``, ``max_lufs``,
+            ``max_at``, ``min_lufs``, ``min_at`` and ``spread_lu``.
+
+        >>> sr = 48000
+        >>> t = np.arange(10 * sr) / sr
+        >>> y = 0.1 * np.sin(2 * np.pi * 997 * t)
+        >>> y[4 * sr:7 * sr] *= 10 ** (-12 / 20)        # three seconds 12 dB down
+        >>> curve = kudio.loudness_over_time(y, sr)
+        >>> sorted(curve.summary())
+        ['max_at', 'max_lufs', 'min_at', 'min_lufs', 'range_lu', 'spread_lu', 'window', 'windows']
+        """
         loud_at, loud = self.loudest()
         quiet_at, quiet = self.quietest()
         return {
@@ -427,6 +558,9 @@ def loudness_over_time(y: np.ndarray, sr: int, *,
     you normalise against and useless for finding the moment somebody turned
     away from the microphone.
 
+    :param y: mono, or ``(samples, channels)``.
+    :param sr: the rate of *y*, in Hz.
+    :returns: a :class:`LoudnessCurve`.
     :param window: :data:`MOMENTARY` (400 ms) or :data:`SHORT_TERM` (3 s), the
         two EBU Tech 3341 meters. Momentary follows syllables; short-term
         follows how loud a passage *is*.
@@ -437,9 +571,13 @@ def loudness_over_time(y: np.ndarray, sr: int, *,
     quantity, and one with holes punched in it where the gate fired would
     describe a recording that stops existing between words.
 
-    >>> curve = kudio.loudness_over_time(y, sr)              # doctest: +SKIP
-    >>> curve.quietest()                                     # doctest: +SKIP
-    (12.4, -38.2)
+    >>> sr = 48000
+    >>> t = np.arange(10 * sr) / sr
+    >>> y = 0.1 * np.sin(2 * np.pi * 997 * t)
+    >>> y[4 * sr:7 * sr] *= 10 ** (-12 / 20)        # three seconds 12 dB down
+    >>> curve = kudio.loudness_over_time(y, sr)
+    >>> [round(v, 1) for v in curve.quietest()]
+    [5.5, -35.0]
 
     :raises FeatureError: for samples that are not finite, as every measurement
         of a curve, its maximum, its range, its spans, would be of them.
@@ -451,18 +589,18 @@ def loudness_over_time(y: np.ndarray, sr: int, *,
     data = finite(_as_channels(y, 'loudness_over_time'), 'loudness_over_time', FeatureError)
     n_channels = data.shape[1]
     if n_channels > len(_CHANNEL_WEIGHTS):
-        raise FeatureError(f"loudness_over_time() handles up to "
+        raise FeatureError(f"loudness_over_time(): handles up to "
                            f"{len(_CHANNEL_WEIGHTS)} channels, got {n_channels}")
 
     block = int(round(window * sr))
     if block < 1 or data.shape[0] < block:
         raise FeatureError(
-            f"loudness_over_time() needs at least {window:g} s "
+            f"loudness_over_time(): needs at least {window:g} s "
             f"({block} samples at {sr} Hz) but got {data.shape[0]}; "
             f"pass a shorter window to measure a shorter clip")
 
     step = max(1, int(round(hop * sr)))
-    power = _block_power(data, int(sr), block, step)
+    power = _block_power(data, int(sr), block, step, 'loudness_over_time')
     weights = np.array(_CHANNEL_WEIGHTS[:n_channels])
     with np.errstate(divide='ignore'):
         values = _OFFSET + 10.0 * np.log10(power @ weights)
@@ -485,20 +623,37 @@ def loudness_range(y: np.ndarray, sr: int) -> float:
     single door slam from setting the answer, and the -20 LU gate -- not the
     integrated measurement's -10 -- is the one Tech 3342 specifies.
 
-    Returns ``0.0`` when nothing survives the gates; a silent or very short
-    clip has no range rather than an undefined one. A clip with NaN or inf in
-    it is refused, as :func:`loudness_over_time` refuses it.
+    Returns ``0.0`` when nothing survives the gates: a silent clip has no
+    range rather than an undefined one.
 
     If you already have the short-term curve, read
     :attr:`LoudnessCurve.range_lu` instead -- this builds one and asks it, and
     measuring the curve twice is the expensive half of both.
 
-    >>> kudio.loudness_range(y, sr)                          # doctest: +SKIP
-    5.7
+    >>> sr = 48000
+    >>> t = np.arange(10 * sr) / sr
+    >>> y = 0.1 * np.sin(2 * np.pi * 997 * t)
+    >>> y[4 * sr:7 * sr] *= 10 ** (-12 / 20)        # three seconds 12 dB down
+    >>> round(kudio.loudness_range(y, sr), 1)
+    7.3
+
+    :param y: mono, or ``(samples, channels)``.
+    :param sr: the rate of *y*, in Hz.
+    :returns: LU.
+
+    :raises FeatureError: for a clip shorter than 3 s, which has not one
+        short-term measurement in it, and for samples that are not finite, as
+        :func:`loudness_over_time` refuses them.
     """
     sr = sample_rate(sr, 'loudness_range', FeatureError)
     y = finite(_as_channels(y, 'loudness_range'), 'loudness_range', FeatureError)
-    curve = loudness_over_time(y, sr, window=SHORT_TERM, hop=CURVE_HOP)
+    need = int(round(SHORT_TERM * sr))
+    if y.shape[0] < need:
+        raise FeatureError(f"loudness_range(): needs at least {SHORT_TERM:g} s ({need} samples "
+                           f"at {sr} Hz), what one short-term measurement spans, and got "
+                           f"{y.shape[0] / sr:g} s ({y.shape[0]} samples)")
+    with called_as('loudness_range', 'loudness_over_time'):
+        curve = loudness_over_time(y, sr, window=SHORT_TERM, hop=CURVE_HOP)
     return curve.range_lu
 
 
@@ -516,10 +671,22 @@ def true_peak(y: np.ndarray, sr: int, *,
 
     Measured by oversampling and taking the maximum. *oversample* defaults to
     whatever brings the rate to at least 192 kHz, which is what the standard
-    asks for; at 48 kHz that is the familiar 4x.
+    asks for; at 48 kHz that is the familiar 4x. It goes 48 times up at most,
+    which brings 4 kHz to 192 kHz: a rate given in kHz, 16 for 16000, would
+    have taken it 12,000 times up, and 10 s of audio to 30 GB.
 
-    >>> kudio.true_peak(y, sr)                               # doctest: +SKIP
-    0.8
+    >>> sr = 48000
+    >>> t = np.arange(10 * sr) / sr
+    >>> y = 0.1 * np.sin(2 * np.pi * 997 * t)
+    >>> y[4 * sr:7 * sr] *= 10 ** (-12 / 20)        # three seconds 12 dB down
+    >>> round(kudio.true_peak(y, sr), 1)
+    -20.0
+
+    :param y: mono, or ``(samples, channels)``.
+    :param sr: the rate of *y*, in Hz.
+    :param oversample: the factor to oversample by, 1 to 48; None brings the
+        rate to 192 kHz or more, or as near as 48 times up does.
+    :returns: dBTP; ``nan``, with a warning, for samples that are not finite.
     """
     sr = sample_rate(sr, 'true_peak', FeatureError)
     data = _as_channels(y, 'true_peak')
@@ -527,8 +694,13 @@ def true_peak(y: np.ndarray, sr: int, *,
         return float('-inf')
     if _corrupt(data, "true_peak()", "true peak"):
         return float('nan')
-    factor = max(1, int(np.ceil(_TRUE_PEAK_SR / sr))) if oversample is None else \
-        count(oversample, 'oversample', 'true_peak', FeatureError)
+    if oversample is None:
+        factor = min(_MOST_OVERSAMPLE, max(1, int(np.ceil(_TRUE_PEAK_SR / sr))))
+    else:
+        factor = count(oversample, 'oversample', 'true_peak', FeatureError)
+        if factor > _MOST_OVERSAMPLE:
+            raise FeatureError(f"true_peak(): oversample is {_MOST_OVERSAMPLE} at most, "
+                               f"which takes 4 kHz to 192 kHz, got {oversample!r}")
 
     peak = _oversampled_peak(data, factor)
     return 20.0 * float(np.log10(peak)) if peak > 0 else float('-inf')
@@ -570,18 +742,28 @@ def normalize_lufs(y: np.ndarray, sr: int, lufs: float = -23.0,
     asked for. Integer audio comes back in its own type, rounded, and there
     the clipping has already happened.
 
+    :param sr: the rate of *y*, in Hz.
+    :param lufs: the target, -23 LUFS by default.
+    :param block_size: the gating block in seconds, as in :func:`loudness`.
+    :returns: *y* times one gain.
     :raises FeatureError: for a clip with NaN or inf in it, which has no
         loudness to scale from.
 
-    >>> quiet = kudio.normalize_lufs(y, sr, lufs=-23.0)      # doctest: +SKIP
+    >>> sr = 48000
+    >>> t = np.arange(10 * sr) / sr
+    >>> y = 0.1 * np.sin(2 * np.pi * 997 * t)
+    >>> y[4 * sr:7 * sr] *= 10 ** (-12 / 20)        # three seconds 12 dB down
+    >>> round(float(kudio.loudness(kudio.normalize_lufs(y, sr, lufs=-16.0), sr)), 1)
+    -16.0
     """
     sr = sample_rate(sr, 'normalize_lufs', FeatureError)
     lufs = within(lufs, 'lufs', 'normalize_lufs', FeatureError, of=' of LUFS')
     y = channels_last(y, 'normalize_lufs', FeatureError)
     x, back = to_float(y, 'normalize_lufs', FeatureError)
-    current = loudness(y, sr, block_size=block_size)
+    with called_as('normalize_lufs', 'loudness'), _measuring('normalize_lufs'):
+        current = loudness(y, sr, block_size=block_size)
     if np.isnan(current):
-        raise FeatureError("normalize_lufs() got a clip with samples that are "
+        raise FeatureError("normalize_lufs(): got a clip with samples that are "
                            "not finite; repair it first")
     if not np.isfinite(current):
         why = _why_not_scaled("clip", y, block_size)
@@ -589,15 +771,15 @@ def normalize_lufs(y: np.ndarray, sr: int, lufs: float = -23.0,
             warn(f"normalize_lufs(): {why}; it was not normalised and comes back "
                  f"as it was")
         return y
-    out = x * float(10 ** ((lufs - current) / 20.0))
+    out = times(x, float(10 ** ((lufs - current) / 20.0)), 'normalize_lufs', FeatureError)
     peak = float(np.max(np.abs(out))) if out.size else 0.0
     if peak > 1.0:
         fate = ("integer audio is clipped there"
                 if np.issubdtype(np.asarray(y).dtype, np.integer)
                 else "the signal will clip when written to an integer format")
-        warnings.warn(f"normalize_lufs: {lufs:.1f} LUFS puts the peak at "
-                      f"{peak:.2f} ({20 * np.log10(peak):.1f} dBFS over); "
-                      f"{fate}", UserWarning, stacklevel=2)
+        give(f"normalize_lufs(): {lufs:.1f} LUFS puts the peak at "
+             f"{peak:.2f} ({20 * np.log10(peak):.1f} dBFS over); "
+             f"{fate}", UserWarning, stacklevel=2)
     return back(out)
 
 
@@ -620,7 +802,15 @@ def match_loudness(y: np.ndarray, reference: np.ndarray, sr: int,
     different rates -- loudness is a property of the sound, not of the
     sampling, so the two are still comparable.
 
-    >>> fair = kudio.match_loudness(enhanced, original, sr)  # doctest: +SKIP
+    :param block_size: the gating block in seconds, as in :func:`loudness`.
+
+    >>> sr = 48000
+    >>> t = np.arange(10 * sr) / sr
+    >>> y = 0.1 * np.sin(2 * np.pi * 997 * t)
+    >>> y[4 * sr:7 * sr] *= 10 ** (-12 / 20)        # three seconds 12 dB down
+    >>> fair = kudio.match_loudness(0.5 * y, y, sr)
+    >>> bool(np.isclose(kudio.loudness(fair, sr), kudio.loudness(y, sr)))
+    True
     """
     sr = sample_rate(sr, 'match_loudness', FeatureError)
     reference_sr = sr if reference_sr is None else \
@@ -628,11 +818,12 @@ def match_loudness(y: np.ndarray, reference: np.ndarray, sr: int,
     y = channels_last(y, 'match_loudness', FeatureError)
     reference = channels_last(reference, 'match_loudness', FeatureError)
     x, back = to_float(y, 'match_loudness', FeatureError)
-    target = loudness(reference, reference_sr, block_size=block_size)
-    current = loudness(y, sr, block_size=block_size)
+    with called_as('match_loudness', 'loudness'), _measuring('match_loudness'):
+        target = loudness(reference, reference_sr, block_size=block_size)
+        current = loudness(y, sr, block_size=block_size)
     if np.isnan(target) or np.isnan(current):
         side = "reference" if np.isnan(target) else "clip"
-        raise FeatureError(f"match_loudness() got a {side} with samples that "
+        raise FeatureError(f"match_loudness(): got a {side} with samples that "
                            f"are not finite; repair it first")
     if not (np.isfinite(target) and np.isfinite(current)):
         why = [_why_not_scaled(what, clip, block_size)
@@ -644,4 +835,5 @@ def match_loudness(y: np.ndarray, reference: np.ndarray, sr: int,
             warn(f"match_loudness(): {'; '.join(said)}; the two were not matched "
                  f"and the clip comes back as it was")
         return y
-    return back(x * float(10 ** ((target - current) / 20.0)))
+    return back(times(x, float(10 ** ((target - current) / 20.0)), 'match_loudness',
+                      FeatureError))

@@ -102,6 +102,34 @@ def test_load_waves_std_len(wav_dir):
     assert all(len(w) == min_len for w in w2d)
 
 
+def test_load_wave_takes_a_path_for_one_file_and_says_what_it_refuses(wav_dir, tmp_path):
+    one = wav_dir / "tone_0.wav"
+    flac = tmp_path / "take.flac"
+    sf.write(str(flac), np.zeros(1600), 16000)
+    y, sr = kudio.load_wave(str(one))
+    assert sr == 16000 and y.size > 0
+    assert kudio.load_wave([one, one], 1)[1] == 16000
+    assert [sr for _, sr in kudio.load_wave([one, one])] == [16000, 16000]
+    refused = [
+        ((str(one), 2), (ValueError, f"load_wave(): num picks one file of a list, and "
+                                    f"{str(one)!r} is a single path; leave num out")),
+        (((str(one), str(one)), 5), (IndexError, "load_wave(): num=5 is out of range for a "
+                                                "list of 2 file(s)")),
+        ((str(flac), None), (ValueError, f"load_wave(): reads .wav files and {str(flac)!r} "
+                                        f"is not one; file_load() reads the other formats")),
+        ((str(wav_dir), None), (ValueError, f"load_wave(): {str(wav_dir)!r} is a folder; "
+                                           f"load_waves() reads one")),
+        ((str(tmp_path / "gone.wav"), None), (
+            ValueError, f"load_wave(): there is no file {str(tmp_path / 'gone.wav')!r}")),
+        ((np.zeros(3), None), (ValueError, "load_wave(): expects a .wav path or a list of "
+                                          "them, got ndarray")),
+    ]
+    for (wave, num), (error, said) in refused:
+        with pytest.raises(error) as caught:
+            kudio.load_wave(wave, num)
+        assert str(caught.value) == said
+
+
 def test_copy_waves_and_load_audio(wav_dir, tmp_path):
     dst = tmp_path / "copied"
     copy_waves(dst, sorted(wav_dir.glob("*.wav")))
@@ -349,11 +377,33 @@ def test_convert_folder_can_overwrite(wav_dir, tmp_path):
 # -- what a fixed-point file cannot hold ---------------------------------------
 
 def test_save_wave_clips_past_full_scale_instead_of_wrapping(tmp_path):
+    """And says how many samples it clipped, which it did without a word."""
     out = tmp_path / "hot.wav"
-    save_wave(out, np.array([1.2, -1.3, 1.0, -1.0, 0.5], np.float32), 16000)
+    with pytest.warns(UserWarning) as caught:
+        save_wave(out, np.array([1.2, -1.3, 1.0, -1.0, 0.5], np.float32), 16000)
+    assert [str(w.message) for w in caught] == [
+        f"save_wave(): 2 of the 5 samples are past full scale, the highest at 1.3, and are "
+        f"clipped to it in {out} (PCM_16)"]
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        save_wave(tmp_path / "float.wav", np.array([1.2, -1.3]), 16000, subtype="FLOAT")
+        save_wave(tmp_path / "full.wav", np.array([1.0, -1.0, 0.5]), 16000)
     import soundfile as sf
     assert sf.read(out, dtype="int16")[0].tolist() == [32767, -32768, 32767,
                                                        -32768, 16384]
+
+
+def test_convert_folder_says_what_it_clipped_in_its_own_name(tmp_path):
+    (tmp_path / "in").mkdir()
+    save_wave(tmp_path / "in" / "hot.wav", np.array([1.2, 0.5, -0.5]), 16000, subtype="FLOAT")
+    with pytest.warns(UserWarning) as caught:
+        result = kudio.convert_folder(tmp_path / "in", tmp_path / "out")
+    target = tmp_path / "out" / "hot.wav"
+    assert result.written == 1
+    assert [str(w.message) for w in caught] == [
+        f"convert_folder(): 1 of the 3 samples are past full scale, the highest at 1.2, and "
+        f"are clipped to it in {target} (PCM_16)"]
 
 
 def test_save_wave_rounds_to_the_nearest_step(tmp_path):
@@ -365,6 +415,18 @@ def test_save_wave_rounds_to_the_nearest_step(tmp_path):
     err = (sf.read(out, dtype="float64")[0] - x) * 32768
     assert np.abs(err).max() <= 0.5 + 1e-6
     assert abs(err.mean()) < 0.02
+
+
+def test_pcm_32_keeps_all_32_bits(tmp_path):
+    """int32 samples, and float64 ones on the same grid, come back bit for bit:
+    through float32 they would keep 24 of the 32 bits."""
+    import soundfile as sf
+    ints = np.random.default_rng(0).integers(-2**31, 2**31, 4000).astype(np.int32)
+    ints[:2] = (-2**31, 2**31 - 1)
+    for name, given in (("int32.wav", ints), ("float64.wav", ints / 2.0**31)):
+        save_wave(tmp_path / name, given, 16000, subtype="PCM_32")
+        back, _ = sf.read(str(tmp_path / name), dtype="int32")
+        assert np.array_equal(back, ints), name
 
 
 def test_save_wave_writes_int16_unchanged(tmp_path):
@@ -689,16 +751,18 @@ def test_polyphase_needs_whole_rates(sine):
 def test_samples_that_are_not_finite_are_not_resampled(res_type, bad):
     """One of them becomes a whole filter length of them, or with the Fourier
     method every sample there is. 1e39 is finite in float64 and inf in the
-    float32 the work is done in."""
+    float32 the work is done in: it is refused for its size, not called NaN or
+    inf."""
     y = np.full((1000, 2), 0.25)
     y[10:13, 1] = bad
     with warnings.catch_warnings():
         warnings.simplefilter("error")                   # the error says it all
         with pytest.raises(ValueError) as caught:
             kudio.resample(y, 16000, 8000, res_type=res_type)
-    assert str(caught.value) == ("resample(): 3 of 2000 sample(s) are not finite in float32, "
-                                 "which it works in (NaN, inf or past 3.4e38); repair the clip "
-                                 "first")
+    assert str(caught.value) == (
+        "resample(): the samples go as high as 1e+39, and float32, which it works in, holds "
+        "3.4e+38 at most; audio runs from -1 to 1" if bad == 1e39 else
+        "resample(): 3 of 2000 sample(s) are not finite (NaN or inf); repair the clip first")
 
 
 @pytest.mark.parametrize("y, shape", [(np.zeros((4, 4, 4)), "(4, 4, 4)"), (0.5, "()"),
@@ -909,10 +973,11 @@ def test_what_is_not_a_rate_is_refused(wav_file, sine, tmp_path, name, value):
         with pytest.raises(ValueError) as caught:
             call(wav_file, sine, out, value)
     if name == 'audio_info' and value is None:
-        assert str(caught.value) == "audio_info(array) needs sr="
+        assert str(caught.value) == "audio_info(): an array of samples needs sr="
     else:
-        assert str(caught.value) == (f"{argument} must be a positive {'whole ' * whole}rate"
-                                     f"{' or None' * optional}, got {value!r}")
+        assert str(caught.value) == (f"{name.split()[0]}(): {argument} must be a positive "
+                                     f"{'whole ' * whole}rate{' or None' * optional}, "
+                                     f"got {value!r}")
     assert not out.exists(), "a mistake in the call leaves nothing behind"
 
 
@@ -958,7 +1023,7 @@ def test_a_shape_no_file_can_hold_leaves_the_file_alone(tmp_path, sine, shape, d
     before = path.read_bytes()
     with pytest.raises(ValueError) as caught:
         save_wave(path, np.zeros(shape), 16000, d_sample=d_sample)
-    assert str(caught.value) == (f"save_wave() writes (frames,) or (frames, channels) with 1 to "
+    assert str(caught.value) == (f"save_wave(): writes (frames,) or (frames, channels) with 1 to "
                                  f"1024 channels, got shape {shape}")
     assert path.read_bytes() == before
     with pytest.raises(ValueError):
@@ -1001,6 +1066,10 @@ REFUSED_BY_LIBSNDFILE = {
     'FLAC at 1 MHz': ('flac', 'PCM_16', (100,), 1000000),
     'Vorbis in a WAV': ('wav', 'VORBIS', (100,), 16000),
     'float in a FLAC': ('flac', 'FLOAT', (100,), 16000),
+    # written where they go, under their own name, these left the file at 0 bytes
+    'two channels of SVX': ('svx', 'PCM_16', (100, 2), 16000),
+    'SVX at 96 kHz': ('svx', 'PCM_16', (100,), 96000),
+    'DWVW in an AIFF': ('aiff', 'DWVW_16', (100,), 8000),
 }
 
 
@@ -1009,6 +1078,536 @@ def _there(tmp_path, sine, extension):
     path = tmp_path / f"take.{extension}"
     save_wave(path, sine, 16000, subtype='MPEG_LAYER_III' if extension == 'mp3' else 'PCM_16')
     return path, path.read_bytes()
+
+
+@pytest.mark.parametrize("extension, container", [("ogg", "OGG"), ("mp3", "MP3")])
+def test_a_format_without_pcm_16_is_written_in_its_own_subtype(tmp_path, sine, extension,
+                                                               container):
+    if container not in sf.available_formats():
+        pytest.skip(f"this libsndfile writes no {container}")
+    path = tmp_path / f"take.{extension}"
+    save_wave(path, sine, 16000)
+    assert sf.info(str(path)).subtype == sf.default_subtype(container)
+
+
+@pytest.mark.parametrize("extension, container, sr, held", [
+    ("wve", "WVE", 16000, 8000), ("xi", "XI", 16000, 44100), ("htk", "HTK", 44100, 44247),
+    ("sds", "SDS", 44100, 44101), ("svx", "SVX", 96000, 30464)])
+def test_a_format_that_cannot_hold_the_rate_is_refused_and_the_file_kept(tmp_path, extension,
+                                                                       container, sr, held):
+    """A 16 kHz clip written as .wve got a header of 8 kHz and played at half
+    its speed, with nothing said."""
+    if container not in sf.available_formats():
+        pytest.skip(f"this libsndfile writes no {container}")
+    path = tmp_path / f"tone.{extension}"
+    path.write_bytes(b"what was there")
+    tone = 0.1 * np.sin(2 * np.pi * 440 * np.arange(sr) / sr)
+    with pytest.raises(AudioIOError) as caught:
+        save_wave(path, tone, sr)
+    assert str(caught.value) == (
+        f"Could not write audio file: {path} ({container} holds the rate as {held} Hz, not "
+        f"the {sr} Hz of the clip, which would play at {held} Hz; "
+        f"resample it to a rate {container} holds or write another format)")
+    assert path.read_bytes() == b"what was there"
+    assert sorted(p.name for p in tmp_path.iterdir()) == [path.name]
+
+
+@pytest.mark.parametrize("extension", ["au", "snd", "AU"])
+def test_a_text_file_named_au_is_no_audio(tmp_path, extension):
+    """libsndfile read it as 8 kHz mu-law without a header, and it came back
+    as noise with nothing said."""
+    path = tmp_path / f"notes.{extension}"
+    path.write_text("this is not audio, only text\n" * 20)
+    why = (f"there is no AU header at its start, so it is not a valid .{extension.lower()} "
+           f"file; libsndfile would read it as 8 kHz mu-law without one")
+    with pytest.raises(AudioIOError) as caught:
+        kudio.file_load(path)
+    assert str(caught.value) == f"Could not load audio file: {path} ({why})"
+    with pytest.raises(AudioIOError) as caught:
+        kudio.audio_info(path)
+    assert str(caught.value) == f"Could not read audio header: {path} ({why})"
+    real = tmp_path / "real.au"
+    save_wave(real, np.zeros(100), 8000)
+    real = real.rename(tmp_path / f"real.{extension}")      # save_wave writes no .snd
+    assert kudio.file_load(real, sr=None)[1] == 8000
+
+
+@pytest.mark.parametrize("extension, subtype, channels, sr, n", [
+    ("sds", None, 1, 22050, 5512), ("sds", "PCM_24", 1, 16000, 4000),
+    ("paf", "PCM_24", 6, 8000, 2000), ("paf", "PCM_24", 3, 8000, 2000)])
+def test_samples_libsndfile_writes_wrong_are_refused(tmp_path, extension, subtype, channels,
+                                                    sr, n):
+    """libsndfile 1.2.2 writes these off by up to 0.8 and says nothing."""
+    path = tmp_path / f"take.{extension}"
+    path.write_bytes(b"what was there")
+    y = np.stack([0.4 * np.sin(2 * np.pi * (300 + 50 * c) * np.arange(n) / sr)
+                  for c in range(channels)], 1)
+    with pytest.raises(AudioIOError, match=r"with samples off by up to "):
+        save_wave(path, y if channels > 1 else y[:, 0], sr, subtype=subtype)
+    assert path.read_bytes() == b"what was there"
+    save_wave(tmp_path / "fine.paf", y, sr)                 # 16 bits it gets right
+
+
+def test_a_container_written_by_name_lands_whole_and_alone(tmp_path):
+    """SD2 writes its resource fork beside it, ._name; both arrive."""
+    if "SD2" not in sf.available_formats():
+        pytest.skip("this libsndfile writes no SD2")
+    path = tmp_path / "take.sd2"
+    path.write_bytes(b"what was there")
+    save_wave(path, 0.1 * np.ones(100), 44100)
+    assert sf.info(str(path)).samplerate == 44100
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["._take.sd2", "take.sd2"]
+
+
+#: what libsndfile 1.2 refuses to write and says no more of than "Format not
+#: recognised.": the extension, the subtype, the channels, the rate, and what
+#: is said instead
+NOT_WRITTEN = [
+    ("svx", None, 2, 16000, "SVX PCM_16 with 2 channels; it writes it with 1 channel"),
+    ("sds", "PCM_24", 2, 16000, "SDS PCM_24 with 2 channels; it writes it with 1 channel"),
+    ("htk", None, 2, 16000, "HTK PCM_16 with 2 channels; it writes it with 1 channel"),
+    ("wve", None, 2, 8000, "WVE ALAW with 2 channels; it writes it with 1 channel"),
+    ("xi", None, 2, 44100, "XI DPCM_16 with 2 channels; it writes it with 1 channel"),
+    ("wav", "GSM610", 2, 8000, "WAV GSM610 with 2 channels; it writes it with 1 channel"),
+    ("au", "G721_32", 2, 8000, "AU G721_32 with 2 channels; it writes it with 1 channel"),
+    # DWVW in any format is refused before this: test_dwvw_is_refused_in_any_format
+    ("wav", "NMS_ADPCM_16", 2, 8000,
+     "WAV NMS_ADPCM_16 with 2 channels; it writes it with 1 channel"),
+    ("raw", "vox_adpcm", 2, 8000, "RAW VOX_ADPCM with 2 channels; it writes it with 1 channel"),
+    ("wav", "IMA_ADPCM", 3, 16000,
+     "WAV IMA_ADPCM with 3 channels; it writes it with up to 2 channels"),
+    ("w64", "MS_ADPCM", 3, 16000,
+     "W64 MS_ADPCM with 3 channels; it writes it with up to 2 channels"),
+    ("voc", None, 3, 16000, "VOC PCM_16 with 3 channels; it writes it with up to 2 channels"),
+    ("avr", None, 3, 16000, "AVR PCM_16 with 3 channels; it writes it with up to 2 channels"),
+    ("mpc2k", None, 3, 16000,
+     "MPC2K PCM_16 with 3 channels; it writes it with up to 2 channels"),
+    ("mp3", "MPEG_LAYER_III", 3, 16000,
+     "MP3 MPEG_LAYER_III with 3 channels; it writes it with up to 2 channels"),
+    ("flac", None, 9, 16000, "FLAC PCM_16 with 9 channels; it writes it with up to 8 channels"),
+    ("ogg", "OPUS", 256, 48000,
+     "OGG OPUS with 256 channels; it writes it with up to 255 channels"),
+    ("ircam", None, 257, 16000,
+     "IRCAM PCM_16 with 257 channels; it writes it with up to 256 channels"),
+]
+
+
+@pytest.mark.parametrize("extension, subtype, channels, sr, said", NOT_WRITTEN,
+                         ids=[f"{c} of {e} {s or ''}".strip()
+                              for e, s, c, _, _ in NOT_WRITTEN])
+def test_what_libsndfile_does_not_write_is_said(tmp_path, extension, subtype, channels, sr,
+                                                said):
+    """All libsndfile says is "Format not recognised.", of SVX among them."""
+    if said.split()[0] not in sf.available_formats():
+        pytest.skip(f"this libsndfile writes no {said.split()[0]}")
+    path = tmp_path / f"take.{extension}"
+    path.write_bytes(b"what was there")
+    with pytest.raises(AudioIOError) as caught:
+        save_wave(path, np.zeros((channels + 100, channels)), sr, subtype=subtype)
+    assert str(caught.value) == (f"Could not write audio file: {path} (libsndfile does "
+                                 f"not write {said})")
+    assert path.read_bytes() == b"what was there"
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_a_format_written_with_no_count_of_channels_is_said_with_its_rate(tmp_path,
+                                                                         monkeypatch):
+    import kudio.core.io as io
+    monkeypatch.setattr(io, "_channels_written", lambda *a: 0)
+    with pytest.raises(AudioIOError, match=r"\(libsndfile does not write SVX PCM_16 with 2 "
+                                           r"channels at 16000 Hz\)$"):
+        save_wave(tmp_path / "take.svx", np.zeros((100, 2)), 16000)
+
+
+@pytest.mark.parametrize("channels, sr, d_sample, said", [
+    (256, 16000, None, "with 256 channels; it writes it with up to 255 channels"),
+    (1, 200001, None, "at 200001 Hz; it writes it at up to 200000 Hz"),
+    (1, 16000, 384000, "at 384000 Hz; it writes it at up to 200000 Hz"),
+], ids=["256 channels", "200001 Hz", "resampled to 384 kHz"])
+def test_vorbis_that_crashes_libsndfile_is_refused_before_it(tmp_path, channels, sr,
+                                                             d_sample, said):
+    """libsndfile 1.2.0 and 1.2.2 stop the program on either, instead of an
+    error. Run in a process of its own, so that on a tree without the check it
+    is that process that ends."""
+    path = tmp_path / "take.ogg"
+    path.write_bytes(b"what was there")
+    code = ("import numpy as np; from kudio import save_wave\n"
+            f"save_wave({str(path)!r}, np.zeros(({channels} + 100, {channels})), {sr}, "
+            f"d_sample={d_sample})")
+    here = os.path.dirname(os.path.dirname(kudio.__file__))
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                          env={**os.environ, "PYTHONPATH": here})
+    assert done.returncode == 1, done.stderr[-500:]
+    assert done.stderr.rstrip().splitlines()[-1] == (
+        f"kudio.exceptions.AudioIOError: Could not write audio file: {path} (libsndfile "
+        f"does not write OGG VORBIS {said})")
+    assert path.read_bytes() == b"what was there"
+
+
+def test_vorbis_at_the_most_it_takes_is_written(tmp_path):
+    save_wave(tmp_path / "many.ogg", 0.1 * np.ones((1000, 255)), 16000)
+    save_wave(tmp_path / "fast.ogg", 0.1 * np.ones(4000), 200000)
+    assert sf.info(str(tmp_path / "many.ogg")).channels == 255
+    assert sf.info(str(tmp_path / "fast.ogg")).samplerate == 200000
+
+
+def _sd2():
+    if "SD2" not in sf.available_formats():
+        pytest.skip("this libsndfile writes no SD2")
+
+
+def _failing(monkeypatch, *which):
+    """io._replace, failing on the calls counted in *which* from 1."""
+    import kudio.core.io as io
+    replace, calls = io._replace, []
+
+    def counted(source, target):
+        calls.append(target)
+        if len(calls) in which:
+            raise OSError(5, "Input/output error")
+        replace(source, target)
+    monkeypatch.setattr(io, "_replace", counted)
+    return calls
+
+
+@pytest.mark.parametrize("there", [True, False], ids=["over a pair", "where none was"])
+def test_sd2_whose_second_file_cannot_go_puts_the_first_back(tmp_path, sine, monkeypatch,
+                                                             there):
+    _sd2()
+    path = tmp_path / "take.sd2"
+    before = {}
+    if there:
+        save_wave(path, sine, 16000)
+        before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+        assert sorted(before) == ["._take.sd2", "take.sd2"]
+    _failing(monkeypatch, 2)
+    with pytest.raises(AudioIOError, match=r"\(Input/output error\)$"):
+        save_wave(path, -sine, 22050)       # ._take.sd2 holds the rate, not the samples
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
+
+
+def test_sd2_whose_first_file_cannot_be_put_back_says_so(tmp_path, sine, monkeypatch):
+    _sd2()
+    path = tmp_path / "take.sd2"
+    save_wave(path, sine, 16000)
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    calls = _failing(monkeypatch, 2, 3)
+    with pytest.raises(AudioIOError) as caught:
+        save_wave(path, -sine, 22050)
+    first = calls[0]
+    assert str(caught.value) == (
+        f"Could not write audio file: {path} ([Errno 5] Input/output error; {first} stays "
+        f"the new file, since putting it back failed as well ([Errno 5] Input/output error))")
+    after = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    name = os.path.basename(first)
+    (other,) = set(before) - {name}
+    assert after[name] != before[name] and after[other] == before[other]
+
+
+@pytest.mark.parametrize("extension", ["svx", "sd2"])
+def test_a_file_written_by_name_keeps_the_permissions_there(tmp_path, sine, monkeypatch,
+                                                            extension):
+    """On Windows a file that may not be written is not replaced at all, and
+    the mode is otherwise the same for every file, so it is the call to chmod
+    that is looked for there."""
+    if extension == "sd2":
+        _sd2()
+    path, _ = _there(tmp_path, sine, extension)
+    if os.name != 'nt':
+        path.chmod(0o640)
+    mode = path.stat().st_mode & 0o7777
+    given, chmod = [], os.chmod
+
+    def seen(name, m, *args, **kwargs):
+        given.append((os.path.basename(name), m))
+        return chmod(name, m, *args, **kwargs)
+    monkeypatch.setattr(os, "chmod", seen)
+    save_wave(path, -sine, 16000)
+    assert (path.name, mode) in given
+    assert path.stat().st_mode & 0o7777 == mode
+
+
+@pytest.mark.skipif(os.name != 'nt', reason="only Windows keeps a file that is open")
+@pytest.mark.parametrize("extension", ["svx", "sd2"])
+def test_a_file_written_by_name_that_is_open_elsewhere_is_overwritten(tmp_path, sine,
+                                                                      extension):
+    if extension == "sd2":
+        _sd2()
+    path, before = _there(tmp_path, sine, extension)
+    apart = tmp_path / "apart" / path.name
+    apart.parent.mkdir()
+    save_wave(apart, -sine, 16000)
+    with open(path, 'rb'):
+        save_wave(path, -sine, 16000)
+    assert path.read_bytes() == apart.read_bytes() != before
+    assert sorted(p.name for p in tmp_path.iterdir() if p.is_file()) == sorted(
+        p.name for p in apart.parent.iterdir())
+
+
+def test_an_empty_path_is_not_the_folder_this_runs_in(capsys):
+    """kudio info \"\" said: Could not read audio header: . (it is a folder)."""
+    with pytest.raises(AudioIOError) as refused:
+        kudio.audio_info("")
+    assert str(refused.value) == "Could not read audio header: '' (the path is empty)"
+    from kudio.cli import main
+    assert main(["info", ""]) == 2
+    assert capsys.readouterr().err == ("kudio info: Could not read audio header: '' "
+                                       "(the path is empty)\n")
+
+
+# -- a path given as '' --------------------------------------------------------
+
+#: '' is '.' to Path, the folder this runs in; every call that takes a path
+#: refuses it in the words it has for a file that is not there. The call, run
+#: in a folder holding src/a.wav and noise/n.wav, the error and what it says
+NOT_FILE = "[Errno 2] No such file or directory: '' (the path is empty)"
+EMPTY_PATHS = {
+    'file_load': (lambda: file_load(''), AudioIOError,
+                  "Could not load audio file: '' (the path is empty)"),
+    'audio_info': (lambda: kudio.audio_info(''), AudioIOError,
+                   "Could not read audio header: '' (the path is empty)"),
+    'save_wave': (lambda: save_wave('', np.zeros(100), 16000), AudioIOError,
+                  "Could not write audio file: '' (the path is empty)"),
+    'load_wave': (lambda: kudio.load_wave(''), ValueError,
+                  "load_wave(): there is no file '' (the path is empty)"),
+    'load_waves': (lambda: load_waves(''), AudioIOError,
+                   "load_waves(): no audio files found in '' (the path is empty)"),
+    'LoadAudio': (lambda: LoadAudio(''), NotADirectoryError,
+                  "Folder not found: '' (the path is empty)"),
+    'check_path': (lambda: check_path(''), ValueError,
+                   "check_path(): path='' (the path is empty)"),
+    'check_file': (lambda: check_file(''), ValueError,
+                   "check_file(): file_dir='' (the path is empty)"),
+    'copy_waves(path)': (lambda: copy_waves('', ['src/a.wav']), ValueError,
+                         "copy_waves(): path='' (the path is empty)"),
+    'copy_waves(wave_)': (lambda: copy_waves('copies', ''), ValueError,
+                          "copy_waves(): wave_='' (the path is empty)"),
+    'melspectrogram': (lambda: kudio.melspectrogram(''), AudioIOError,
+                       "Could not load audio file: '' (the path is empty)"),
+    'file_to_spectrogram': (lambda: kudio.file_to_spectrogram(''), AudioIOError,
+                            "Could not load audio file: '' (the path is empty)"),
+    'save_spectrogram_as_wave(wave_out_dir)': (
+        lambda: kudio.save_spectrogram_as_wave('', 'src/a.wav', np.zeros((10, 257))),
+        AudioIOError, "Could not write audio file: '' (the path is empty)"),
+    'save_spectrogram_as_wave(noisy_file)': (
+        lambda: kudio.save_spectrogram_as_wave('out.wav', '', np.zeros((10, 257))),
+        AudioIOError, "Could not load audio file: '' (the path is empty)"),
+    'convert_folder(src)': (lambda: kudio.convert_folder('', 'out'), AudioIOError,
+                            "convert_folder(): no audio files found in '' (the path is empty)"),
+    'convert_folder(dst)': (lambda: kudio.convert_folder('src', ''), ValueError,
+                            "convert_folder(): dst='' (the path is empty)"),
+    'convert_folder(root)': (lambda: kudio.convert_folder('src', 'out', root=''), ValueError,
+                             "convert_folder(): root='' (the path is empty)"),
+    'enhance_folder(src)': (lambda: kudio.enhance_folder('', 'out'), AudioIOError,
+                            "enhance_folder(): no audio files found in '' (the path is empty)"),
+    'enhance_folder(dst)': (lambda: kudio.enhance_folder('src', ''), ValueError,
+                            "enhance_folder(): dst='' (the path is empty)"),
+    'Synthesizer(clean)': (lambda: kudio.Synthesizer('', 'noise', 'mixed'), ValueError,
+                           "No wave files found in clean path: '' (the path is empty)"),
+    'Synthesizer(noise)': (lambda: kudio.Synthesizer('src', '', 'mixed'), ValueError,
+                           "No wave files found in noise path: '' (the path is empty)"),
+    'Synthesizer(root)': (lambda: kudio.Synthesizer('src', 'noise', 'mixed', root=''),
+                          ValueError, "Synthesizer(): root='' (the path is empty)"),
+    'load_manifest': (lambda: kudio.load_manifest(''), FileNotFoundError, NOT_FILE),
+    'save_manifest': (lambda: kudio.save_manifest('', [kudio.Pair('src/a.wav', 'src/a.wav')]),
+                      FileNotFoundError, NOT_FILE),
+    'load_labels': (lambda: kudio.load_labels(''), FileNotFoundError, NOT_FILE),
+    'save_labels': (lambda: kudio.save_labels('', [kudio.Label(0.0, 1.0, 'a')]),
+                    FileNotFoundError, NOT_FILE),
+    'load_rttm': (lambda: kudio.load_rttm(''), FileNotFoundError, NOT_FILE),
+    'score_dataset(deg)': (lambda: kudio.score_dataset('', reference='src', metrics='snr'),
+                           ValueError,
+                           "score_dataset(): deg='' (the path is empty)"),
+    'score_dataset(reference)': (lambda: kudio.score_dataset('src', reference='', metrics='snr'),
+                                 ValueError,
+                                 "score_dataset(): reference='' (the path is empty)"),
+    'score_dataset(baseline)': (
+        lambda: kudio.score_dataset('src', reference='src', baseline='', metrics='snr'),
+        ValueError,
+        "score_dataset(): baseline='' (the path is empty)"),
+    'score_dataset(groups)': (
+        lambda: kudio.score_dataset('src', metrics='wada_snr', groups=''), ValueError,
+        "score_dataset(): groups='' (the path is empty)"),
+    'DatasetScore.save_rows': (
+        lambda: kudio.score_dataset('src', metrics='wada_snr').save_rows(''), ValueError,
+        "save_rows(): path='' (the path is empty)"),
+}
+
+
+@pytest.fixture
+def a_folder_to_run_in(tmp_path, monkeypatch):
+    """tmp_path as the working folder, with src/a.wav and noise/n.wav in it."""
+    rng = np.random.default_rng(0)
+    for name in ("src/a.wav", "noise/n.wav"):
+        (tmp_path / name).parent.mkdir()
+        save_wave(tmp_path / name, 0.1 * rng.standard_normal(16000), 16000)
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+@pytest.mark.parametrize("name", EMPTY_PATHS)
+def test_a_path_given_as_empty_is_refused(a_folder_to_run_in, name):
+    call, error, said = EMPTY_PATHS[name]
+    there = sorted(p.as_posix() for p in a_folder_to_run_in.rglob("*"))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with pytest.raises(error) as caught:
+            call()
+    assert type(caught.value) is error
+    assert str(caught.value) == said
+    assert sorted(p.as_posix() for p in a_folder_to_run_in.rglob("*")) == there
+
+
+def test_an_empty_out_path_is_still_the_folder_mixed(a_folder_to_run_in):
+    """out_path='' is the default, and the default is "mixed"."""
+    assert kudio.Synthesizer("src", "noise").noisyDir == Path("mixed")
+    assert kudio.Synthesizer("src", "noise", "").noisyDir == Path("mixed")
+
+
+@pytest.mark.parametrize("extension, container, subtype, sr", [
+    ("wav", "WAV", "GSM610", 8000), ("wav", "WAV", "NMS_ADPCM_16", 8000),
+    ("au", "AU", "G721_32", 8000), ("xi", "XI", "DPCM_16", 44100)])
+def test_audio_info_reads_what_file_load_reads_where_libsndfile_cannot_seek(
+        tmp_path, capsys, extension, container, subtype, sr):
+    """blocks() asks for a frame count first in these, and audio_info and
+    kudio info refused files file_load reads."""
+    if not sf.check_format(container, subtype):
+        pytest.skip(f"this libsndfile writes no {container} {subtype}")
+    path = tmp_path / f"take.{extension}"
+    sf.write(str(path), 0.3 * np.sin(np.arange(8000) / 7), sr, format=container,
+             subtype=subtype)
+    y, _ = file_load(path, sr=None)
+    info = kudio.audio_info(path)
+    assert info.frames == len(y) and info.peak == pytest.approx(float(np.max(np.abs(y))))
+    from kudio.cli import main
+    assert main(["info", str(path)]) == 0
+
+
+@pytest.mark.parametrize("run", [kudio.convert_folder, kudio.enhance_folder],
+                         ids=["convert_folder", "enhance_folder"])
+def test_a_folder_is_not_written_into_itself(tmp_path, run):
+    """convert_folder(src, src) said there were no audio files in src, every
+    one being left out as one the run writes."""
+    save_wave(tmp_path / "a.wav", np.zeros(800), 16000)
+    before = (tmp_path / "a.wav").read_bytes()
+    for dst in (tmp_path, tmp_path / "." / ""):
+        with pytest.raises(ValueError, match=rf"^{run.__name__}\(\): dst is src itself"):
+            run(tmp_path, dst)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["a.wav"]
+    assert (tmp_path / "a.wav").read_bytes() == before
+
+
+def _another_way_to(target, name, kind):
+    """*name*, a junction or a symbolic link to the folder *target*, or *target*
+    itself for "spelled"; skips where this system cannot make the link."""
+    if kind == "spelled":
+        return target
+    if kind == "junction":
+        if os.name != "nt":
+            pytest.skip("junctions are made on Windows")
+        import _winapi
+        _winapi.CreateJunction(str(target), str(name))
+        return name
+    try:
+        name.symlink_to(target, target_is_directory=True)
+    except (OSError, NotImplementedError) as e:
+        pytest.skip(f"no symbolic links here: {e}")
+    return name
+
+
+def _takes(folder):
+    """Two takes at 44.1 kHz in 24 bits, one in each of two subfolders."""
+    t = np.arange(4410) / 44100
+    for i in range(2):
+        save_wave(folder / f"s{i}" / f"t{i}.wav",
+                  0.2 * np.sin(2 * np.pi * (150 + 20 * i) * t), 44100, subtype="PCM_24")
+    return {p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob("*.wav")}
+
+
+@pytest.mark.parametrize("kind", ["junction", "symlink"])
+@pytest.mark.parametrize("run", [kudio.convert_folder, kudio.enhance_folder],
+                         ids=["convert_folder", "enhance_folder"])
+def test_a_folder_is_not_written_into_itself_through_a_link(tmp_path, run, kind):
+    """dst was compared with src as it is spelled, so a junction back to src got
+    the outputs written beside the files read, and with overwrite=True each
+    44.1 kHz original was replaced by its 8 kHz copy."""
+    src = tmp_path / "raw"
+    before = _takes(src)
+    link = _another_way_to(src, tmp_path / "raw_link", kind)
+    for a, b in ((src, link), (link, src)):
+        with pytest.raises(ValueError) as caught:
+            run(a, b, sr=8000, overwrite=True)
+        assert str(caught.value).startswith(f"{run.__name__}(): dst is src itself, {b} "
+                                            f"leads to ")
+    assert {p.relative_to(src).as_posix(): p.read_bytes()
+            for p in src.rglob("*.wav")} == before
+
+
+@pytest.mark.parametrize("kind", ["spelled", "junction", "symlink"])
+@pytest.mark.parametrize("run", [kudio.convert_folder, kudio.enhance_folder],
+                         ids=["convert_folder", "enhance_folder"])
+def test_what_a_run_writes_inside_src_is_not_read_by_the_next(tmp_path, run, kind):
+    """Written into src/out, by that name or through a link to it, the outputs
+    were collected by the next run and processed again (enhance_folder did so
+    even with dst spelled src/out)."""
+    src = tmp_path / "raw"
+    before = _takes(src)
+    (src / "out").mkdir()
+    dst = _another_way_to(src / "out", tmp_path / "out_link", kind)
+    for _ in range(2):
+        assert run(src, dst, sr=8000, overwrite=True).total == 2
+    assert sorted(p.relative_to(src).as_posix() for p in src.rglob("*.wav")) == [
+        "out/s0/t0.wav", "out/s1/t1.wav", "s0/t0.wav", "s1/t1.wav"]
+    assert {name: (src / name).read_bytes() for name in before} == before
+
+
+def test_files_that_all_lie_in_dst_through_a_link_are_refused_by_convert_folder(tmp_path):
+    """A list of files whose folder dst leads to: each would be replaced by its
+    8 kHz copy. convert_folder refused it as spelled, not through a link."""
+    src = tmp_path / "raw"
+    before = _takes(src)
+    link = _another_way_to(src, tmp_path / "raw_link", "junction" if os.name == "nt"
+                           else "symlink")
+    files = sorted(src.rglob("*.wav"))
+    with pytest.raises(AudioIOError, match=r"^convert_folder\(\): the 2 file\(s\) of .* all "
+                                           r"lie in dst, "):
+        kudio.convert_folder(files, link, sr=8000, overwrite=True)
+    assert {p.relative_to(src).as_posix(): p.read_bytes()
+            for p in src.rglob("*.wav")} == before
+
+
+@pytest.mark.parametrize("kind", ["spelled", "junction"])
+def test_a_list_of_files_is_denoised_in_place_with_their_folder_as_dst(tmp_path, kind):
+    """Named one by one, files are taken as named: a conversion's outputs get a
+    denoise pass of their own this way, each written back where it was."""
+    src = tmp_path / "out"
+    before = _takes(src)
+    if kind == "junction" and os.name != "nt":
+        pytest.skip("junctions are made on Windows")
+    dst = _another_way_to(src, tmp_path / "out_link", kind)
+    files = sorted(src.rglob("*.wav"))
+    result = kudio.enhance_folder(files, dst, overwrite=True)
+    assert (result.written, result.total, result.failed) == (2, 2, [])
+    after = {p.relative_to(src).as_posix(): p.read_bytes() for p in src.rglob("*.wav")}
+    assert sorted(after) == sorted(before)
+    assert all(after[name] != before[name] for name in before)
+
+
+def test_a_format_with_a_rate_of_its_own_writes_at_that_rate(tmp_path):
+    if "WVE" not in sf.available_formats():
+        pytest.skip("this libsndfile writes no WVE")
+    save_wave(tmp_path / "tone.wve", np.zeros(800), 8000)
+    assert sf.info(str(tmp_path / "tone.wve")).samplerate == 8000
+
+
+def test_a_subtype_the_format_does_not_hold_is_refused_with_the_ones_it_does(tmp_path, sine):
+    path = tmp_path / "take.flac"
+    held = ", ".join(sorted(sf.available_subtypes("FLAC")))
+    with pytest.raises(AudioIOError) as caught:
+        save_wave(path, sine, 16000, subtype="FLOAT")
+    assert str(caught.value) == (f"Could not write audio file: {path} (FLAC does not hold "
+                                 f"subtype 'FLOAT'; it holds {held})")
+    assert not path.exists()
 
 
 @pytest.mark.parametrize("name", REFUSED_BY_LIBSNDFILE)
@@ -1028,7 +1627,7 @@ def test_what_libsndfile_refuses_leaves_the_file_there_as_it_was(tmp_path, sine,
 @pytest.mark.parametrize("error, raised, said", [
     (OSError(28, "No space left on device"), AudioIOError, "No space left on device"),
     (RuntimeError("the disk was pulled out"), AudioIOError, "the disk was pulled out"),
-    (MemoryError(), AudioIOError, "MemoryError"),
+    (MemoryError(), MemoryError, None),          # memory, not the file: it goes on as it is
     (KeyboardInterrupt(), KeyboardInterrupt, None),
 ], ids=["disk full", "an error", "no text", "Ctrl-C"])
 def test_a_write_that_breaks_off_half_way_leaves_the_file_there(tmp_path, sine, monkeypatch,
@@ -1076,6 +1675,79 @@ def test_an_extension_that_is_no_format_writes_nothing(tmp_path, sine, name):
     with pytest.raises(AudioIOError, match="there is no format to take from the extension"):
         save_wave(tmp_path / name, sine, 16000)
     assert not list(tmp_path.iterdir())
+
+
+def _apple_double(path):
+    """What macOS writes beside a file it copies to a drive of another kind:
+    the AppleDouble header and Finder's data, 4 KB."""
+    path.write_bytes(b"\x00\x05\x16\x07\x00\x02\x00\x00" + b"Mac OS X        "
+                     + bytes(4096 - 24))
+
+
+def test_a_folder_leaves_out_what_macos_writes_beside_each_file(tmp_path, sine):
+    """check_input took ._s0.wav as a recording, so convert_folder counted a
+    failure for each and Synthesizer refused the whole folder; score_dataset
+    leaves out every name that starts with a dot."""
+    raw = tmp_path / "raw"
+    for name in ("s0.wav", "sub/s1.wav"):
+        save_wave(raw / name, sine, 16000)
+        _apple_double((raw / name).parent / f"._{Path(name).name}")
+    save_wave(raw / ".hidden.wav", sine, 16000)
+    assert check_input(raw) == ([raw / "s0.wav", raw / "sub" / "s1.wav"], [])
+    assert check_input([raw / "._s0.wav"]) == ([raw / "._s0.wav"], [])
+    result = kudio.convert_folder(raw, tmp_path / "out")
+    assert (result.written, result.total, result.failed) == (2, 2, [])
+    assert len(load_waves(raw)) == 2
+    syn = kudio.Synthesizer(raw, raw / "s0.wav", tmp_path / "mixed", snr_ratio=0)
+    assert syn.wave_input()[0] == [raw / "s0.wav", raw / "sub" / "s1.wav"]
+
+
+def _temporary_names(monkeypatch):
+    """The temporary files save_wave puts in place, as they are put."""
+    import kudio.core.io as io_module
+    seen, settle = [], io_module._settle
+    monkeypatch.setattr(io_module, "_settle",
+                        lambda made, target: (seen.append(os.path.basename(made)),
+                                              settle(made, target))[1])
+    return seen
+
+
+def test_the_file_written_before_it_takes_its_place_says_whose_it_is(tmp_path, sine,
+                                                                       monkeypatch):
+    """A write killed half-way left .d5f7851a.tmp beside the file, a name that
+    says nothing of where it came from or whether it may go."""
+    import re
+    seen = _temporary_names(monkeypatch)
+    save_wave(tmp_path / "take.flac", sine, 16000)
+    assert len(seen) == 1 and re.fullmatch(r"\.kudio-take\.flac\.[0-9a-f]{8}\.tmp", seen[0])
+    assert [p.name for p in tmp_path.iterdir()] == ["take.flac"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the 259-character path is Windows'")
+@pytest.mark.parametrize("length", [250, 256, 257])
+def test_a_short_name_near_the_longest_path_is_written(tmp_path, sine, monkeypatch, length):
+    """The temporary file beside it took 14 characters, so abcde.wav on a path
+    of 256 or 257 characters failed with 'System error.' where soundfile
+    wrote it."""
+    name = "abcde.wav"
+    folder = tmp_path / ("d" * (length - len(str(tmp_path)) - 2 - len(name)))
+    folder.mkdir()
+    path = folder / name
+    assert len(str(path)) == length
+    seen = _temporary_names(monkeypatch)
+    save_wave(path, sine, 16000)
+    assert sf.info(str(path)).frames == len(sine)
+    assert len(seen) == 1 and len(seen[0]) <= len(name)
+    assert [p.name for p in folder.iterdir()] == [name]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the name, not the path, runs out first here")
+def test_a_name_of_250_bytes_is_written(tmp_path, sine):
+    """.kudio-<name>.<8>.tmp is 20 bytes longer than the name, past 255."""
+    path = tmp_path / ("a" * 246 + ".wav")
+    save_wave(path, sine, 16000)
+    assert sf.info(str(path)).frames == len(sine)
+    assert [p.name for p in tmp_path.iterdir()] == [path.name]
 
 
 def test_a_link_stays_a_link(tmp_path, sine):
@@ -1546,7 +2218,8 @@ def test_a_block_is_not_counted_for_a_cut(tmp_path, short, said):
         _in_silence(lambda p: kudio.audio_info(p, peak=False), path)
 
 
-@pytest.mark.parametrize("length", [0, 0x7FFFF000, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF], ids=hex)
+# 0 is read to the end with a warning: test_a_wav_whose_header_says_0_samples_is_read_to_its_end
+@pytest.mark.parametrize("length", [0x7FFFF000, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF], ids=hex)
 @pytest.mark.parametrize("name", ['file_load', 'audio_info', 'audio_info of the header'])
 def test_a_length_left_by_a_program_that_streams_is_none(tmp_path, name, length):
     path = _listed(tmp_path / "a.wav", FMT, _data(length, 32000))
@@ -1682,3 +2355,178 @@ def test_a_set_that_is_scored_says_it_with_the_item(tmp_path, sine):
     assert [note.split(": the header says")[0] for note in notes['a']] == [
         str(tmp_path / side / "a.wav") for side in ("ref", "deg")]
     assert not notes['b']
+
+
+# -- 5.0.1j: inputs that are not there, a header that says 0, DWVW, ALAC_32 ------
+
+def test_a_src_that_is_not_there_is_said_to_be_missing(tmp_path):
+    """Not 'no audio files found in', which sounds like a folder without
+    audio, when it is a name that is wrong."""
+    for call, where in ((kudio.convert_folder, "convert_folder"),
+                        (kudio.enhance_folder, "enhance_folder")):
+        with pytest.raises(kudio.AudioIOError,
+                           match=rf"^{where}\(\): src '.*claen' does not exist$"):
+            call(str(tmp_path / "claen"), tmp_path / "out")
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_whole_input_that_finds_nothing_is_refused(tmp_path):
+    """load_waves gave [] and copy_waves made its folder and gave [], a log
+    line nobody sees beside them: one folder named wrong was 0 examples."""
+    missing = str(tmp_path / "claen")
+    with pytest.raises(kudio.AudioIOError, match=r"^load_waves\(\): wave '.*claen' does not exist"):
+        kudio.load_waves(missing)
+    with pytest.raises(kudio.AudioIOError, match=r"^copy_waves\(\): wave_ '.*claen' does not exist"):
+        kudio.copy_waves(tmp_path / "picked", missing)
+    assert not (tmp_path / "picked").exists()
+    (tmp_path / "none").mkdir()
+    with pytest.raises(kudio.AudioIOError, match=r"^load_waves\(\): no audio files found in"):
+        kudio.load_waves(str(tmp_path / "none"))
+    # one missing entry of a list is skipped, as it was
+    save_wave(tmp_path / "a.wav", np.zeros(160), 16000)
+    assert len(kudio.load_waves([str(tmp_path / "a.wav"), missing])) == 1
+
+
+def _zero_length(path, sr=16000, seconds=6):
+    y = (0.3 * np.sin(2 * np.pi * 220 * np.arange(seconds * sr) / sr)).astype(np.float32)
+    save_wave(path, y, sr)
+    data = bytearray(path.read_bytes())
+    at = data.index(b'data') + 4
+    struct.pack_into('<I', data, at, 0)
+    struct.pack_into('<I', data, 4, 0)
+    path.write_bytes(bytes(data))
+    return seconds * sr
+
+
+def test_a_wav_whose_header_says_0_samples_is_read_to_its_end(tmp_path):
+    """A recorder that stopped before it could go back to its header leaves
+    0 there; libsndfile read the six seconds after it as none."""
+    path = tmp_path / "take.wav"
+    n = _zero_length(path)
+    with pytest.warns(UserWarning, match=r"its header gives the length of its samples as 0"):
+        y, sr = file_load(path)
+    assert len(y) == n and sr == 16000
+    with pytest.warns(UserWarning, match=r"its header gives the length of its samples as 0"):
+        info = kudio.audio_info(path)
+    assert info.frames == n and info.duration == 6.0 and info.peak > 0.29
+    with pytest.warns(UserWarning, match=r"its header gives the length of its samples as 0"):
+        assert kudio.audio_info(path, peak=False).frames == n
+    with pytest.warns(UserWarning, match=r"its header gives the length"):
+        result = kudio.convert_folder(str(tmp_path), tmp_path / "out")
+    assert result.written == 1 and not result.failed
+
+
+def test_a_wav_with_no_samples_is_still_empty(tmp_path):
+    import warnings
+    path = tmp_path / "empty.wav"
+    save_wave(path, np.zeros(0), 16000)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert len(file_load(path)[0]) == 0
+        assert kudio.audio_info(path).frames == 0
+
+
+@pytest.mark.parametrize("suffix", [".raw", ".aiff"])
+@pytest.mark.parametrize("subtype", ["DWVW_12", "DWVW_16", "DWVW_24"])
+def test_dwvw_is_refused_in_any_format(tmp_path, suffix, subtype):
+    """RAW has no header to read back, and a RAW DWVW file nothing could open
+    was written as if all was well."""
+    path = tmp_path / f"take{suffix}"
+    with pytest.raises(kudio.AudioIOError, match=r"cannot read it back"):
+        save_wave(path, 0.1 * np.ones(1600), 16000, subtype=subtype)
+    assert not path.exists() and not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("channels", [1, 2, 6])
+@pytest.mark.parametrize("subtype", ["ALAC_16", "ALAC_20", "ALAC_24", "ALAC_32"])
+def test_alac_is_written_right_or_refused_with_the_file_kept(tmp_path, subtype, channels):
+    """libsndfile's ALAC wrote loud noise off by up to 2, in whole packets of 4096
+    frames, and nothing said so: at 32 bits on one channel, at 20 and 24 bits on
+    two or more. A sine had passed."""
+    if subtype not in sf.available_subtypes("CAF"):
+        pytest.skip("this libsndfile has no ALAC")
+    path = tmp_path / "take.caf"
+    save_wave(path, 0.1 * np.sin(np.arange(4000) / 10), 16000, subtype="ALAC_16")
+    before = path.read_bytes()
+    x = 0.3 * np.random.default_rng(1).standard_normal((48000, channels))
+    try:
+        # SD 0.3 puts some 0.1 % of it past full scale, and that is said
+        with pytest.warns(UserWarning, match=r"^save_wave\(\): \d+ of the \d+ samples are "
+                                             r"past full scale"):
+            save_wave(path, x, 16000, subtype=subtype)
+    except AudioIOError as e:
+        assert str(e).startswith(f"Could not write audio file: {path} (libsndfile's ALAC "
+                                 f"encoder wrote {subtype} with samples off by up to ")
+        assert path.read_bytes() == before
+    else:
+        back = sf.read(path, dtype="float64", always_2d=True)[0]
+        step = 2.0 ** (1 - int(subtype.split("_")[1]))
+        assert np.max(np.abs(back - np.clip(x, -1, 1))) <= step
+    assert [p.name for p in tmp_path.iterdir()] == ["take.caf"]
+
+
+@pytest.mark.parametrize("subtype", ["ALAC_16", "ALAC_20", "ALAC_24", "ALAC_32"])
+def test_alac_past_full_scale_is_clipped_and_said_as_pcm_is(tmp_path, subtype):
+    """ALAC holds integers too, but save_wave left a sample past 1.0 to
+    libsndfile, which clipped it and said nothing."""
+    if subtype not in sf.available_subtypes("CAF"):
+        pytest.skip("this libsndfile has no ALAC")
+    path = tmp_path / "take.caf"
+    x = 1.5 * np.sin(2 * np.pi * np.arange(16000) / 160)
+    with pytest.warns(UserWarning) as said:
+        save_wave(path, x, 16000, subtype=subtype)
+    over = int(np.count_nonzero(np.abs(x) > 1))
+    assert [str(w.message) for w in said] == [
+        f"save_wave(): {over} of the 16000 samples are past full scale, the highest at 1.5, "
+        f"and are clipped to it in {path} ({subtype})"]
+    back = sf.read(path, dtype="float64")[0]
+    assert np.max(np.abs(back - np.clip(x, -1, 1))) <= 2.0 ** (1 - int(subtype[5:]))
+
+
+_LOSSLESS = [(container, subtype) for container in ("FLAC", "WAV", "AIFF", "CAF", "W64", "RF64",
+                                                   "WAVEX")
+             for subtype in ("PCM_S8", "PCM_U8", "PCM_16", "PCM_24", "PCM_32", "FLOAT", "DOUBLE")
+             if container in sf.available_formats()
+             and subtype in sf.available_subtypes(container)]
+
+
+@pytest.mark.parametrize("container, subtype", _LOSSLESS, ids=[" ".join(c) for c in _LOSSLESS])
+def test_the_lossless_subtypes_read_back_as_written_from_loud_signals(tmp_path, container,
+                                                                       subtype):
+    """What no read-back looks at: every PCM, FLOAT and DOUBLE subtype of the
+    lossless containers comes back as save_wave rounded it, from Gaussian
+    noise of SD 0.3, uniform noise of +-0.95, a full-scale square wave and a
+    sine of 1.5 clipped, on 2 and 6 channels."""
+    rng = np.random.default_rng(0)
+    t = np.arange(16000) / 16000
+    path = tmp_path / f"take.{container.lower()}"
+    for channels in (2, 6):
+        for x in (0.3 * rng.standard_normal((16000, channels)),
+                  rng.uniform(-0.95, 0.95, (16000, channels)),
+                  np.repeat(np.sign(np.sin(2 * np.pi * 50 * t) + 1e-12)[:, None], channels, 1),
+                  np.repeat(1.5 * np.sin(2 * np.pi * 220 * t)[:, None], channels, 1)):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                save_wave(path, x, 16000, subtype=subtype)
+            back = sf.read(path, dtype="float64", always_2d=True)[0]
+            if subtype == "DOUBLE":
+                want = x
+            elif subtype == "FLOAT":
+                want = x.astype(np.float32).astype(np.float64)
+            else:
+                bits = 8 if subtype in ("PCM_S8", "PCM_U8") else int(subtype[4:])
+                full = 2.0 ** (bits - 1)
+                held = np.clip(x, -1, 1)
+                held = held if bits == 32 else held.astype(np.float32).astype(np.float64)
+                want = np.clip(np.round(held * full), -full, full - 1) / full
+            assert np.array_equal(back, want), (channels, float(np.max(np.abs(back - want))))
+
+
+def test_alac_32_keeps_32_bits(tmp_path):
+    """Through float32 it kept 24, 1.5e-8 off where PCM_32 is 2.3e-10."""
+    if 'ALAC_32' not in sf.available_subtypes('CAF'):
+        pytest.skip("this libsndfile has no ALAC")
+    x = 0.7 * np.sin(2 * np.pi * 441 * np.arange(44100) / 44100)
+    save_wave(tmp_path / "a.caf", x, 44100, subtype="ALAC_32")
+    back = sf.read(tmp_path / "a.caf", dtype="float64")[0]
+    assert np.max(np.abs(back - x)) < 1e-9

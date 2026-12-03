@@ -13,7 +13,8 @@ with it. pysepm is GPL-3.0: it runs here beside kudio as something to compare
 with, and none of it is in kudio. 0.1.1 still imports scipy.signal.kaiser,
 which newer scipy keeps only in scipy.signal.windows, so the script puts it
 back before the import. pysepm's ncm and csii are ports of NCM.m and CSII.m,
-the MATLAB files kudio follows.
+the MATLAB files kudio follows. Without pysepm_evo the checks against it are
+skipped and named, and the rest still run.
 
 Every signal is made here from fixed seeds: the test speech of the module
 docstring and of tests/test_intelligibility.py (syllables of a harmonic
@@ -82,7 +83,10 @@ from kudio.core.intelligibility import csii, ncm  # noqa: E402
 
 if not hasattr(scipy.signal, 'kaiser'):
     scipy.signal.kaiser = scipy.signal.windows.kaiser
-import pysepm_evo  # noqa: E402
+try:
+    import pysepm_evo
+except ImportError:
+    pysepm_evo = None
 
 EPS = np.finfo(float).eps
 
@@ -97,6 +101,10 @@ RESULTS = []
 
 def report(check, rate, cases, diff, rel, tolerance):
     RESULTS.append((check, rate, cases, diff, rel, tolerance))
+
+
+def skipped(what):
+    report(f'{what}: skipped, no pysepm_evo', '-', 0, 0.0, 0.0, math.inf)
 
 
 # --- signals, the same as in tests/test_intelligibility.py -----------------------
@@ -212,6 +220,9 @@ def pysepm_band_filters(sr):
 
 
 def check_ncm():
+    if pysepm_evo is None:
+        skipped('ncm vs pysepm')
+        return
     for sr in (8000, 16000):
         cases = pairs(sr)
         ours = [quietly(ncm, ref, deg, sr) for _, ref, deg in cases]
@@ -267,6 +278,9 @@ def check_filters():
 # --- 3: CSII -----------------------------------------------------------------------
 
 def check_csii():
+    if pysepm_evo is None:
+        skipped('csii vs pysepm')
+        return
     for sr in (8000, 11025, 16000, 22050, 44100, 48000):
         cases = pairs(sr)
         ours = [quietly(csii, ref, deg, sr) for _, ref, deg in cases]
@@ -291,8 +305,8 @@ def check_edges():
     failed = False
     for name, deg in rows:
         ours = (quietly(ncm, clean, deg, 16000), quietly(csii, clean, deg, 16000))
-        theirs = (quietly(pysepm_evo.ncm, clean, deg, 16000),
-                  quietly(pysepm_evo.csii, clean, deg, 16000))
+        theirs = (pysepm('ncm', clean, deg, 16000),
+                  pysepm('csii', clean, deg, 16000, size=3))
         print(f"  {name:<28} {ours[0]:8.4f} {theirs[0]:8.4f}   "
               f"{fmt(ours[1]):<22} {fmt(theirs[1]):<22}")
         want = 0.0 if name == 'digital silence' else 1.0
@@ -300,12 +314,21 @@ def check_edges():
     steady = noise(32000, 5, 'white', 16000)
     deg = steady + 0.1 * noise(32000, 6, 'white', 16000)
     ours = quietly(csii, steady, deg, 16000)
-    theirs = quietly(pysepm_evo.csii, steady + EPS, deg + EPS, 16000)
+    theirs = pysepm('csii', steady + EPS, deg + EPS, 16000, size=3)
     print(f"  {'steady noise as ref, csii':<28} {'':8} {'':8}   "
           f"{fmt(ours):<22} {fmt(theirs):<22}")
-    failed |= not (math.isnan(ours[2]) and math.isnan(theirs[2]))
+    failed |= not math.isnan(ours[2])
+    if pysepm_evo is not None:
+        failed |= not math.isnan(theirs[2])
     report('the values in the table above', 16000, len(rows) + 1, float(failed),
            float(failed), 0)
+
+
+def pysepm(name, *args, size=1):
+    """pysepm's *name* on *args*, or nan, *size* of them, without pysepm_evo."""
+    if pysepm_evo is None:
+        return (math.nan,) * size if size > 1 else math.nan
+    return quietly(getattr(pysepm_evo, name), *args)
 
 
 def fmt(values):
@@ -402,8 +425,8 @@ def check_examples(folder):
     ours = (quietly(ncm, ref, deg, sr),) + tuple(quietly(csii, ref, deg, sr))
     ref, deg = ref / 32768.0, deg / 32768.0            # wavread's scale
     n = min(len(ref), len(deg))
-    theirs = ((quietly(pysepm_evo.ncm, ref[:n], deg[:n], sr),)
-              + tuple(quietly(pysepm_evo.csii, ref[:n] + EPS, deg[:n] + EPS, sr)))
+    theirs = ((pysepm('ncm', ref[:n], deg[:n], sr),)
+              + tuple(pysepm('csii', ref[:n] + EPS, deg[:n] + EPS, sr, size=3)))
     readme = (0.4162, 0.5556, 0.2480, 0.0457)
     print('\nThe example pair of NCM.m and CSII.m (8 kHz):')
     for name, a, b, c in zip(('NCM', 'CSII high', 'CSII mid', 'CSII low'),
@@ -411,10 +434,13 @@ def check_examples(folder):
         print(f"  {name:<10} kudio {a:.6f}  pysepm {b:.6f}  readme {c:.4f}")
     diff, rel = largest(ours[1:], readme[1:])
     report('csii vs the readme of CSII.m (4 places)', 8000, 1, diff, rel, 5e-5)
-    diff, rel = largest(ours[1:], theirs[1:])
-    report('csii vs pysepm on the example pair', 8000, 1, diff, rel, 1e-13)
-    diff, rel = largest(ours[:1], theirs[:1])
-    report('ncm vs pysepm on the example pair', 8000, 1, diff, rel, 2e-8)
+    if pysepm_evo is None:
+        skipped('csii and ncm vs pysepm on the example pair')
+    else:
+        diff, rel = largest(ours[1:], theirs[1:])
+        report('csii vs pysepm on the example pair', 8000, 1, diff, rel, 1e-13)
+        diff, rel = largest(ours[:1], theirs[:1])
+        report('ncm vs pysepm on the example pair', 8000, 1, diff, rel, 2e-8)
     diff, rel = largest(ours[:1], readme[:1])
     report('ncm vs the readme of NCM.m (open)', 8000, 1, diff, rel, math.inf)
 
@@ -424,6 +450,8 @@ def main():
     parser.add_argument('--loizou-examples', metavar='DIR',
                         help='folder holding S_03_01.wav and S_03_01_babble_sn0_klt.wav')
     args = parser.parse_args()
+    if args.loizou_examples and not Path(args.loizou_examples).is_dir():
+        parser.error(f"--loizou-examples: {args.loizou_examples} is not a folder")
     check_ncm()
     check_filters()
     check_csii()
@@ -451,4 +479,5 @@ def print_table():
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    from _exit import run
+    run(main)

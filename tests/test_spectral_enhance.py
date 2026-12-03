@@ -467,6 +467,35 @@ def test_enhance_folder_reports_progress(noisy_folder, tmp_path):
     assert seen == [(1, 3), (2, 3), (3, 3)]
 
 
+_NOISY = 0.1 * np.random.default_rng(0).standard_normal(SR)
+
+
+@pytest.mark.parametrize("call, words", [
+    (lambda: kudio.spectral_enhance(_NOISY, SR, noise_kwargs={'window': 0}),
+     "spectral_enhance(): noise_kwargs['window'] must be >= 1, a whole number of frames, "
+     "got 0"),
+    (lambda: kudio.spectral_enhance(_NOISY, SR, noise='quantile',
+                                    noise_kwargs={'quantile': 2}),
+     "spectral_enhance(): noise_kwargs['quantile'] must be between 0 and 1, got 2"),
+    (lambda: kudio.StreamEnhancer(SR, noise_kwargs={'window': 0}),
+     "StreamEnhancer(): noise_kwargs['window'] must be >= 1, a whole number of frames, "
+     "got 0"),
+    (lambda: kudio.StreamEnhancer(SR, noise_kwargs={'ass': 2}),
+     "StreamEnhancer(): noise_kwargs['ass'] has to be a finite number from 0 to 1, got 2"),
+    (lambda: kudio.estimate_noise_psd(np.ones((10, 257)), 'mcra', window=0),
+     "estimate_noise_psd(): window must be >= 1, a whole number of frames, got 0"),
+    (lambda: kudio.make_noise_tracker('mcra', window=0),
+     "make_noise_tracker(): window must be >= 1, a whole number of frames, got 0"),
+], ids=["spectral_enhance", "spectral_enhance quantile", "StreamEnhancer",
+        "StreamEnhancer ass", "estimate_noise_psd", "make_noise_tracker"])
+def test_a_noise_setting_out_of_range_is_said_by_the_call_made(call, words):
+    """It began "noise estimator 'mcra'(): window ...", a description where the
+    name of a function goes, whoever had been called."""
+    with pytest.raises(FeatureError) as caught:
+        call()
+    assert str(caught.value) == words
+
+
 def test_enhance_folder_takes_method_parameters(noisy_folder, tmp_path):
     kudio.enhance_folder(noisy_folder, tmp_path / "out", 'omlsa', q=0.5)
     with pytest.raises(FeatureError, match="does not take"):
@@ -480,11 +509,15 @@ def test_enhance_folder_rejects_an_unknown_method(noisy_folder, tmp_path):
 
 @pytest.mark.parametrize("settings, words", [
     ({'noise': 'mcar'},
-     "unknown noise estimator 'mcar'. Choose from initial, mcra, minimum, quantile"),
+     "enhance_folder(): unknown noise estimator 'mcar'. Choose from initial, mcra, minimum, "
+     "quantile"),
     ({'noise_kwargs': {'windw': 3}},
-     "noise estimator 'mcra' does not take windw. It takes: ass, ad, ap, delta, window"),
+     "enhance_folder(): noise estimator 'mcra' does not take windw. It takes: ass, ad, ap, "
+     "delta, window"),
     ({'noise': 'quantile', 'noise_kwargs': {'quantile': 1.5}},
-     "quantile must be between 0 and 1, got 1.5"),
+     "enhance_folder(): noise_kwargs['quantile'] must be between 0 and 1, got 1.5"),
+    ({'noise_kwargs': {'window': 0}},
+     "enhance_folder(): noise_kwargs['window'] must be >= 1, a whole number of frames, got 0"),
 ])
 def test_enhance_folder_checks_the_noise_settings_before_the_first_file(
         noisy_folder, tmp_path, settings, words):
@@ -562,6 +595,15 @@ def test_a_custom_enhancer_that_raises_is_a_row(noisy_and_clean):
     assert results[0].error is None
 
 
+def test_enhance_folder_says_what_each_keyword_does():
+    """overwrite, progress, sr and subtype were not in it."""
+    import inspect
+    doc = " ".join(kudio.enhance_folder.__doc__.split())
+    for name, p in inspect.signature(kudio.enhance_folder).parameters.items():
+        if p.kind is p.KEYWORD_ONLY:
+            assert f":param {name}:" in doc, name
+
+
 def test_an_output_the_length_check_refuses_is_a_row(noisy_and_clean):
     """A third of the clip back is past MAX_LENGTH_MISMATCH against the
     reference. That is this run's failure, in the check's own words; raised
@@ -572,8 +614,8 @@ def test_an_output_the_length_check_refuses_is_a_row(noisy_and_clean):
         reference=clean, metrics=False)
     assert [r.method for r in results] == ['wiener', 'third', 'logmmse']
     before, short, after = results
-    assert short.error.startswith("ValueError: the reference is 80000 samples "
-                                  "and the clip 26666")
+    assert short.error.startswith("ValueError: compare_enhancers(): the reference is "
+                                  "80000 samples and the clip 26666")
     assert "unmeasured" in short.error
     # the same row a run that raises gives
     assert short.audio.size == 0 and short.si_sdr_db is None
@@ -592,7 +634,7 @@ def test_a_custom_enhancer_object_can_be_passed_directly(noisy_and_clean):
 
 def test_something_that_is_not_an_enhancer_is_refused(noisy_and_clean):
     noisy, _ = noisy_and_clean
-    with pytest.raises(FeatureError, match="cannot compare"):
+    with pytest.raises(FeatureError, match=r"^compare_enhancers\(\): cannot run 42"):
         kudio.compare_enhancers(noisy, SR, [42])
     with pytest.raises(FeatureError, match="expected"):
         kudio.compare_enhancers(noisy, SR, [("name", "not callable")])
@@ -754,6 +796,62 @@ def test_the_mask_is_smoothed_by_the_same_box_on_a_short_clip():
 
 
 # -- a hop the windows do not overlap enough for ---------------------------------
+@pytest.mark.parametrize("window, n_fft, hop, n", [
+    ('hann', 512, 256, 2303), ('blackman', 1024, 512, 4607), ('nuttall', 1024, 512, 4607),
+    ('hann', 512, 128, 16199), ('hamming', 512, 300, 16199)])
+def test_a_unit_gain_gives_back_the_end_of_the_clip_too(window, n_fft, hop, n):
+    """Padded only until one window reached it, the end came back faded at
+    hop = n_fft / 2: the last sample at 7.6e-7 of itself with Hann 512/256."""
+    y = (0.3 * np.random.default_rng(n).standard_normal(n)).astype(np.float32)
+    out = kudio.spectral_enhance(y, 16000, 'wiener', n_fft=n_fft, hop_length=hop,
+                                 window=window, gain_floor_db=0.0)
+    assert len(out) == n
+    assert np.max(np.abs(out - y)) < 1e-6
+
+
+def test_a_hop_that_leaves_the_end_uncovered_does_not_zero_it():
+    """16199 samples, a Hamming window and a hop of 300: the frames analyse()
+    gives stop 43 samples short of the end. The end is padded before the
+    analysis and cut after, so no sample comes back a zero for want of a frame,
+    and nothing is said."""
+    import warnings
+    y = (0.1 * np.random.default_rng(0).standard_normal(16199)).astype(np.float32)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        out = kudio.spectral_enhance(y, 16000, window="hamming", hop_length=300)
+    assert len(out) == len(y) and not np.any(out[-43:] == 0)
+    assert [str(w.message) for w in caught] == []
+
+
+def test_spectrogram_to_waveform_says_how_many_samples_lie_past_the_last_window():
+    import warnings
+    y = (0.1 * np.random.default_rng(0).standard_normal(16199)).astype(np.float32)
+    spec = kudio.waveform_to_spectrogram(y, n_fft=512, hop_length=300, window="hamming")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        kudio.spectrogram_to_waveform(y, spec, n_fft=512, hop_length=300, window="hamming")
+    said = [str(w.message) for w in caught]
+    assert len(said) == 1 and said[0].startswith(
+        "spectrogram_to_waveform(): 43 of the 16199 samples of y lie past the last "
+        "window"), said
+
+
+def test_synthesise_says_how_many_samples_lie_past_the_last_window():
+    import warnings
+    from kudio.core.stft import STFT
+    stft = STFT(sr=16000, n_fft=512, hop_length=300, window="hamming")
+    y = (0.1 * np.random.default_rng(0).standard_normal(16199)).astype(np.float32)
+    spec = stft.analyse(y)
+    assert len(spec) == stft.n_frames(len(y)) == 54          # as librosa frames it
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        out = stft.synthesise(spec, length=len(y))
+    said = [str(w.message) for w in caught]
+    assert len(said) == 1 and said[0].startswith(
+        "STFT.synthesise(): 43 of the 16199 samples asked for lie past the last window"), said
+    assert not np.any(out[-43:])
+
+
 @pytest.mark.parametrize("window", ['hann', 'hamming', 'blackman', 'boxcar'])
 @pytest.mark.parametrize("hop", [64, 128, 170, 200, 240, 256, 300, 340, 384, 450, 500, 511, 512,
                                  600, 1000])
@@ -794,14 +892,37 @@ def test_a_boxcar_needs_no_overlap(noisy_and_clean):
     assert np.max(np.abs(out)) <= 1.01 * np.max(np.abs(noisy))
 
 
-@pytest.mark.parametrize("hop, faded", [(64, 0), (128, 0), (170, 0), (256, 69)])
-def test_only_what_the_last_frame_barely_reaches_is_faded(noisy_and_clean, hop, faded):
-    """With a gate of no strength every gain is 1 and the clip comes back, up
-    to the samples under the last 3% of the window."""
+@pytest.mark.parametrize("hop", [64, 128, 170, 256])
+def test_a_gate_of_no_strength_gives_back_every_sample(noisy_and_clean, hop):
+    """Every gain is 1, so the clip comes back whole: at a hop of 256 its
+    last 69 samples came back faded, the end under one window's edge alone."""
     noisy, _ = noisy_and_clean
     y = noisy[:100 * hop + hop - 1]
     out = kudio.spectral_enhance(y, SR, 'spectral_gate', prop_decrease=0.0, hop_length=hop)
-    same = np.abs(out - y) < 1e-4
-    assert same[:len(y) - faded].all()
-    assert faded == 0 or np.max(np.abs(out[-5:])) < 1e-3
+    assert (np.abs(out - y) < 1e-4).all()
     assert np.abs(out).max() <= np.abs(y).max() * 1.01
+
+
+def test_decision_directed_refuses_a_gain_it_cannot_call():
+    """A name was taken and called at the first update()."""
+    with pytest.raises(FeatureError, match=r"^DecisionDirected\(\): gain_fn is a function"):
+        kudio.DecisionDirected("wiener")
+
+
+@pytest.mark.parametrize("call", [kudio.convert_folder, kudio.enhance_folder])
+def test_a_progress_that_cannot_be_called_is_refused_before_a_file_is_written(tmp_path, call):
+    (tmp_path / "src").mkdir()
+    kudio.save_wave(tmp_path / "src" / "a.wav", 0.1 * np.ones(16000), 16000)
+    with pytest.raises(ValueError, match=r"\(\): progress is a function"):
+        call(tmp_path / "src", tmp_path / "out", progress="yes")
+    assert not (tmp_path / "out").exists()
+
+
+def test_mmse_stsa_steps_down_where_wiener_takes_over_as_its_docstring_says():
+    """1/(4 gamma) under the formula there, 5e-4 at v = 500."""
+    from kudio.enhance.spectral import _gain_mmse_stsa
+    gains = []
+    for xi in (499.5, 500.0):
+        gamma = np.array([1.0 + xi])
+        gains.append(float(_gain_mmse_stsa(np.array([xi]), gamma)[0]))
+    assert gains[0] - gains[1] == pytest.approx(1 / (4 * 501.0), rel=0.01)

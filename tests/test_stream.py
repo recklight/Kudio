@@ -472,6 +472,30 @@ def test_check_device_numbers_the_devices_as_list_devices_does(card):
     assert kudio.list_devices("input")[0]["api"] == "Windows WDM-KS"
 
 
+@pytest.mark.parametrize("opened_by", ["StreamRecorder", "CheckDevice"])
+def test_a_rate_given_and_refused_is_a_device_error_not_another_rate(card, opened_by):
+    """A rate given is the take's rate. Opened at another one, a take asked for
+    at 16 kHz is 44.1 kHz with only rec.sr to say so; refused, it is said as
+    record() says it, with the device and the rate."""
+    card.refuse = {16000}
+    said = (r"device 2 did not record at 16000 Hz: Invalid sample rate; `kudio devices` "
+            r"lists the devices, and device= picks one$")
+    if opened_by == "StreamRecorder":
+        with pytest.raises(kudio.DeviceError, match=r"^StreamRecorder: " + said) as caught:
+            kudio.StreamRecorder(device=2, sr=16000)
+        assert isinstance(caught.value.__cause__, kudio.DeviceError)
+    else:
+        with kudio.CheckDevice() as check, pytest.raises(kudio.DeviceError, match="^" + said):
+            check.input_device(2, 16000)
+
+
+def test_a_rate_left_out_is_the_first_the_device_takes(card):
+    card.refuse = {16000}
+    assert kudio.StreamRecorder(device=2).sr == 22050
+    with kudio.CheckDevice() as check:
+        assert check.input_device(2) == (2, 22050, 1)
+
+
 def test_the_last_input_that_opens_is_the_one_taken(card):
     """Probed with a callback, which is how WDM-KS opens a microphone at all."""
     card.devices[1]["max_input_channels"] = 1                  # an MME input as well
@@ -541,6 +565,50 @@ def test_a_device_that_opens_and_will_not_start_is_closed_and_named(card, monkey
     stream = [s for s in card.opened if s.kind == 'RawInputStream'][-1]
     assert stream.settings.get('callback') and stream.closed
     assert not rec.recording and rec._reader.rec_stream is None
+
+
+def _out_of_memory(*args, **kwargs):
+    raise MemoryError("Unable to allocate 1.00 GiB for an array")
+
+
+@pytest.mark.parametrize("what", ["record", "play_audio(array)", "play_audio(wave)",
+                                  "play_audio(path)", "Recorder", "Recorder.save",
+                                  "StreamRecorder"])
+def test_memory_that_runs_out_is_not_said_as_a_device(card, monkeypatch, tmp_path, what):
+    """record() and the streams said a device that did not record, at a rate,
+    and play_audio that it could not play; whatever opened is closed all the
+    same."""
+    import wave as wave_module
+    path = tmp_path / "take.wav"
+    kudio.save_wave(str(path), np.zeros(1600, np.float32), 16000)
+    if what == "record":
+        monkeypatch.setattr(card, "rec", _out_of_memory)
+        call = lambda: kudio.record(0.1, device=2)                       # noqa: E731
+    elif what == "play_audio(array)":
+        monkeypatch.setattr(card, "play", _out_of_memory)
+        call = lambda: kudio.play_audio(np.zeros(160, np.float32), 16000)  # noqa: E731
+    elif what == "play_audio(wave)":
+        monkeypatch.setattr(card, "OutputStream", _out_of_memory)
+        reader = wave_module.open(str(path), "rb")
+        call = lambda: kudio.play_audio(reader)                          # noqa: E731
+    elif what == "play_audio(path)":
+        monkeypatch.setattr(stream_module, "_read_native", _out_of_memory)
+        call = lambda: kudio.play_audio(str(path))                       # noqa: E731
+    elif what == "Recorder.save":
+        recorder = kudio.Recorder(device=2, record_times=0.1, rate=16000)
+        recorder.frames = np.zeros(1600, np.int16)
+        monkeypatch.setattr(stream_module.wave, "open", _out_of_memory)
+        call = lambda: recorder.save(str(tmp_path / "out.wav"))          # noqa: E731
+    else:
+        monkeypatch.setattr(_Stream, "start", _out_of_memory)
+        if what == "Recorder":
+            recorder = kudio.Recorder(device=2, record_times=0.1, rate=16000)
+            call = recorder.start_record
+        else:
+            call = kudio.StreamRecorder(device=2, sr=16000).start
+    with pytest.raises(MemoryError, match="^Unable to allocate 1.00 GiB"):
+        call()
+    assert all(s.closed for s in card.opened if s.kind == 'RawInputStream')
 
 
 def test_a_chunk_handed_on_is_its_own(card):
@@ -700,7 +768,9 @@ def test_a_default_input_that_does_not_start_is_an_error_and_not_another(card):
         with pytest.raises(kudio.DeviceError, match=r"the system's default input, device 1, "
                                                     r"does not start: .*kudio devices"):
             call()
-    with pytest.raises(kudio.DeviceError, match="no usable input device"):
+    # and StreamRecorder says why, as the others do
+    with pytest.raises(kudio.DeviceError, match=r"^StreamRecorder: the system's default input, "
+                                                r"device 1, does not start: .*kudio devices"):
         kudio.StreamRecorder(sr=16000)
 
 

@@ -17,6 +17,7 @@ from typing import Callable, List, Optional, Tuple, Union
 
 import numpy as np
 
+from kudio._paths import given_path
 from kudio._numbers import count, flag, within
 from kudio._samples import as_float, channels_last
 from kudio.core._policy import warn
@@ -44,25 +45,32 @@ log = logging.getLogger(__name__)
 
 def record(seconds: float, sr: int = 16000, channels: int = 1,
            device: Optional[int] = None) -> np.ndarray:
-    """Blocking record for *seconds* via sounddevice.
+    """Blocking record for *seconds* via sounddevice. Requires
+    ``kudio[audio]``.
 
-    Returns float32 samples, shape ``(n,)`` for mono else ``(n, channels)``.
-    Requires ``kudio[audio]``.
-
-    *device* is an index from :func:`kudio.list_devices`, the same numbering
-    :class:`kudio.CheckDevice` and the streaming classes use. Omitted, it is
-    the input :meth:`kudio.CheckDevice.default_input` names: the system's
-    default input, or with none, the last input that opens and starts.
-
+    :param seconds: how long to record.
+    :param sr: the rate, in Hz; 16000 by default.
+    :param channels: how many channels, 1 by default.
+    :param device: an index from :func:`kudio.list_devices`, the same
+        numbering :class:`kudio.CheckDevice` and the streaming classes use.
+        Omitted, it is the input :meth:`kudio.CheckDevice.default_input`
+        names: the system's default input, or with none, the last input that
+        opens and starts.
+    :returns: float32 samples, shape ``(n,)`` for mono else
+        ``(n, channels)``.
     :raises DeviceError: when the device does not record, with its index, or
         when no input is given and none starts.
-
     :raises ValueError: for *seconds* that are not a number of 0 or more, an
         *sr* that is not a positive whole rate and *channels* that are not a
         whole number of 1 or more.
+    :raises DependencyError: when sounddevice is not there.
+
+    >>> y = kudio.record(2.0, sr=16000)                  # doctest: +SKIP
+    >>> y.shape                                          # doctest: +SKIP
+    (32000,)
     """
     from kudio.util.check import _sounddevice
-    sr = _check_rate(sr)
+    sr = _check_rate(sr, where='record')
     seconds = within(seconds, 'seconds', 'record', low=0, of=' of seconds')
     channels = count(channels, 'channels', 'record')
     sd = _sounddevice()
@@ -74,6 +82,8 @@ def record(seconds: float, sr: int = 16000, channels: int = 1,
         data = sd.rec(frames, samplerate=sr, channels=channels,
                       dtype='float32', device=device)
         sd.wait()
+    except MemoryError:
+        raise
     except Exception as e:
         raise DeviceError(f"record(): device {device} did not record at {sr} Hz: {e}; "
                           f"`kudio devices` lists the devices, and device= picks one") from e
@@ -104,7 +114,15 @@ def _pcm(raw: bytes, width: int, channels: int) -> np.ndarray:
 def wave_decode(in_data: bytes, channels: int) -> np.ndarray:
     """Raw int16 bytes -> array of shape ``(chunk_length, channels)``.
 
-    :raises ValueError: for bytes that are no whole number of frames.
+    :param in_data: interleaved 16-bit samples, little-endian.
+    :param channels: how many channels they interleave.
+    :returns: int16, one column per channel, a view on *in_data*.
+    :raises ValueError: for bytes that are no whole number of frames, and
+        *channels* that are not a whole number of 1 or more.
+
+    >>> kudio.wave_decode(kudio.wave_encode(np.array([[0.5, -0.5], [0.25, 0.0]])), 2)
+    array([[ 16384, -16384],
+           [  8192,      0]], dtype=int16)
     """
     channels = count(channels, 'channels', 'wave_decode')
     if len(in_data) % (2 * channels):
@@ -121,10 +139,16 @@ def wave_encode(signal: np.ndarray) -> bytes:
     integers on their type's are brought to 16 bits, rounded, and what is past
     full scale is held there with a warning.
 
+    :param signal: the samples, mono ``(frames,)`` or ``(frames, channels)``.
+    :returns: the frames one after the other, each channel's sample in turn,
+        16 bits little-endian.
     :raises ValueError: for an array that is channels first, which would come
         out with the channels one after the other, samples that are not finite,
         64-bit integers that 16 bits do not hold, and floats past 2, which are
         16-bit numbers held as floats and not audio whose full scale is 1.
+
+    >>> kudio.wave_encode(np.array([[0.5, -0.5], [0.25, 0.0]], dtype=np.float32))
+    b'\\x00@\\x00\\xc0\\x00 \\x00\\x00'
     """
     signal = channels_last(signal, 'wave_encode')
     if (signal.dtype.kind in 'iu' and signal.dtype.itemsize >= 4
@@ -134,7 +158,7 @@ def wave_encode(signal: np.ndarray) -> bytes:
         y = as_float(signal, 'wave_encode')
         bad = int(np.count_nonzero(~np.isfinite(y)))
         if bad:
-            raise ValueError(f"wave_encode() got {bad} sample(s) that are not finite (NaN or inf)")
+            raise ValueError(f"wave_encode(): got {bad} sample(s) that are not finite (NaN or inf)")
         peak = float(np.max(np.abs(y))) if y.size else 0.0
         if peak > 2:
             raise ValueError(f"wave_encode(): the samples are {signal.dtype} and go as high as "
@@ -162,13 +186,26 @@ def play_audio(wav: Union[str, Path, wave.Wave_read, np.ndarray],
     ``wave.Wave_read`` plays to its end before the call returns. *channels* is
     not read: a 1-D array plays as one channel.
 
+    :param wav: what to play.
+    :param rate: the rate of an array, in Hz.
+    :returns: ``None`` once it plays, or a short text saying why it cannot.
     :raises DependencyError: when sounddevice is not there.
+
+    >>> kudio.play_audio('missing.wav')
+    "input file can't be played"
+    >>> kudio.play_audio(np.zeros(160))              # float64, not int16 or float32
+    'unsupported dtype: float64'
+    >>> tone = 0.5 * np.sin(np.arange(16000, dtype=np.float32) / 8)
+    >>> kudio.play_audio(tone, 16000)                 # doctest: +SKIP
     """
+    wav = given_path(wav, 'wav', 'play_audio', 'a path, a wave.Wave_read or an array of samples')
     if isinstance(wav, (str, Path)):
         if not Path(wav).is_file():
             return "input file can't be played"
         try:
             data, file_rate = _read_native(wav)
+        except MemoryError:
+            raise
         except Exception as e:                                # noqa: BLE001
             log.error("play_audio: %s: %s", wav, _reason(e, wav))
             return "input file can't be played"
@@ -182,6 +219,8 @@ def play_audio(wav: Union[str, Path, wave.Wave_read, np.ndarray],
         try:
             sd.play(wav, rate)
             return None
+        except MemoryError:
+            raise
         except Exception as e:
             log.error("play_audio failed: %s", e)
             return f"can't be played: {e}"
@@ -199,6 +238,8 @@ def play_audio(wav: Union[str, Path, wave.Wave_read, np.ndarray],
                     stream.write(_pcm(data, width, n_channels))
                     data = wav.readframes(1024)
             return None
+        except MemoryError:
+            raise
         except Exception as e:
             log.error("play_audio failed: %s", e)
             return "can't be played"
@@ -207,19 +248,30 @@ def play_audio(wav: Union[str, Path, wave.Wave_read, np.ndarray],
 
 
 class Recorder:
-    """Blocking recorder for a fixed duration.
+    """Blocking recorder for a fixed duration, through sounddevice.
 
-    Examples
-    --------
-    >>> with Recorder(device=11, record_times=3, channels=6, rate=16000) as r:
-    ...     wave_data = r.start_record()
-    ...     r.save('kudio_test.wav')
+    :param device: an input index from :func:`kudio.list_devices`. Omitted,
+        the input :meth:`kudio.CheckDevice.default_input` names.
+    :param record_times: how long each take is, in seconds; 3 by default.
+    :param rate: the rate, in Hz; 16000 by default.
+    :param channels: how many channels, 1 by default.
+    :param frames_per_buffer: frames per block from the device, 512 by
+        default. A take is a whole number of blocks.
+    :raises ValueError: for a *rate* that is not a positive whole rate,
+        *channels* or *frames_per_buffer* that are not a whole number of 1 or
+        more, and *record_times* that are not a number of 0 or more.
+    :raises DependencyError: when sounddevice is not there.
+
+    >>> with kudio.Recorder(record_times=3, rate=16000) as r:   # doctest: +SKIP
+    ...     take = r.start_record()
+    ...     r.save('take.wav')
+    True
     """
 
     def __init__(self, device: Optional[int] = None, record_times: int = 3,
                  rate: int = 16000, channels: int = 1,
                  frames_per_buffer: int = 512):
-        rate = _check_rate(rate, 'rate')
+        rate = _check_rate(rate, 'rate', where='Recorder')
         channels = count(channels, 'channels', 'Recorder')
         frames_per_buffer = count(frames_per_buffer, 'frames_per_buffer', 'Recorder')
         within(record_times, 'record_times', 'Recorder', low=0, of=' of seconds')
@@ -240,6 +292,8 @@ class Recorder:
         self.terminate()
 
     def terminate(self) -> None:
+        """Stop and close the stream, if one is open. :meth:`close` is the
+        same call."""
         if self.stream is not None:
             self.stream.stop()
             self.stream.close()
@@ -293,6 +347,8 @@ class Recorder:
                         opened.close()
                     except Exception:                                 # noqa: BLE001
                         pass
+                if isinstance(e, MemoryError):          # closed, and said as it is
+                    raise
                 raise DeviceError(f"Recorder: device {device} did not record at {self.rate} Hz: "
                                   f"{e}; `kudio devices` lists the devices, and device= picks "
                                   f"one") from e
@@ -307,7 +363,19 @@ class Recorder:
 
     def save(self, file_dir: PathLike, rename: bool = False,
              resample: Optional[int] = None) -> bool:
-        """Write the last recording to *file_dir* (16-bit PCM)."""
+        """Write the last recording to *file_dir* (16-bit PCM). :meth:`write`
+        is the same call.
+
+        :param file_dir: the file, as :func:`kudio.check_file` takes it: the
+            suffix becomes ``.wav`` and a folder gets ``unknown.wav``.
+        :param rename: write to the next free name, ``take2.wav``, when the
+            file exists. False (the default) overwrites it.
+        :param resample: write at this rate instead, in Hz.
+        :returns: True once written; False when nothing was recorded yet or
+            the writing failed, with the reason in the log.
+        :raises ValueError: for a *rename* that is not True or False.
+        """
+        file_dir = given_path(file_dir, 'file_dir', 'Recorder.save')
         rename = flag(rename, 'rename', 'Recorder.save', ValueError)
         if self.frames is None:
             log.error("Recorder: nothing recorded yet")
@@ -335,6 +403,8 @@ class Recorder:
                 wf.writeframes(data.astype(np.int16).tobytes())
             log.info("Recorder: saved -> %s", file_dir)
             return True
+        except MemoryError:
+            raise
         except Exception as e:
             log.error("Recorder: save failed: %s", e)
             return False
@@ -344,7 +414,20 @@ class Recorder:
 
 class RemoteStreamReader(threading.Thread):
     """Receive an audio stream over TCP and feed it into an
-    :class:`AudioBuffer` (optionally playing it back locally)."""
+    :class:`AudioBuffer` (optionally playing it back locally).
+
+    The server sends frames of raw samples, *frame_size* of them each, and
+    takes text commands; :meth:`terminate` sends it ``stop``.
+
+    :param buffer: where each frame goes; ``None`` to only play it.
+
+    >>> reader = kudio.RemoteStreamReader(kudio.AudioBuffer())    # doctest: +SKIP
+    >>> reader.connect_remote_device('192.168.0.20', 5000)       # doctest: +SKIP
+    True
+    >>> reader.initialize_params(frame_size=2048)                # doctest: +SKIP
+    >>> reader.start()                                           # doctest: +SKIP
+    >>> reader.terminate()                                       # doctest: +SKIP
+    """
 
     def __init__(self, buffer: Optional[AudioBuffer]):
         super().__init__(daemon=True)
@@ -364,6 +447,13 @@ class RemoteStreamReader(threading.Thread):
         self.break_count = 10
 
     def connect_remote_device(self, ip: str, port: int) -> bool:
+        """Open the TCP connection, with a 5 s timeout on every read after it.
+
+        :param ip: the server's address.
+        :param port: its port.
+        :returns: True once connected; False when it fails, with the reason in
+            the log.
+        """
         try:
             self.sk = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             self.sk.connect((ip, port))
@@ -377,7 +467,14 @@ class RemoteStreamReader(threading.Thread):
     def sock_send(self, input_data: str, recv_buffer_size: int
                   ) -> Optional[np.ndarray]:
         """Send a text command; returns decoded waveform when the reply is
-        binary audio data."""
+        binary audio data.
+
+        :param input_data: the command.
+        :param recv_buffer_size: how many bytes a reply of audio is.
+        :returns: the reply as int16 samples when it is audio; ``None`` for a
+            text reply, which goes to the log, and for an empty command.
+        :raises OSError: when the connection fails or a read times out.
+        """
         if input_data == '':
             log.error("Stream: input data error")
             return None
@@ -401,6 +498,13 @@ class RemoteStreamReader(threading.Thread):
 
     def initialize_params(self, frame_size: int = 2048,
                           wav_format: str = '16bit') -> None:
+        """Set the frame the server sends. Call it before :meth:`start`.
+
+        :param frame_size: samples per frame, 2048 by default.
+        :param wav_format: ``'16bit'`` (the default) for int16 frames,
+            ``'32bit'`` for float32.
+        :raises DependencyError: when sounddevice is not there.
+        """
         _format = PA_FLOAT32 if wav_format.lower() == '32bit' else PA_INT16
         self._sd = _check._sounddevice()
         self.frame_size_ = frame_size
@@ -409,6 +513,11 @@ class RemoteStreamReader(threading.Thread):
         self.data_type = np.int16 if _format == PA_INT16 else np.float32
 
     def play_remote_audio(self, rate: int, channels: int = 1) -> None:
+        """Play the frames as they arrive, through the default output.
+
+        :param rate: the rate the server sends at, in Hz.
+        :param channels: how many channels the frames interleave, 1 by default.
+        """
         self.play_stream = self._sd.RawOutputStream(samplerate=rate, channels=channels,
                                                     dtype=_DTYPES[self.stream_dtype],
                                                     blocksize=self.frame_size_)
@@ -418,6 +527,10 @@ class RemoteStreamReader(threading.Thread):
             log.info("Stream: play stream opened")
 
     def run(self) -> None:
+        """The receiving loop, which :meth:`start` runs on this thread. It
+        stops when the server closes the connection, on :meth:`terminate`, and
+        when one frame takes more than ten further reads; a frame of the wrong
+        size is skipped with a warning."""
         if getattr(self, 'receive_buffer_size_', None) is None or self.sk is None:
             # recv(None) raised inside a loop that swallowed it, so starting
             # without either of these spun a core at 100% forever
@@ -460,6 +573,8 @@ class RemoteStreamReader(threading.Thread):
         log.info("Stream: stopped receiving")
 
     def terminate(self) -> None:
+        """Send ``stop``, close the connection, and stop receiving and
+        playing."""
         if self.sk is not None:
             try:
                 self.sk.send(b'stop')
@@ -484,8 +599,9 @@ class LocalStreamReader:
     """Stream from a local microphone into an :class:`AudioBuffer`, with
     optional live monitoring through the default output device.
 
-    >>> lsr = LocalStreamReader(channels=1, frame_size=2048, wav_format=PA_INT16)
-    >>> if lsr.get_status():
+    >>> lsr = kudio.LocalStreamReader(channels=1, frame_size=2048,     # doctest: +SKIP
+    ...                               wav_format=kudio.PA_INT16, buffer=kudio.AudioBuffer())
+    >>> if lsr.get_status():                                          # doctest: +SKIP
     ...     lsr.play_audio()     # optional monitoring
     ...     lsr.stream_start()
     """
@@ -500,11 +616,13 @@ class LocalStreamReader:
                  on_frame: Optional[Callable[[np.ndarray], None]] = None):
         """
         :param device: input index from :func:`kudio.list_devices`. Omitted,
-            the last device that opens as an input
-            (:meth:`kudio.CheckDevice.input_device`).
-        :param rate: sample rate, a request. Omitted or refused, the first of
-            16000, 22050 and 44100 the device accepts, else its own default;
-            :meth:`get_setup` says what was opened.
+            the input :meth:`kudio.CheckDevice.default_input` names: the
+            system's default input, or with none, the last input that opens
+            and starts.
+        :param rate: sample rate. Omitted, the first of 16000, 22050 and 44100
+            the device accepts, else its own default; :meth:`get_setup` says
+            what was opened. A rate the device refuses leaves the reader
+            unopened, and :attr:`error_` says why.
         :param channels: channel count, default 1
         :param frame_size: frames per buffer, default 2048
         :param wav_format: ``PA_FLOAT32`` (1) or ``PA_INT16`` (8)
@@ -523,6 +641,8 @@ class LocalStreamReader:
         self.channels_: Optional[int] = None
         self.frame_size_: Optional[int] = None
         self.receive_buffer_size_: Optional[int] = None
+        #: why the last set_stream() opened nothing, or None
+        self.error_: Optional[Exception] = None
 
         self.isInitial = threading.Event()
         self.isBroadcasting = threading.Event()
@@ -536,7 +656,20 @@ class LocalStreamReader:
     def set_stream(self, device: Optional[int] = None, rate: Optional[int] = None,
                    channels: int = 1, frame_size: int = 2048,
                    wav_format: int = PA_INT16) -> bool:
-        rate = _check_rate(rate, 'rate', optional=True)
+        """Find and set up the input; the constructor calls it, and calling it
+        again tries once more after :meth:`terminate` or a failure.
+
+        The parameters are the constructor's.
+
+        :returns: True when an input is set up; False for a *wav_format* it
+            does not take, and for no usable input, whose reason is then in
+            :attr:`error_`.
+        :raises ValueError: for a *rate* that is not a positive whole rate,
+            and *channels* or *frame_size* that are not a whole number of 1 or
+            more.
+        :raises DependencyError: when sounddevice is not there.
+        """
+        rate = _check_rate(rate, 'rate', optional=True, where='LocalStreamReader.set_stream')
         channels = count(channels, 'channels', type(self).__name__)
         frame_size = count(frame_size, 'frame_size', type(self).__name__)
         if wav_format not in (PA_FLOAT32, PA_INT16):
@@ -545,11 +678,13 @@ class LocalStreamReader:
             self.isInitial.clear()
             return False
         self._sd = _check._sounddevice()
+        self.error_ = None
         try:
             with CheckDevice() as check:
                 self.device_, self.rate_, self.channels_ = \
                     check.input_device(device, rate, channels)
         except Exception as e:
+            self.error_ = e
             # no usable input device yet — stay uninitialized so the caller can
             # retry later (see get_status()) instead of crashing at construction
             log.warning("Stream: no input device available (%s)", e)
@@ -564,9 +699,12 @@ class LocalStreamReader:
         return True
 
     def get_status(self) -> bool:
+        """True when an input is set up and not terminated."""
         return self.isInitial.is_set()
 
     def get_setup(self) -> Optional[Tuple[Optional[int], int, int]]:
+        """What was opened: ``(device, rate, channels)``, or ``None`` when no
+        input is set up."""
         return (self.device_, self.rate_, self.channels_) if self.get_status() else None
 
     def _require_device(self, what: str) -> None:
@@ -575,7 +713,10 @@ class LocalStreamReader:
                               f"open; check get_status(), or call set_stream() again")
 
     def play_audio(self) -> None:
-        """Open a playback stream that echoes the microphone input."""
+        """Open a playback stream that echoes the microphone input.
+
+        :raises DeviceError: when no input is set up.
+        """
         self._require_device("play_audio")
         self.play_stream = self._sd.RawOutputStream(
             samplerate=self.rate_, channels=self.channels_,
@@ -620,11 +761,15 @@ class LocalStreamReader:
         except Exception as e:
             self.rec_stream.close()
             self.rec_stream = None
+            if isinstance(e, MemoryError):              # closed, and said as it is
+                raise
             raise DeviceError(f"LocalStreamReader.stream_start(): device {self.device_} opened "
                               f"and did not start: {e}") from e
         self.isListening.set()
 
     def terminate(self) -> None:
+        """Stop and close both streams. :meth:`set_stream` sets the input up
+        again."""
         self.isInitial.clear()
         self.isBroadcasting.clear()
         if self.play_stream is not None and self.play_stream.active:
@@ -640,6 +785,15 @@ class LocalStreamReader:
             log.info("Stream: recording stream stopped")
 
 
+def _refused(reader: "LocalStreamReader", otherwise: str) -> None:
+    """Raise what kept *reader* from opening: the DeviceError that names the
+    device and the rate, or *otherwise*."""
+    error = getattr(reader, "error_", None)
+    if isinstance(error, DeviceError):
+        raise DeviceError(f"StreamRecorder: {error}") from error
+    raise DeviceError(otherwise) from error
+
+
 class StreamRecorder:
     """Record for as long as you like, and watch the level while it happens.
 
@@ -648,11 +802,10 @@ class StreamRecorder:
     and useless for a person at a microphone, who needs to see the level before
     committing and stop when the sentence ends.
 
-    >>> rec = kudio.StreamRecorder(sr=16000)
-    >>> rec.start()
-    >>> rec.level_db()                     # doctest: +SKIP
-    -23.4
-    >>> y = rec.stop()                     # everything captured, float32
+    >>> rec = kudio.StreamRecorder(sr=16000).start()     # doctest: +SKIP
+    >>> rec.level_db() > -60                             # doctest: +SKIP
+    True
+    >>> y = rec.stop()                     # doctest: +SKIP
 
     Capture runs on PortAudio's own thread; :meth:`level`, :meth:`tail` and
     :meth:`elapsed` are safe to poll from a UI timer. Nothing is dropped —
@@ -668,13 +821,26 @@ class StreamRecorder:
         """
         :param device: input index from :func:`kudio.list_devices`, or
             :class:`kudio.CheckDevice`, which numbers them the same way.
-            Omitted, the last device that opens as an input.
+            Omitted, the input :meth:`kudio.CheckDevice.default_input` names:
+            the system's default input, or with none, the last input that opens
+            and starts.
         :param sr: sample rate. Omitted, the first of 16000, 22050 and 44100
             the device accepts, and its own default only when none of them
-            opens.
+            opens. A rate given is the take's rate: one the device refuses is
+            a :class:`~kudio.exceptions.DeviceError` naming the device and the
+            rate, as :func:`kudio.record` says it.
+        :param channels: how many channels, 1 by default.
+        :param frame_size: frames per block from the device, 1024 by default.
         :param max_seconds: hard cap on the take, so a recorder left running
             cannot fill memory. ``None`` and ``inf`` remove the cap.
         :param monitor: echo the input to the default output while recording.
+        :raises DeviceError: when no input opens, naming the device and the
+            rate when one was given.
+        :raises ValueError: for an *sr* that is not a positive whole rate,
+            *channels* or *frame_size* that are not a whole number of 1 or
+            more, a *max_seconds* that is not above 0 and a *monitor* that is
+            not True or False.
+        :raises DependencyError: when sounddevice is not there.
         """
         monitor = flag(monitor, 'monitor', 'StreamRecorder', ValueError)
         self._chunks: List[np.ndarray] = []
@@ -683,7 +849,7 @@ class StreamRecorder:
         self._frames = 0
         self._drained = 0                     # chunks already handed to drain()
         self._capped = False
-        sr = _check_rate(sr, optional=True)
+        sr = _check_rate(sr, optional=True, where='StreamRecorder')
         self._channels = count(channels, 'channels', 'StreamRecorder')
         self._max_seconds = None if max_seconds is None else within(
             max_seconds, 'max_seconds', 'StreamRecorder', above=0, of=' of seconds', inf=True)
@@ -695,8 +861,7 @@ class StreamRecorder:
             frame_size=frame_size, wav_format=PA_FLOAT32,
             on_frame=self._on_frame)
         if not self._reader.get_status():
-            from kudio.exceptions import DeviceError
-            raise DeviceError("no usable input device for StreamRecorder")
+            _refused(self._reader, "no usable input device for StreamRecorder")
         self._sr = int(self._reader.rate_ or sr or 16000)
         self._channels = int(self._reader.channels_ or self._channels)
 
@@ -704,15 +869,17 @@ class StreamRecorder:
 
     @property
     def sr(self) -> int:
-        """The rate actually negotiated with the device."""
+        """The rate actually negotiated with the device, in Hz."""
         return self._sr
 
     @property
     def channels(self) -> int:
+        """The channels actually opened."""
         return self._channels
 
     @property
     def recording(self) -> bool:
+        """True while the stream is capturing."""
         return self._reader.isListening.is_set()
 
     @property
@@ -739,14 +906,21 @@ class StreamRecorder:
             self._frames += frames
 
     def start(self) -> "StreamRecorder":
-        """Open the stream and begin capturing. Idempotent."""
+        """Open the stream and begin capturing. Idempotent.
+
+        After :meth:`stop` it opens the stream again and the take goes on.
+
+        :returns: the recorder itself.
+        :raises DeviceError: when no input opens, when it will not start, and
+            when it reopens at another rate or layout than the take so far.
+        """
         if self.recording:
             return self
         if not self._reader.get_status():
             # stop() closes the stream; opening it again is what lets one
             # recorder take a second take instead of failing on a dead handle
             if not self._reader.set_stream(*self._stream_args):
-                raise DeviceError("no input device could be opened")
+                _refused(self._reader, "no input device could be opened")
             sr = int(self._reader.rate_ or self._sr)
             channels = int(self._reader.channels_ or self._channels)
             with self._lock:
@@ -770,13 +944,18 @@ class StreamRecorder:
         Mono comes back shaped ``(n,)`` and multi-channel ``(n, channels)`` —
         the layout :func:`kudio.file_load` and :func:`kudio.save_wave` use.
         Calling this twice returns the same take rather than an empty array.
+
+        :returns: float32, the whole take.
         """
         if self.recording:
             self._reader.terminate()
         return self.take()
 
     def take(self) -> np.ndarray:
-        """Everything captured so far, without stopping."""
+        """Everything captured so far, without stopping.
+
+        :returns: float32, laid out as :meth:`stop` gives it.
+        """
         with self._lock:
             chunks = list(self._chunks)
         if not chunks:
@@ -790,17 +969,26 @@ class StreamRecorder:
     # ------------------------------------------------------------- monitoring
 
     def level(self) -> float:
-        """Peak of the most recent chunk, linear ``0..1``."""
+        """Peak of the most recent chunk, linear ``0..1``.
+
+        :returns: the peak, 0.0 before the first chunk.
+        """
         with self._lock:
             return self._level
 
     def level_db(self) -> float:
-        """The same reading in dBFS; ``-inf`` for silence."""
+        """The same reading in dBFS; ``-inf`` for silence.
+
+        :returns: dBFS, 0 at full scale.
+        """
         peak = self.level()
         return 20.0 * float(np.log10(peak)) if peak > 0 else float('-inf')
 
     def elapsed(self) -> float:
-        """Seconds captured so far."""
+        """Seconds captured so far.
+
+        :returns: seconds, as a float.
+        """
         with self._lock:
             return self._frames / self._sr if self._sr else 0.0
 
@@ -809,6 +997,10 @@ class StreamRecorder:
 
         Cheap enough to call from a repeating timer: it copies only the window
         asked for, not the whole take.
+
+        :param seconds: how much, from the end.
+        :returns: float32, laid out as :meth:`stop` gives it; shorter while
+            the take is shorter.
         """
         want = int(round(seconds * self._sr)) * self._channels
         with self._lock:
@@ -837,8 +1029,12 @@ class StreamRecorder:
         audio to a streaming denoiser processes the same samples repeatedly and
         corrupts every recursive estimate it holds.
 
-        >>> while rec.recording:                            # doctest: +SKIP
-        ...     monitor(enhancer.process(rec.drain()))
+        :returns: float32, laid out as :meth:`stop` gives it; empty when
+            nothing came in since the last call.
+
+        >>> enhancer = kudio.StreamEnhancer(16000)                 # doctest: +SKIP
+        >>> while rec.recording:                                   # doctest: +SKIP
+        ...     clean = enhancer.process(rec.drain())
         """
         with self._lock:
             new, self._drained = self._chunks[self._drained:], len(self._chunks)
@@ -851,7 +1047,8 @@ class StreamRecorder:
         return flat
 
     def reset(self) -> None:
-        """Throw the take away and start counting again, stream untouched."""
+        """Throw the take away and start counting again, stream untouched.
+        :attr:`capped` is cleared too."""
         with self._lock:
             self._chunks.clear()
             self._frames = 0

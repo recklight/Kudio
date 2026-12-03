@@ -8,8 +8,7 @@ talker -> room (rt60=) -> + noise (snr_ratio=) -> link (channel=) -> file
 ```
 
 隨機的部分（雜訊從哪裡裁、房間、掉的封包）每個輸出檔案各有自己的種子，
-[`manifest()`][kudio.core.synth.Synthesizer.manifest] 記下每個混音來自哪個乾淨檔案。記憶體裡
-只有一段片段時，[`add_noise_snr`][kudio.effects.augment.add_noise_snr] 就夠了。
+[`manifest()`][kudio.core.synth.Synthesizer.manifest] 記下每個混音來自哪個乾淨檔案。
 
 ??? example "本頁範例使用的語料"
 
@@ -41,6 +40,20 @@ talker -> room (rt60=) -> + noise (snr_ratio=) -> link (channel=) -> file
     kudio.save_wave("data/noise/hum.wav", (0.05 * hum).astype(np.float32), sr)
     ```
 
+## 什麼時候用 {#when-to-use-it}
+
+| 要做的事 | 用 |
+|---|---|
+| 以指定的 SNR 把語音資料夾和雜訊資料夾混在一起 | [`Synthesizer`][kudio.core.synth.Synthesizer]、[`syn()`][kudio.core.synth.Synthesizer.syn] |
+| 把每個乾淨檔案放進房間，或把混音送進鏈路 | `rt60=`、`channel=` |
+| 先把雜訊疊在背景上，分兩階段混 | [`syn_extra_mode`][kudio.core.synth.Synthesizer.syn_extra_mode] |
+| 記下並讀回每個混音來自哪個乾淨檔案 | [`save_manifest`][kudio.core.dataset.save_manifest]、[`load_manifest`][kudio.core.dataset.load_manifest] |
+| 把配對分成訓練、驗證和測試集 | [`split_pairs`][kudio.core.dataset.split_pairs] |
+
+記憶體裡只有一段片段時，[`add_noise_snr`][kudio.effects.augment.add_noise_snr]
+（[編輯與效果](editing.md#augmentation)）就夠了；所有頁面列在
+[依工作挑頁面](index.md#pick-a-page-by-the-job)。
+
 ## 第一次執行 {#a-first-run}
 
 ```python
@@ -70,6 +83,9 @@ data/mixed/f01/sa1_hum_n5.wav <- sa1.wav hum.wav -5
     是工作目錄或家目錄，或是連結或檔案系統根目錄時，它改丟
     [`SynthesisError`][kudio.exceptions.SynthesisError]。刪除之前，它會先在不碰樣本的情況下
     把整個執行試過一遍。`overwrite=False` 時不動非空的資料夾，發出警告並傳回 `None`。
+    `out_path` 放在 clean 或 noise 資料夾裡面時，`Synthesizer` 不把它底下的檔當成輸入，所以
+    重跑一樣可以；但混音實際就在那個資料夾裡，別的東西走這個資料夾還是會收到，所以輸出最好
+    放在自己的資料夾。
 
 | `mode=` | 寫出的檔案 | 用途 |
 |---|---|---|
@@ -104,9 +120,8 @@ whole file 5.00 dB, while talking 6.54 dB
 ```
 
 雜訊去掉平均值後，依乾淨檔案整段（含停頓）的平均功率縮放，所以有 30% 時間沒說話的人，說話
-時會比標示的 SNR 高 1.5 dB；如果標示應該描述語音本身，請先修剪乾淨檔案。SNR 介於 -300 到
-3000 dB。較短的雜訊會循環，較長的從依種子決定的位置裁切，並重新取樣到乾淨檔案的取樣率。
-沒有任何變化的雜訊或乾淨檔案會丟出 `SynthesisError`。
+時會比標示的 SNR 高 1.5 dB；如果標示應該描述語音本身，請先修剪乾淨檔案。較短的雜訊從依種子決定的位置
+開始循環，接縫做 10 ms 的交叉淡化；較長的從依種子決定的位置裁切，並重新取樣到乾淨檔案的取樣率。
 
 ## 房間與鏈路 {#rooms-and-links}
 
@@ -194,7 +209,7 @@ FLOAT []
 [`save_manifest`][kudio.core.dataset.save_manifest] 把每個檔案寫成一個
 [`Pair`][kudio.core.dataset.Pair]，存成純 JSON：`noisy`、`clean`、`noise`、`snr_db`、`rt60`、
 `channel` 和 `target`；[`load_manifest`][kudio.core.dataset.load_manifest] 讀回來。只有 `noisy`
-和 `clean` 是必要的，不認得的鍵會丟掉並發出警告。路徑用正斜線寫，輸入是相對路徑時就是相對
+和 `clean` 是必要的。路徑用正斜線寫，輸入是相對路徑時就是相對
 路徑，以執行腳本的資料夾為準。`is_silence=True` 會再把大約 `p_silence`（2%）的輸出寫成只有
 雜訊的 `..._n00.wav`，`syn()` 會傳回它們，manifest 則不收。
 
@@ -214,13 +229,30 @@ print(len(train), len(val), len(test), len(shared), "clean files in train and te
 [`split_pairs`][kudio.core.dataset.split_pairs] 以 `seed=` 洗牌（預設 `None`，每次切法都不同），
 分的是列，不是說話者或雜訊，所以同一個乾淨檔案的三個 SNR 可能分別落在訓練集和測試集。要測
 模型沒聽過的說話者或雜訊，請先切分乾淨檔案或雜訊檔，再用 `root=` 把每一份合成到各自的資料夾。
-完全重複的列會丟掉並發出警告；指向同一個混音、內容卻不一致的兩列會丟出 `ValueError`。
 
 ## 背景上的雜訊，以及命令列 {#noise-over-a-background-and-the-command-line}
 
 [`syn_extra_mode(background_path, background_snr)`][kudio.core.synth.Synthesizer.syn_extra_mode]
 分兩階段混音：先把每個雜訊和每個背景以每個 `background_snr` 混合，再把每個乾淨檔案和這些混合、
-每個雜訊、每個背景以每個 SNR 混合。它不套用房間和鏈路，平鋪寫出，−5 寫成 `n5dB`，也不收
-`target_sr=`。`kudio synth --clean data/clean --noise data/noise --out data/cli --snr -5 0 5
---seed 17` 在 shell 裡執行一次合成，預設 `--mode inc`，並印出用的種子。[降噪](enhancement.md)和
-[品質評估](metrics.md)接著拿混音和它們的乾淨參考訊號往下做。
+每個雜訊、每個背景以每個 SNR 混合。它不套用房間和鏈路，混音平鋪寫出，−5 寫成 `n5dB`，也不收
+`target_sr=`。第一階段的混音留在 `out_path/NOISE_MIX/`，傳回的列裡，用到這些混音的那幾列，
+雜訊欄指的就是那裡的檔；收集 `out_path` 底下所有 `.wav` 的腳本，會連它們一起收到。
+每個乾淨檔也會原樣複製成 `{stem}_n0.wav`，只有語音，正好和只有雜訊的 `_n00`
+相對；這些副本不在它的回傳值裡，也不在 manifest 裡。`kudio synth --clean data/clean --noise data/noise --out data/cli --snr -5 0 5
+--seed 17` 在 shell 裡執行一次合成，預設 `--mode inc`，並印出用的種子。
+
+## 邊界與錯誤 {#limits-and-errors}
+
+| 函式 | 拒絕 | 照做 |
+|---|---|---|
+| [`Synthesizer`][kudio.core.synth.Synthesizer] | 不存在的乾淨或雜訊輸入（`FileNotFoundError`）；-300 到 3000 dB 以外的 `snr_ratio`、不是正的有限值的 `rt60`、`clean`、`noise` 或 `root` 給了空的路徑（`ValueError`）；[`channel_spec`][kudio.effects.channel.channel_spec] 拒絕的 `channel=`（[`FeatureError`][kudio.exceptions.FeatureError]） | |
+| [`syn()`][kudio.core.synth.Synthesizer.syn] | `reg` 和 `inc` 以外的 `mode`、負的 `rdn_choice_num`、0 到 1 以外的 `p_silence`、是檔案的 `out_path`（`ValueError`）；沒有任何變化的雜訊或乾淨檔案，以及它不肯清空的 `out_path`（[`SynthesisError`][kudio.exceptions.SynthesisError]） | 要的乾淨檔案比有的多時全部都用，並發出警告；定點 subtype 下超過滿刻度的混音被削峰，發出一則警告，寫明個數和最大的峰值；`overwrite=False` 時不動不是空的資料夾，發出警告，`syn()` 傳回 `None` |
+| [`load_manifest`][kudio.core.dataset.load_manifest] | 缺 `noisy` 或 `clean` 的列（`ValueError`）、不是 JSON 的檔案 | 不認得的鍵丟掉，並發出警告 |
+| [`split_pairs`][kudio.core.dataset.split_pairs] | `val_split` 和 `test_split` 加起來不留東西給訓練集，以及指向同一個混音、內容卻不一致的兩列（`ValueError`） | 完全重複的列丟掉，並發出警告 |
+
+## 延伸閱讀 {#further-reading}
+
+- [房間與通道](degradation.md)：`rt60=` 和 `channel=` 背後的房間和鏈路。
+- [降噪](enhancement.md)和[品質評估](metrics.md)：接著拿混音和它們的乾淨參考訊號往下做。
+- [`kudio synth`](../cli.md#synth)：在 shell 裡跑一次。
+- API 參考的[資料集](../reference/datasets.md)：每個參數。

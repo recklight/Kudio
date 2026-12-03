@@ -29,10 +29,20 @@ from typing import Any, Optional
 
 import numpy as np
 
+from kudio._samples import fits
 from kudio.core._policy import warn
 from kudio.exceptions import FeatureError
 
 __all__ = ['window', 'stft', 'istft']
+
+def power_fits(y: np.ndarray, n: int, who: str) -> None:
+    """Refuse samples so large that the power of a frame of *n* of them is
+    past what their type holds, float32 or float64: the power came out inf,
+    and what was taken from it inf or nan, with numpy's overflow warning
+    alone. A frame's spectrum is at most *n* times the largest sample. For
+    what squares the spectrum; :func:`stft` alone checks only the
+    spectrum."""
+    fits(y, who, FeatureError, power=n)
 
 #: about how many bytes of float64 frames are transformed at a time. A minute of
 #: 48 kHz at a 128-sample hop is 92 MB of them. Of 32 KB to 1 MB this was among the
@@ -66,6 +76,29 @@ def window(spec: Any, size: int, who: str) -> np.ndarray:
     return values
 
 
+def refuse_gaps(n_fft: int, hop: int, win_length: int, spec: Any, who: str) -> None:
+    """Refuse a hop that steps over samples no window covers: an inverse has
+    nothing to rebuild those from, and would give them back as zeros."""
+    from kudio.core._framing import overlapped
+    energy = _centred(window(spec, win_length, who) ** 2, n_fft)
+    if not np.all(overlapped(energy, hop) > 1e-10):     # scipy.signal.check_NOLA's bound
+        name = repr(spec) if isinstance(spec, (str, tuple)) else "given"
+        raise FeatureError(f"{who}(): with hop_length={hop} some samples are under no "
+                           f"part of a {win_length}-sample {name} window, so nothing is "
+                           f"left to rebuild them from")
+
+
+def past_reach(frames: int, length: int, n_fft: int, hop: int, win_length: int,
+               spec: Any, who: str) -> int:
+    """How many of *length* samples lie past the last window of *frames*
+    centred frames, where an inverse has nothing to rebuild them from."""
+    energy = _centred(window(spec, win_length, who) ** 2, n_fft)
+    # the bound the inverse divides by: Blackman's end is 1.9e-34 squared, and
+    # 1e-10 here counted a sample the inverse does rebuild among the zeros
+    last = int(np.flatnonzero(energy > np.finfo(np.float32).tiny)[-1])
+    return max(0, int(length) - ((int(frames) - 1) * hop - n_fft // 2 + last + 1))
+
+
 def _centred(values: np.ndarray, n_fft: int) -> np.ndarray:
     """A window in the middle of a frame of *n_fft*, zeros around it."""
     before = (n_fft - len(values)) // 2
@@ -78,12 +111,16 @@ def stft(y: np.ndarray, n_fft: int, hop: int, win_length: int, spec: Any,
     of float64 audio and complex64 of any other."""
     from scipy.fft import rfft
     shape = _centred(window(spec, win_length, who), n_fft)
+    if not len(y):
+        # one frame of the zeros around nothing was a spectrum of silence, and
+        # melspectrogram gave no row at all: every one of them refuses it
+        raise FeatureError(f"{who}(): the clip is empty, so it has no frame to transform")
     if len(y) < n_fft:
-        if not len(y) and n_fft % 2:
-            raise FeatureError(f"{who}(): the clip has no samples, and an odd frame of {n_fft} "
-                               f"does not fit the {n_fft - 1} zeros around it")
         warn(f"{who}(): the clip has {len(y)} sample(s), fewer than one frame of {n_fft}; what "
              f"is transformed is mostly the zeros around it")
+    # complex64 holds a frame's spectrum, at most n_fft times the largest
+    # sample, up to 3.4e38: samples of 6.6e35 and up at 512
+    fits(y, who, FeatureError, spectrum=n_fft)
     padded = np.pad(y, n_fft // 2)
     frames = np.lib.stride_tricks.sliding_window_view(padded, n_fft)[::hop]
     # a column at a time in memory: a frame is written and read as one piece

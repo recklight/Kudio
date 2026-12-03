@@ -3,7 +3,8 @@
 implementation written here.
 
 Needs numpy, kudio (this checkout is found on its own) and mir_eval; I ran it
-with mir_eval 0.8.2. From the top of the checkout::
+with mir_eval 0.8.2. Without mir_eval its rows are skipped and named, and the
+frame-by-frame ones still run. From the top of the checkout::
 
     python tools/validation/f0eval.py
 
@@ -48,9 +49,12 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-import mir_eval  # noqa: E402
-
 from kudio.core.f0eval import f0_errors  # noqa: E402
+
+try:
+    import mir_eval
+except ImportError:
+    mir_eval = None
 
 MEASURES = ('gpe', 'vde', 'ffe', 'fpe', 'rmse_cents')
 COUNTS = ('frames', 'voiced_both', 'gross', 'voiced_to_unvoiced', 'unvoiced_to_voiced')
@@ -168,7 +172,9 @@ def frame_by_frame(ref, est, threshold: float = 0.2) -> dict:
 def mir_eval_scores(ref, est, banded: bool) -> dict:
     """GPE, VDE, FFE and the RMSE out of mir_eval's melody measures, keyed
     ``(measure, how)``; a measure is left out where mir_eval has nothing to
-    say about it."""
+    say about it, and every one without mir_eval."""
+    if mir_eval is None:
+        return {}
     melody = mir_eval.melody
     ref_v, est_v = (ref > 0).astype(float), (est > 0).astype(float)
     ref_c, est_c = melody.hz2cents(ref), melody.hz2cents(est)
@@ -214,6 +220,7 @@ class Largest:
 
     def __init__(self):
         self.rows = {}
+        self.skipped = []
 
     def add(self, measure: str, oracle: str, got: float, want: float, case: str):
         row = self.rows.setdefault((measure, oracle), {'pairs': 0, 'nan': 0, 'abs': 0.0,
@@ -246,6 +253,8 @@ class Largest:
             print(f"{measure:<18} {oracle:<52} {row['pairs']:>5} {row['nan']:>8} "
                   f"{row['abs']:>11.2g} {row['rel']:>11.2g}  {row['case']}"
                   f"{'   PAST TOLERANCE' if past else ''}")
+        for measure, oracle in self.skipped:
+            print(f"{measure:<18} {oracle}")
         return ok
 
 
@@ -264,8 +273,21 @@ def compare(largest: Largest, ref, est, case: str, banded: bool) -> None:
 
 def stored_numbers() -> None:
     """The numbers tests/test_f0eval.py keeps for the built pair."""
-    melody = mir_eval.melody
     ref, est = voice(), tracked(voice())
+    walked = frame_by_frame(ref, est)
+    if mir_eval is None:
+        print("mir_eval on the built pair (_MIR_EVAL_0_8_2 in the tests): skipped, "
+              "no mir_eval")
+    else:
+        mir_eval_numbers(ref, est)
+    print("frame_by_frame() on it (_FRAME_BY_FRAME in the tests):")
+    for name in ('fpe', 'rmse_cents'):
+        print(f"    {name:<48} {walked[name]!r}")
+    print("    counts: " + ", ".join(f"{k}={walked[k]}" for k in COUNTS))
+
+
+def mir_eval_numbers(ref, est) -> None:
+    melody = mir_eval.melody
     ref_v, est_v = (ref > 0).astype(float), (est > 0).astype(float)
     ref_c, est_c = melody.hz2cents(ref), melody.hz2cents(est)
     both = (ref > 0) & (est > 0)
@@ -284,14 +306,9 @@ def stored_numbers() -> None:
              melody.raw_pitch_accuracy(ones, ref_c[both], ones, est_c[both],
                                        cent_tolerance=350.0)),
         ]
-    walked = frame_by_frame(ref, est)
     print(f"mir_eval {mir_eval.__version__} on the built pair (_MIR_EVAL_0_8_2 in the tests):")
     for name, value in rows:
         print(f"    {name:<48} {float(value)!r}")
-    print("frame_by_frame() on it (_FRAME_BY_FRAME in the tests):")
-    for name in ('fpe', 'rmse_cents'):
-        print(f"    {name:<48} {walked[name]!r}")
-    print("    counts: " + ", ".join(f"{k}={walked[k]}" for k in COUNTS))
 
 
 def quoted_figures() -> None:
@@ -317,7 +334,10 @@ def main() -> int:
         banded = seed < 200
         ref, est = random_pair(seed, banded)
         compare(largest, ref, est, f"seed {seed}, {ref.size} frames", banded)
-    print(f"kudio.core.f0eval against mir_eval {mir_eval.__version__} and "
+    if mir_eval is None:
+        largest.skipped.append(('every measure', 'mir_eval: skipped, no mir_eval'))
+    print(f"kudio.core.f0eval against mir_eval "
+          f"{getattr(mir_eval, '__version__', '(not installed)')} and "
           f"frame_by_frame(): the built pair, {len(edges)} pairs at the edges and "
           f"400 random ones (numpy {np.__version__}, Python "
           f"{sys.version.split()[0]})\n")
@@ -333,4 +353,5 @@ def main() -> int:
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    from _exit import run
+    run(main)

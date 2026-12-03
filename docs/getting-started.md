@@ -147,7 +147,7 @@ denoised.wav: 4.500s, 16000 Hz, 1ch, PCM_16, peak 0.3796
 ```
 
 [`save_wave`][kudio.core.io.save_wave] writes 16-bit PCM unless `subtype=` says
-otherwise, clips past ±1.0 in the integer formats and refuses NaN or inf. From
+otherwise (`.ogg` and `.mp3` hold none, so they get Vorbis and MP3), clips past ±1.0 in the integer formats and refuses NaN or inf. From
 a shell the session is `kudio report noisy.wav` and `kudio enhance noisy.wav
 denoised.wav` ([Command line](cli.md)).
 
@@ -166,13 +166,58 @@ kudio's own exceptions derive from [`KudioError`][kudio.exceptions.KudioError]:
 Outside `KudioError`:
 
 - Argument checks raise `ValueError` or `TypeError`: an unknown metric, a
-  stereo pair for a metric, a rate of 0. A missing input is `FileNotFoundError`.
+  stereo pair for a metric, a rate of 0.
+- A missing input is said by what reads it. A function that reads audio, such
+  as [`file_load`][kudio.core.io.file_load], [`audio_info`][kudio.core.io.audio_info]
+  or [`convert_folder`][kudio.core.io.convert_folder], raises `AudioIOError`;
+  [`load_wave`][kudio.core.io.load_wave] and
+  [`score_dataset`][kudio.core.dataset_score.score_dataset] a `ValueError`; the
+  readers of text files, [`load_labels`][kudio.core.dataset.load_labels],
+  [`load_manifest`][kudio.core.dataset.load_manifest],
+  [`load_rttm`][kudio.core.diarization.load_rttm] and `Standardizer.load`, and
+  [`Synthesizer`][kudio.core.synth.Synthesizer] a `FileNotFoundError`; and
+  [`LoadAudio`][kudio.core.io.LoadAudio] a `NotADirectoryError`.
+- A path is a `str` or any `os.PathLike`, a `pathlib.Path` or an `os.scandir`
+  entry, and a list or tuple of paths may hold any of them. An integer where a
+  path goes is a `TypeError` naming the function and what it takes:
+  `load_manifest(): path is a path, a str or os.PathLike, got int 3`.
+  `open()` reads an integer as a file descriptor, and would read another file
+  you have open. Another argument of the wrong kind altogether, `None` for a
+  path, can fail inside Python before kudio looks at it: `load_manifest(None)`
+  raises Python's own `TypeError: expected str, bytes or os.PathLike object, not
+  NoneType`, with no function name in front.
 - Every metric refuses NaN, inf and int64 samples with a `ValueError` that
   starts with its name, and scores nan with one `UserWarning` where there is
   nothing to score, such as an empty pair or a silent reference.
+- Samples far past ±1 are refused where the work done on them cannot hold
+  them: past 3.4e38 where a function works in float32 or gives float32 back,
+  and so large that a square or a sum of squares is past what its type, float32
+  or float64, holds where a function squares them. The message says how high
+  they go and what cannot hold them: `f0(): the samples go as high as 1e+39,
+  and float32, which it works in, holds 3.4e+38 at most; audio runs from -1 to
+  1`. It is a `FeatureError`, from `resample` a `ValueError` and from
+  `save_wave` an `AudioIOError`. A float32 clip that a gain would take past
+  3.4e38 is refused the same way. A metric scores a pair whose squares float64
+  cannot hold as it scores the pair at full scale, or gives nan with a warning
+  that it is too loud to square.
+- Memory that runs out is Python's own `MemoryError` everywhere: kudio does not
+  say it as a file that cannot be read, nor count it as one item's failure in
+  `convert_folder`, `enhance_folder`, `score_dataset` or `compare_enhancers`.
 - A buffer that waits past its `timeout=` raises `TimeoutError`.
 - [`play_audio`][kudio.core.stream.play_audio] returns a message instead of
-  raising when it cannot play something, and `None` when it played.
+  raising when it cannot play something, and `None` when it played; a number
+  where the sound goes is still a `TypeError`.
+
+Two rules say what a message holds. One that checks an argument or a value
+starts with the name of the function you called, even when the check sits in
+a function it calls: `save_wave(): sr must be a positive whole rate, got 0`.
+One about a file that cannot be found, read or written names the file and the
+reason: `Could not load audio file: take.wav (no such file)`. It is an
+`AudioIOError`, a `FileNotFoundError` or another of that kind. The text files
+are said the same way, label tracks, manifests, RTTM, `Standardizer` files,
+configs and score rows: `Could not write label file: x.json (it is a folder, not
+a file)`, an `IsADirectoryError`, or a `PermissionError` where it may not be
+written. A `DeviceError` names the device and why it failed.
 
 ## Warnings and logging
 
@@ -181,16 +226,46 @@ a file, a clip pushed past full scale, two signals cut to a common length. It
 shows with logging off. The log holds bookkeeping, on loggers below `kudio`,
 and prints nothing until your program configures `logging`; after
 `logging.basicConfig(level=logging.WARNING)`, asking
-[`check_file`][kudio.core.io.check_file] for a name that is taken logs
-`WARNING:kudio.core.io:Existing file will be overwritten: noisy.wav`.
+[`check_file`][kudio.core.io.check_file] for a name that is taken with
+`rename=False` logs
+`WARNING:kudio.core.io:Existing file will be overwritten: noisy.wav`. By
+default it hands back a free name instead, and says so at `INFO`.
 
 The `kudio` command logs at `INFO`, `DEBUG` with `-v`. `TQDM_DISABLE=1` turns
 off the progress bars of the batch helpers (tqdm 4.66 or newer).
 
-Silent on purpose: the integer formats clip past ±1.0, so write
-`subtype="FLOAT"` when a mix may run hot; [`pesq`][kudio.core.evaluator.pesq]
-gives wideband MOS-LQO at 16 kHz unless `mode=` and `scale=` say otherwise;
-everything random takes `seed=`, `None` by default, a fresh draw on each run.
+Silent on purpose: [`pesq`][kudio.core.evaluator.pesq] gives wideband MOS-LQO
+at 16 kHz unless `mode=` and `scale=` say otherwise; everything random takes
+`seed=`, `None` by default, a fresh draw on each run.
+
+## Threads
+
+Called from several threads at once, the functions keep their results and
+their warnings apart: a call's warnings go to the thread that made it, and the
+notes of [`score_dataset`][kudio.core.dataset_score.score_dataset] hold its own
+call's warnings from kudio, none from another thread or another package. What
+is not for two threads at once:
+
+- One object that keeps state: a `Synthesizer`, `AudioDataManager`,
+  `Standardizer`, `StreamEnhancer`, `AudioEvaluate`, `NoiseTracker` or
+  `DecisionDirected`. Give each thread its own. `AudioBuffer` locks itself, and
+  `StreamRecorder`'s level readings are safe from any thread
+  ([Live audio](guide/live-audio.md)).
+- `kudio.cli.main()`, which sets the warnings, the `kudio` logger's handler and
+  level and how standard output encodes, for the whole process. It is the entry
+  point of a process; call it from a thread of another program and it changes
+  those for everyone.
+- `score_dataset` with `jobs` above 1, which sets the BLAS thread variables
+  (`OMP_NUM_THREADS` and the like) while it starts its worker processes. Two
+  such calls at once can hand their workers each other's values, which changes
+  how fast they run, not what they score.
+- `kudio.util.visual`, which draws with matplotlib's pyplot, and pyplot is not
+  made for threads.
+
+A thread started inside a kudio call, from a callback you pass it, begins with
+none of that call's context, so its warnings do not reach the call's notes;
+kudio's own parallel work runs in processes. And Python shows a warning from
+one line of code once per process by default, whichever thread raised it.
 
 The [User guide](guide/index.md) picks a page by the job, and the
 [API reference](reference/index.md) has every parameter.

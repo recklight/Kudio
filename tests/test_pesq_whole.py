@@ -284,7 +284,7 @@ def test_score_says_pesq_got_both_whole_only_when_pesq_runs(package, names, says
 
 def test_score_for_pesq_alone_with_an_empty_side_says_which(package):
     ref = make_speech(SR)
-    with pytest.warns(UserWarning, match=r"^pesq\(\): deg is empty; scored nan$"):
+    with pytest.warns(UserWarning, match=r"^score\(\): pesq: deg is empty; scored nan$"):
         got = kudio.score(ref, ref[:0], SR, ['pesq'])
     assert np.isnan(got['pesq']) and package.lengths == []
 

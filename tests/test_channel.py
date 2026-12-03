@@ -120,6 +120,25 @@ def test_agrees_with_the_reference_codec_where_it_is_available():
 
 # ============================================================ quantisation
 
+def test_the_grid_is_the_one_the_docstring_gives(tmp_path):
+    """k / 127 at 8 bits, where an 8-bit file holds k / 128: written to one it
+    is rounded again."""
+    tone = sine(sr=48000, amp=0.9)
+    eight = kudio.bit_depth(tone, 8)
+    assert np.array_equal(eight * 127, np.round(eight * 127))
+    assert kudio.bit_depth(np.array([1.0, -1.0]), 8).tolist() == [1.0, -1.0]
+    assert round(snr(tone, eight), 1) == 49.0
+    said = {}
+    for subtype in ("PCM_U8", "PCM_16", "FLOAT"):
+        kudio.save_wave(tmp_path / f"{subtype}.wav", eight, 48000, subtype=subtype)
+        said[subtype] = round(snr(tone, kudio.file_load(tmp_path / f"{subtype}.wav")[0]), 1)
+    assert said == {"PCM_U8": 46.2, "PCM_16": 49.0, "FLOAT": 49.0}
+    sixteen = kudio.bit_depth(tone, 16)
+    kudio.save_wave(tmp_path / "PCM_24.wav", sixteen, 48000, subtype="PCM_24")
+    assert round(snr(tone, kudio.file_load(tmp_path / "PCM_24.wav")[0]), 2) == \
+        round(snr(tone, sixteen), 2)
+
+
 @pytest.mark.parametrize("bits", [4, 6, 8, 10, 12, 16])
 def test_quantisation_noise_is_six_decibels_a_bit(bits):
     """A full-scale sine gives 6.02 x bits + 1.76 dB. There is no fudge in
@@ -162,7 +181,7 @@ def test_quantisation_stays_inside_full_scale():
 def test_the_loss_rate_asked_for_is_the_loss_rate_delivered():
     """A corpus labelled 5% has to carry 5%, or the label is decoration."""
     speech = make_speech()
-    packets = int(np.ceil(len(speech) / (PACKET := int(0.02 * SR))))
+    packets = int(np.ceil(len(speech) / int(0.02 * SR)))
     for loss in (0.0, 0.01, 0.05, 0.2, 0.5):
         _, spans = kudio.dropouts(speech, SR, loss=loss, seed=0,
                                   return_spans=True)
@@ -340,6 +359,62 @@ def test_a_clip_already_at_the_phone_rate_is_not_resampled_twice():
     speech = kudio.resample(make_speech(), SR, sr)
     phone = kudio.telephone(speech, sr)
     assert len(phone) == len(speech)
+
+
+def _noise(sr):
+    return (0.1 * np.random.default_rng(1).standard_normal(4 * sr)).astype(np.float32)
+
+
+@pytest.mark.parametrize("sr", [11025, 16000, 22050, 44100, 48000])
+@pytest.mark.parametrize("codec", ["mu_law", "a_law", "none"])
+def test_a_phone_line_is_flagged_at_every_rate_it_comes_back_up_to(sr, codec):
+    """The docstring's 11025 Hz and above: flagged, content up to 3.55-3.85 kHz."""
+    report = kudio.audio_report(kudio.telephone(_noise(sr), sr, codec=codec), sr)
+    assert report.band_limited
+    assert 3550 <= report.band_edge_hz <= 3850
+
+
+def _deepest_cliff(y, sr):
+    """The deepest cliff audio_report sees, over the frequencies it scans:
+    0.1 to 0.9 of Nyquist."""
+    from kudio.core.report import _Edges, _welch_db
+    edges = _Edges(*_welch_db(y.astype(np.float64), sr), sr)
+    return max(edges.cliff_and_depth(float(fc))[1] for fc in np.geomspace(400.0, 3600.0, 200))
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_at_the_phone_rate_the_codec_noise_hides_the_band_edge_of_speech(seed):
+    """At 8 kHz nothing goes back up. The companding noise above 3.4 kHz sits
+    25 to 30 dB under the passband in speech, and the edge test asks for 40.
+    Without the codec the edge is there, at about 3.45 kHz."""
+    from kudio.core.report import _DEPTH_DB
+    assert _DEPTH_DB == 40.0
+    sr = 8000
+    y = make_speech(sr, seed=seed)
+    for codec in ("mu_law", "a_law"):
+        phone = kudio.telephone(y, sr, codec=codec)
+        report = kudio.audio_report(phone, sr)
+        assert not report.band_limited
+        assert np.isnan(report.band_edge_hz)
+        assert _deepest_cliff(phone, sr) < 30.5
+    plain = kudio.audio_report(kudio.telephone(y, sr, codec="none"), sr)
+    assert plain.band_limited
+    assert 3400 < plain.band_edge_hz < 3500
+
+
+def test_at_the_phone_rate_broadband_noise_sits_at_the_edge_test():
+    """White noise through the codec leaves a cliff of 37 to 40 dB against the
+    40 the edge test asks for, so a seed or a level decides: seed 1 through
+    a_law is flagged, at about 3.45 kHz, and through mu_law is not."""
+    sr = 8000
+    y = np.random.default_rng(1).standard_normal(2 * sr)
+    for peak_db in (0, -20):
+        white = (y / np.max(np.abs(y)) * 10 ** (peak_db / 20)).astype(np.float32)
+        a_law = kudio.audio_report(kudio.telephone(white, sr, codec="a_law"), sr)
+        assert a_law.band_limited and 3400 < a_law.band_edge_hz < 3500
+        assert not kudio.audio_report(kudio.telephone(white, sr, codec="mu_law"), sr).band_limited
+        for codec in ("mu_law", "a_law"):
+            assert 36.0 < _deepest_cliff(kudio.telephone(white, sr, codec=codec), sr) < 41.0
 
 
 # ============================================================ refused input
@@ -680,3 +755,21 @@ def test_numpy_settings_drop_the_packets_python_ones_do():
         kudio.dropouts(y, SR, loss=np.float64(0.1), burst=np.int64(3), packet_ms=np.float64(20),
                        seed=1),
         kudio.dropouts(y, SR, loss=0.1, burst=3, packet_ms=20.0, seed=1))
+
+
+@pytest.mark.parametrize("scale", [1e38, 5e38])
+@pytest.mark.parametrize("codec", ["mu_law", "none"])
+def test_telephone_refuses_in_its_own_name_what_its_filters_take_past_float32(scale, codec):
+    """Under float32's limit its own check let the clip through, the band
+    filter and the resampler took it past, and mu_law() refused samples that
+    were not finite, a function nobody had called about samples that were."""
+    import re
+    import warnings
+    y = make_speech().astype(np.float64) * scale
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(FeatureError) as caught:
+            kudio.telephone(y, SR, codec=codec)
+    assert re.match(r"^telephone\(\): the samples go as high as \S+, and band-limited and "
+                    r"resampled in float32, which it works in, they go past what it holds; "
+                    r"audio runs from -1 to 1$", str(caught.value)), str(caught.value)

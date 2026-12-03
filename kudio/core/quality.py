@@ -243,21 +243,24 @@ class CompositeScore(NamedTuple):
     segmental_snr gives 8.08 on 2 s of synthetic speech under white noise at
     20 dB SNR (8 kHz). A table that also holds those metrics needs other names
     for these fields.
+
+    :ivar csig: predicted rating of signal distortion.
+    :ivar cbak: predicted rating of background intrusiveness.
+    :ivar covl: predicted rating of overall quality.
+    :ivar pesq: the PESQ score used, of the variant :func:`composite` was
+        asked for.
+    :ivar llr: LLR over the best 95% of frames, each frame uncapped.
+    :ivar wss: WSS, the same number :func:`wss` returns.
+    :ivar segsnr: segmental SNR in dB, the composite's own (see
+        :func:`composite`).
     """
 
-    #: predicted rating of signal distortion
     csig: float
-    #: predicted rating of background intrusiveness
     cbak: float
-    #: predicted rating of overall quality
     covl: float
-    #: the PESQ score used, of the variant :func:`composite` was asked for
     pesq: float
-    #: LLR over the best 95% of frames, each frame uncapped
     llr: float
-    #: WSS, the same number :func:`wss` returns
     wss: float
-    #: segmental SNR in dB, the composite's own (see :func:`composite`)
     segsnr: float
 
 
@@ -636,6 +639,13 @@ def llr(ref: np.ndarray, deg: np.ndarray, sr: int) -> float:
     :returns: the mean LLR, 0 to 2; nan, with a warning, for a pair shorter
         than 37.5 ms, a reference that is digital silence throughout, or a
         pair so loud a frame cannot be squared in float64.
+
+    >>> from scipy.signal import lfilter
+    >>> rng = np.random.default_rng(0)
+    >>> ref = 0.05 * lfilter([1.0], [1.0, -1.3, 0.8], rng.standard_normal(16000))  # one resonance
+    >>> deg = ref + 0.02 * rng.standard_normal(16000)                             # 15.8 dB SNR
+    >>> round(kudio.llr(ref, deg, 16000), 2)
+    0.07
     """
     order = _lpc_order(sr, 'llr')
     ref, deg = _align(ref, deg, caller='llr')
@@ -687,6 +697,13 @@ def itakura_saito(ref: np.ndarray, deg: np.ndarray, sr: int) -> float:
     :param sr: 8000 or 16000.
     :raises ValueError: as :func:`llr`.
     :returns: the mean distance, 0 to 100; nan, with a warning, as :func:`llr`.
+
+    >>> from scipy.signal import lfilter
+    >>> rng = np.random.default_rng(0)
+    >>> ref = 0.05 * lfilter([1.0], [1.0, -1.3, 0.8], rng.standard_normal(16000))  # one resonance
+    >>> deg = ref + 0.02 * rng.standard_normal(16000)                             # 15.8 dB SNR
+    >>> round(kudio.itakura_saito(ref, deg, 16000), 2)
+    0.11
     """
     order = _lpc_order(sr, 'itakura_saito')
     ref, deg = _align(ref, deg, caller='itakura_saito')
@@ -726,6 +743,13 @@ def cepstral_distance(ref: np.ndarray, deg: np.ndarray, sr: int) -> float:
     :raises ValueError: as :func:`llr`.
     :returns: the mean distance in dB, 0 to 10; nan, with a warning, as
         :func:`llr`.
+
+    >>> from scipy.signal import lfilter
+    >>> rng = np.random.default_rng(0)
+    >>> ref = 0.05 * lfilter([1.0], [1.0, -1.3, 0.8], rng.standard_normal(16000))  # one resonance
+    >>> deg = ref + 0.02 * rng.standard_normal(16000)                             # 15.8 dB SNR
+    >>> round(kudio.cepstral_distance(ref, deg, 16000), 2)
+    1.76
     """
     order = _lpc_order(sr, 'cepstral_distance')
     ref, deg = _align(ref, deg, caller='cepstral_distance')
@@ -786,6 +810,13 @@ def wss(ref: np.ndarray, deg: np.ndarray, sr: int) -> float:
     :param sr: 8000 or 16000.
     :raises ValueError: as :func:`llr`.
     :returns: the mean distance; nan, with a warning, as :func:`llr`.
+
+    >>> from scipy.signal import lfilter
+    >>> rng = np.random.default_rng(0)
+    >>> ref = 0.05 * lfilter([1.0], [1.0, -1.3, 0.8], rng.standard_normal(16000))  # one resonance
+    >>> deg = ref + 0.02 * rng.standard_normal(16000)                             # 15.8 dB SNR
+    >>> round(kudio.wss(ref, deg, 16000), 2)
+    1.19
     """
     _lpc_order(sr, 'wss')
     ref, deg = _align(ref, deg, caller='wss')
@@ -860,6 +891,13 @@ def fw_segmental_snr(ref: np.ndarray, deg: np.ndarray, sr: int) -> float:
     :param sr: 8000 or 16000.
     :raises ValueError: as :func:`llr`.
     :returns: the mean in dB, -10 to 35; nan, with a warning, as :func:`llr`.
+
+    >>> from scipy.signal import lfilter
+    >>> rng = np.random.default_rng(0)
+    >>> ref = 0.05 * lfilter([1.0], [1.0, -1.3, 0.8], rng.standard_normal(16000))  # one resonance
+    >>> deg = ref + 0.02 * rng.standard_normal(16000)                             # 15.8 dB SNR
+    >>> round(kudio.fw_segmental_snr(ref, deg, 16000), 2)
+    24.71
     """
     _lpc_order(sr, 'fw_segmental_snr')
     ref, deg = _align(ref, deg, caller='fw_segmental_snr')
@@ -908,7 +946,7 @@ def _computed_pesq(ref: np.ndarray, deg: np.ndarray, sr: int, mode: str,
     """PESQ of the pair for :func:`composite`, and None; or nan and the
     reason, when the ``pesq`` package cannot score it. The reasons are the
     ones :func:`kudio.pesq` warns, so the two say the same thing."""
-    return _pesq_scored(ref, deg, sr, _pesq_mode(sr, mode, scale), scale)
+    return _pesq_scored(ref, deg, sr, _pesq_mode(sr, mode, scale, 'composite'), scale)
 
 
 def _listed(names) -> str:
@@ -934,9 +972,6 @@ def composite(ref: np.ndarray, deg: np.ndarray, sr: int, *, mode: str = 'auto',
               scale: str = 'auto', pesq: Optional[float] = None) -> CompositeScore:
     """CSIG, CBAK and COVL: predicted listener ratings of signal distortion,
     background intrusiveness and overall quality, 1 to 5, higher is better.
-
-    >>> kudio.composite(clean, enhanced, 16000)                   # doctest: +SKIP
-    >>> kudio.composite(clean, enhanced, 16000, pesq=2.31)        # doctest: +SKIP
 
     The equations are [HL06] Sec. 4.1, fitted to P.835 ratings of NOIZEUS::
 
@@ -999,6 +1034,9 @@ def composite(ref: np.ndarray, deg: np.ndarray, sr: int, *, mode: str = 'auto',
     nan, with a warning that names the cause, and LLR, WSS and segSNR are
     still returned.
 
+    :param ref: the clean signal, mono.
+    :param deg: the processed signal, mono and lined up with *ref*.
+    :param sr: 8000 or 16000.
     :param mode: ``'auto'`` (default), ``'nb'`` or ``'wb'``, as in
         :func:`kudio.pesq`.
     :param scale: ``'auto'`` (default): raw for narrowband and MOS-LQO for
@@ -1020,25 +1058,33 @@ def composite(ref: np.ndarray, deg: np.ndarray, sr: int, *, mode: str = 'auto',
         ``pesq`` package cannot score, and csig, cbak, covl and whichever of
         llr, wss and segsnr has a frame too loud to square in float64 are
         nan. One warning names everything that is nan and why.
+
+    >>> from scipy.signal import lfilter
+    >>> rng = np.random.default_rng(0)
+    >>> ref = 0.05 * lfilter([1.0], [1.0, -1.3, 0.8], rng.standard_normal(16000))  # one resonance
+    >>> deg = ref + 0.02 * rng.standard_normal(16000)                             # 15.8 dB SNR
+    >>> score = kudio.composite(ref, deg, 16000, pesq=2.31)   # a PESQ already measured
+    >>> round(score.csig, 2), round(score.cbak, 2), round(score.covl, 2)
+    (4.4, 3.72, 3.41)
+    >>> kudio.composite(ref, deg, 16000)     # PESQ computed: kudio[pesq]  # doctest: +SKIP
     """
     order = _lpc_order(sr, 'composite')
     scale = _composite_scale(int(sr), mode, scale)
-    try:
-        _pesq_mode(int(sr), mode, scale)
-    except ValueError as e:
-        raise ValueError(f"composite(): {e}") from None
-    if pesq is None:
-        try:
-            import pesq as _pesq_package  # noqa: F401
-        except ImportError as e:
-            raise DependencyError('pesq', extra='pesq') from e
-    else:
+    _pesq_mode(int(sr), mode, scale, 'composite')
+    if pesq is not None:
         pesq = _checked_pesq(pesq, scale)
     # PESQ gets the pair whole, as composite.m hands pesq() the two files,
     # and the frame measures the length the two share
     whole = _sides(ref, deg, caller='composite')
     ref, deg = _cut(*whole, caller='composite',
                     whole_for='PESQ' if pesq is None else None)
+    if pesq is None:
+        # after the pair is checked: installing pesq only to have the pair
+        # refused is a step nobody needed to take
+        try:
+            import pesq as _pesq_package  # noqa: F401
+        except ImportError as e:
+            raise DependencyError('pesq', extra='pesq') from e
     framed = _framed(ref, deg, int(sr), 'composite')
     if framed is None:
         nan = float('nan')

@@ -30,7 +30,6 @@ import numbers
 import os
 import shutil
 import subprocess
-import warnings
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -41,8 +40,8 @@ if TYPE_CHECKING:
 from kudio._numbers import flag, whole
 from kudio._progress import tqdm
 from kudio.core._framing import frame_view
-from kudio.core._policy import (_CHECKED, checked, faint, sample_rate, scored_nan,
-                                signal, warn)
+from kudio.core._policy import (_CHECKED, checked, collecting, faint, sample_rate,
+                                scored_nan, signal, warn, warnings_as)
 from kudio.exceptions import DependencyError
 
 __all__ = ['AudioEvaluate', 'eval_metrics', 'score', 'pesq', 'sdi', 'METRICS',
@@ -187,6 +186,20 @@ def snr(ref: np.ndarray, deg: np.ndarray) -> float:
     throughout, which has no signal to set the noise against. An exact copy
     scores the finite figure the 1e-12 guards allow, 10 log10 of the copy's
     energy over 1e-12.
+
+    :param ref: the clean signal, mono.
+    :param deg: the signal being judged, mono, at the rate of *ref*.
+    :returns: ``10 log10(sum(ref**2) / sum((ref - deg)**2))``, in dB.
+    :raises ValueError: for NaN or inf samples, more than one channel, and a
+        pair whose lengths differ by more than :data:`MAX_LENGTH_MISMATCH` of
+        the longer; a pair of two lengths within it is cut to the shorter, with
+        a warning.
+
+    >>> t = np.arange(16000) / 16000
+    >>> ref = 0.3 * np.sin(2 * np.pi * 220 * t)
+    >>> deg = ref + 0.03 * np.random.default_rng(0).standard_normal(16000)
+    >>> round(kudio.snr(ref, deg), 2), round(kudio.snr(ref, 0.5 * deg), 2)
+    (17.01, 5.92)
     """
     ref, deg = _checked_pair(ref, deg, 'snr')
     if ref.size == 0:
@@ -205,9 +218,24 @@ def si_sdr(ref: np.ndarray, deg: np.ndarray) -> float:
 
     nan, with a warning, for an empty pair or a constant *ref* (digital
     silence, a DC offset alone, or a single sample): with its mean taken out
-    there is nothing to project *deg* on. A constant *deg* scores 0 dB, which
-    is what the 1e-12 guards make of 0 / 0, and warns that it does; it stays
-    a number so that an output that collapses still pulls a mean down.
+    there is nothing to project *deg* on. A constant *deg* is nan with a
+    warning as well: with its mean out it has no projection on *ref* and no
+    residual, and 0 / 0 has no value. Read as 0 dB it would score above a
+    real output at -5 dB.
+
+    :param ref: the clean signal, mono.
+    :param deg: the signal being judged, mono, at the rate of *ref*.
+    :returns: SI-SDR in dB, the same for *deg* at any gain.
+    :raises ValueError: for NaN or inf samples, more than one channel, and a
+        pair whose lengths differ by more than :data:`MAX_LENGTH_MISMATCH` of
+        the longer; a pair of two lengths within it is cut to the shorter, with
+        a warning.
+
+    >>> t = np.arange(16000) / 16000
+    >>> ref = 0.3 * np.sin(2 * np.pi * 220 * t)
+    >>> deg = ref + 0.03 * np.random.default_rng(0).standard_normal(16000)
+    >>> round(kudio.si_sdr(ref, deg), 2), round(kudio.si_sdr(ref, 0.5 * deg), 2)
+    (17.0, 17.0)
     """
     ref, deg = _checked_pair(ref, deg, 'si_sdr')
     if ref.size == 0:
@@ -219,9 +247,9 @@ def si_sdr(ref: np.ndarray, deg: np.ndarray) -> float:
         return scored_nan('si_sdr', "ref is constant, so once its mean is taken out "
                                     "there is nothing to project deg on")
     if np.all(deg == deg[0]):
-        warn("si_sdr(): deg is constant (digital silence or a DC offset alone), so "
-             "once its mean is taken out it has no projection on ref and no "
-             "residual; the 0 dB is what the 1e-12 guards make of 0 / 0")
+        return scored_nan('si_sdr', "deg is constant (digital silence or a DC offset "
+                                    "alone), so once its mean is taken out it has no "
+                                    "projection on ref and no residual: 0 / 0")
     value = _si_sdr_value(ref, deg)
     return value if math.isfinite(value) else _too_loud('si_sdr', ref, deg)
 
@@ -271,6 +299,19 @@ def segmental_snr(ref: np.ndarray, deg: np.ndarray, frame_length: int = 512,
     :param frame_length: samples per frame, 1 or more.
     :param hop_length: samples from one frame to the next, from 1 to
         *frame_length*; a longer hop would leave samples unmeasured.
+    :param ref: the clean signal, mono.
+    :param deg: the signal being judged, mono, at the rate of *ref*.
+    :returns: the mean of the frames' SNRs, in dB.
+    :raises ValueError: for NaN or inf samples, more than one channel, and a
+        pair whose lengths differ by more than :data:`MAX_LENGTH_MISMATCH` of
+        the longer; a pair of two lengths within it is cut to the shorter, with
+        a warning; and frame settings out of range.
+
+    >>> t = np.arange(16000) / 16000
+    >>> ref = 0.3 * np.sin(2 * np.pi * 220 * t)
+    >>> deg = ref + 0.03 * np.random.default_rng(0).standard_normal(16000)
+    >>> round(kudio.segmental_snr(ref, deg), 2)
+    17.01
     """
     frame_length = _samples(frame_length, 'frame_length', 1)
     hop_length = _samples(hop_length, 'hop_length', 1, frame_length)
@@ -318,6 +359,20 @@ def sdi(ref: np.ndarray, deg: np.ndarray) -> float:
 
     nan, with a warning, for an empty pair or a *ref* that is digital silence
     throughout, which leaves no speech energy to divide by.
+
+    :param ref: the clean signal, mono.
+    :param deg: the signal being judged, mono, at the rate of *ref*.
+    :returns: the error energy over the speech energy, 0 or more.
+    :raises ValueError: for NaN or inf samples, more than one channel, and a
+        pair whose lengths differ by more than :data:`MAX_LENGTH_MISMATCH` of
+        the longer; a pair of two lengths within it is cut to the shorter, with
+        a warning.
+
+    >>> t = np.arange(16000) / 16000
+    >>> ref = 0.3 * np.sin(2 * np.pi * 220 * t)
+    >>> deg = ref + 0.03 * np.random.default_rng(0).standard_normal(16000)
+    >>> round(kudio.sdi(ref, deg), 3)
+    0.02
     """
     ref, deg = _checked_pair(ref, deg, 'sdi')
     if ref.size == 0:
@@ -352,9 +407,14 @@ def lsd(ref: np.ndarray, deg: np.ndarray, sr: int, *,
     """Log-spectral distance of *deg* from *ref*: 0 for the same power
     spectrum, and larger the further apart the two are; lower is better.
 
-    >>> kudio.lsd(clean, enhanced, 16000)                    # URGENT 2025
-    >>> kudio.lsd(clean, extended, 44100, n_fft=2048, hop_length=441,
-    ...           scale='log10', match_gain=False, eps=1e-12)   # ssr_eval
+    >>> t = np.arange(16000) / 16000
+    >>> ref = 0.3 * np.sin(2 * np.pi * 220 * t)
+    >>> deg = ref + 0.03 * np.random.default_rng(0).standard_normal(16000)
+    >>> round(kudio.lsd(ref, deg, 16000), 2)                       # URGENT 2025
+    17.14
+    >>> round(kudio.lsd(ref, deg, 16000, scale='log10', match_gain=False,
+    ...                 eps=1e-12), 2)                              # ssr_eval
+    10.02
 
     For every STFT frame, the root mean square over frequency of the log of
     the power ratio, and then the mean over frames: the RMS log-spectral
@@ -384,6 +444,7 @@ def lsd(ref: np.ndarray, deg: np.ndarray, sr: int, *,
     a 16-bit file is, the empty band holds the rounding noise instead, and
     that pair agrees with ``ssr_eval`` to 4e-8 again.
 
+    :param sr: the rate of both signals, in Hz.
     :param n_fft: frame length in samples. Default ``int(0.032 * sr)``,
         URGENT's 32 ms. Frames are periodic Hann windows, centred, with
         ``n_fft // 2`` zeros padded at each end of the signal, which is what
@@ -501,24 +562,25 @@ PESQ_MODES = ('auto', 'nb', 'wb')
 PESQ_SCALES = ('lqo', 'raw')
 
 
-def _pesq_mode(sr: int, mode: str, scale: str) -> str:
-    """The bandwidth :func:`pesq` will run at, or the reason it cannot."""
+def _pesq_mode(sr: int, mode: str, scale: str, where: str) -> str:
+    """The bandwidth :func:`pesq` will run at, or the reason it cannot, said
+    in the name of *where*, the function called."""
     if mode not in PESQ_MODES:
-        raise ValueError(f"PESQ mode must be one of {PESQ_MODES}, got {mode!r}")
+        raise ValueError(f"{where}(): PESQ mode must be one of {PESQ_MODES}, got {mode!r}")
     if scale not in PESQ_SCALES:
-        raise ValueError(f"PESQ scale must be one of {PESQ_SCALES}, got {scale!r}")
+        raise ValueError(f"{where}(): PESQ scale must be one of {PESQ_SCALES}, got {scale!r}")
     if sr not in (8000, 16000):
-        raise ValueError(f"PESQ is defined at 8 and 16 kHz, not {sr} Hz; "
+        raise ValueError(f"{where}(): PESQ is defined at 8 and 16 kHz, not {sr} Hz; "
                          f"resample first (kudio.resample)")
     if mode == 'auto':
         # P.862.2 reports no raw score, so a raw score is a narrowband one
         mode = 'wb' if sr == 16000 and scale == 'lqo' else 'nb'
     if mode == 'wb' and sr != 16000:
-        raise ValueError("wideband PESQ (P.862.2) runs at 16 kHz only, as "
-                         "P.862's Annex A requires")
+        raise ValueError(f"{where}(): wideband PESQ (P.862.2) runs at 16 kHz only, as "
+                         f"P.862's Annex A requires")
     if mode == 'wb' and scale == 'raw':
-        raise ValueError("P.862.2 reports no raw score: use scale='lqo', or "
-                         "mode='nb' for the raw P.862 score")
+        raise ValueError(f"{where}(): P.862.2 reports no raw score: use scale='lqo', or "
+                         f"mode='nb' for the raw P.862 score")
     return mode
 
 
@@ -526,9 +588,12 @@ def pesq(ref: np.ndarray, deg: np.ndarray, sr: int, *, mode: str = 'auto',
          scale: str = 'lqo') -> float:
     """PESQ of *deg* against *ref* (ITU-T P.862 / P.862.2).
 
-    >>> kudio.pesq(clean, enhanced, 16000)                          # WB MOS-LQO
-    >>> kudio.pesq(clean, enhanced, 16000, mode='nb', scale='raw')  # raw P.862
+    >>> kudio.pesq(clean, enhanced, 16000)                          # doctest: +SKIP
+    >>> kudio.pesq(clean, enhanced, 16000, mode='nb', scale='raw')  # doctest: +SKIP
 
+    The first is wideband MOS-LQO, the second the raw P.862 score.
+
+    :param sr: the rate of both signals, 8000 or 16000 Hz.
     :param mode: ``'nb'`` -- P.862 narrowband, at 8 or 16 kHz. ``'wb'`` --
         P.862.2 wideband, 16 kHz only, as P.862's Annex A (Amendment 2, 2005)
         requires of a wideband implementation. ``'auto'`` (default) --
@@ -562,10 +627,7 @@ def pesq(ref: np.ndarray, deg: np.ndarray, sr: int, *, mode: str = 'auto',
     which in ITU's own table raises them by 0.73 on average.
     """
     sr = sample_rate(sr, 'pesq')
-    try:
-        mode = _pesq_mode(sr, mode, scale)
-    except ValueError as e:
-        raise ValueError(f"pesq(): {e}") from None
+    mode = _pesq_mode(sr, mode, scale, 'pesq')
     try:
         import pesq as _package  # noqa: F401
     except ImportError as e:
@@ -633,7 +695,7 @@ def _pesq_scored(ref: np.ndarray, deg: np.ndarray, sr: int, mode: str,
 #: nothing installed, and neither do llr, is, cep, wss, fwsegsnr and ncm,
 #: which are defined at 8 and 16 kHz only, csii_high, csii_mid and
 #: csii_low, which need 8 kHz or more, or siib and siib_gauss, which take
-#: any whole rate and need 5.45 s of speech; pesq, stoi, estoi and sdr need
+#: any whole rate and need 5.4626 s of speech; pesq, stoi, estoi and sdr need
 #: an optional package, and csig, cbak and covl need pesq.
 METRICS = ('snr', 'si_sdr', 'segsnr', 'sdi', 'pesq', 'stoi', 'estoi', 'sdr',
            'llr', 'is', 'cep', 'wss', 'fwsegsnr', 'lsd', 'csig', 'cbak', 'covl',
@@ -656,6 +718,40 @@ _COMPOSITE = ('csig', 'cbak', 'covl')
 
 #: score()'s names for the three levels one call of kudio.csii gives
 _CSII = {'csii_high': 'high', 'csii_mid': 'mid', 'csii_low': 'low'}
+
+
+def _raised_as(name: str) -> str:
+    """The function whose name a refusal of the metric *name* starts with."""
+    if name in _QUALITY:
+        return _QUALITY[name]
+    if name in _COMPOSITE:
+        return 'composite'
+    if name in _CSII:
+        return 'csii'
+    return {'segsnr': 'segmental_snr'}.get(name, name)
+
+
+def _metric_said_as(caller: str, name: str):
+    """The warnings of the metric *name* said in the name of *caller*, with
+    the metric: ``score(): stoi: ...``."""
+    raised = _raised_as(name)
+    return warnings_as(caller, raised if raised in ('composite', 'csii') else name,
+                       *dict.fromkeys((name, raised)))
+
+
+def _relayed(caller: str, name: str, compute: Callable[[], Any]) -> Any:
+    """``compute()``, a refusal from inside it said in the name of *caller*,
+    with the metric it was asked for: score(..., ['is']) said
+    ``itakura_saito():``, and ``stoi()`` is no function anyone can call."""
+    from kudio.exceptions import KudioError
+    try:
+        return compute()
+    except (ValueError, KudioError) as e:
+        head = f"{_raised_as(name)}(): "
+        if e.args and isinstance(e.args[0], str) and e.args[0].startswith(head):
+            e.args = (f"{caller}(): {name} cannot score this pair: "
+                      f"{e.args[0][len(head):]}",) + e.args[1:]
+        raise
 
 
 def _compute(name: str, ref: np.ndarray, deg: np.ndarray, sr: int,
@@ -695,6 +791,10 @@ def _compute(name: str, ref: np.ndarray, deg: np.ndarray, sr: int,
     if name == 'pesq':
         return pesq(*whole, sr, mode=pesq_mode, scale=pesq_scale)
     if name in ('stoi', 'estoi'):
+        if float(sr) != int(sr):
+            raise ValueError(f"{name}(): {name.upper()} needs a whole sample rate, got {sr!r} "
+                             f"Hz: it brings the pair to 10 kHz by a ratio of whole "
+                             f"numbers. Resample to a whole rate first")
         too_short = ("the pair needs about 0.4 s of speech left once its silent "
                      "frames are removed, and has less")
         # under 25.6 ms, one 256-sample frame at STOI's 10 kHz, there is no
@@ -709,8 +809,9 @@ def _compute(name: str, ref: np.ndarray, deg: np.ndarray, sr: int,
                 return scored_nan(name, f"{label} is digital silence throughout, so "
                                         f"there is no envelope to correlate")
         from kudio.core._stoi import stoi_or_none
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)
+        # numpy's divide-by-zero on a frame of one value, which the score
+        # leaves out; np.errstate holds for this thread only
+        with np.errstate(divide='ignore', invalid='ignore', over='ignore'):
             value = stoi_or_none(ref, deg, sr, extended=(name == 'estoi'))
         if value is None:
             # under 30 frames survive STOI's silence removal (about 0.4 s); a score
@@ -743,10 +844,14 @@ def score(ref: np.ndarray, deg: np.ndarray, sr: int,
           pesq_mode: str = 'auto', pesq_scale: str = 'lqo') -> Dict[str, float]:
     """Score *deg* against *ref*: ``{metric: value}``.
 
-    >>> kudio.score(clean, enhanced, 16000, ['pesq', 'stoi', 'sdi'],
-    ...             pesq_mode='nb', pesq_scale='raw')
-    {'pesq': 2.41, 'stoi': 0.874, 'sdi': 0.105}
+    >>> t = np.arange(16000) / 16000
+    >>> ref = 0.3 * np.sin(2 * np.pi * 220 * t)
+    >>> deg = ref + 0.03 * np.random.default_rng(0).standard_normal(16000)
+    >>> s = kudio.score(ref, deg, 16000, ['snr', 'si_sdr', 'sdi'])
+    >>> {name: round(value, 2) for name, value in s.items()}
+    {'snr': 17.01, 'si_sdr': 17.0, 'sdi': 0.02}
 
+    :param sr: the rate of both signals, in Hz.
     :param metrics: names from :data:`METRICS`. ``None`` means snr, si_sdr,
         segsnr, sdi, stoi, estoi and sdr, and pesq where its package is
         installed and the rate is 8 or 16 kHz. The others are run when they are
@@ -760,10 +865,10 @@ def score(ref: np.ndarray, deg: np.ndarray, sr: int,
         csii_low (the three levels of :func:`kudio.csii`, from one call),
         and siib and siib_gauss (:func:`kudio.siib` and
         :func:`kudio.siib_gauss`, in bits per second, nan with a warning for
-        a pair with less than 5.45 s of speech). A metric named explicitly
+        a pair with less than 5.4626 s of speech). A metric named explicitly
         that cannot run raises instead of going missing.
-    :param pesq_mode, pesq_scale: as *mode* / *scale* of :func:`pesq`, for
-        the pesq entry.
+    :param pesq_mode: as *mode* of :func:`pesq`, for the pesq entry.
+    :param pesq_scale: as *scale* of :func:`pesq`, for the pesq entry.
 
     The two signals are compared sample for sample over their common length,
     as the rest of kudio's reference metrics are -- see :func:`kudio.align`
@@ -781,7 +886,11 @@ def score(ref: np.ndarray, deg: np.ndarray, sr: int,
                  if (m not in _BACKEND or _has_module(_BACKEND[m][0]))
                  and (m != 'pesq' or sr in (8000, 16000))]
     else:
-        names = [metrics] if isinstance(metrics, str) else list(metrics)
+        try:
+            names = [metrics] if isinstance(metrics, str) else list(metrics)
+        except TypeError:
+            raise ValueError(f"score(): metrics is a name from kudio.METRICS or a list of "
+                             f"them, got {type(metrics).__name__} {metrics!r:.40}") from None
         unknown = [m for m in names if m not in METRICS]
         if unknown:
             raise ValueError(f"score(): unknown metric(s) {unknown}; choose from "
@@ -792,26 +901,23 @@ def score(ref: np.ndarray, deg: np.ndarray, sr: int,
     return _score_pair(ref, deg, sr, names, pesq_mode, pesq_scale)
 
 
-#: warnings about the libraries rather than the pair, which _recorded drops
-_NOT_ABOUT_THE_PAIR = (DeprecationWarning, PendingDeprecationWarning, FutureWarning)
-
-
 def _recorded(compute: Callable[[], Any]) -> Tuple[Any, List[str], Optional[str]]:
-    """``compute()``, the warnings it gave as text, and the error that stopped
-    it, or None: what :func:`kudio.score_dataset` keeps with an item, so that
-    one item that cannot be scored does not stop the rest."""
+    """``compute()``, the warnings kudio gave in it as text, and the error that
+    stopped it, or None: what :func:`kudio.score_dataset` keeps with an item,
+    so that one item that cannot be scored does not stop the rest. Only this
+    call's warnings are kept (:func:`collecting`); another package's go out
+    as they would."""
     from kudio.exceptions import KudioError
     value, error = None, None
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter('always')
+    with collecting() as said:
         try:
             value = compute()
+        except MemoryError:
+            raise
         except Exception as e:                          # noqa: BLE001 -- kept as the reason
             error = str(e) if isinstance(e, (ValueError, KudioError, OSError)) \
                 else f"{type(e).__name__}: {e}"
-    said = [str(w.message) for w in caught
-            if not issubclass(w.category, _NOT_ABOUT_THE_PAIR)]
-    return value, said, error
+    return value, list(said), error
 
 
 def _score_pair(ref: np.ndarray, deg: np.ndarray, sr, names: Sequence[str],
@@ -847,7 +953,12 @@ def _score_pair(ref: np.ndarray, deg: np.ndarray, sr, names: Sequence[str],
             return {m: (float('nan'), said, None) for m in names}
         scored_nan(caller, "the pair is empty")
         return {m: float('nan') for m in names}
-    run = _recorded if recorded else (lambda compute: compute())
+    def run(compute, name):
+        if recorded:
+            return _recorded(compute)
+        with _metric_said_as(caller, name):
+            return _relayed(caller, name, compute)
+
     scores: Dict[str, Any] = {}
     shared: Dict[str, Any] = {}
     # the pair has been called faint above if it is; not again by each metric
@@ -856,10 +967,10 @@ def _score_pair(ref: np.ndarray, deg: np.ndarray, sr, names: Sequence[str],
             if m in _COMPOSITE or m in _CSII:
                 if m in _COMPOSITE and 'composite' not in shared:
                     from kudio.core.quality import composite
-                    shared['composite'] = run(lambda: composite(*whole, sr))
+                    shared['composite'] = run(lambda: composite(*whole, sr), m)
                 elif m in _CSII and 'csii' not in shared:
                     from kudio.core.intelligibility import csii
-                    shared['csii'] = run(lambda: csii(ref, deg, sr))
+                    shared['csii'] = run(lambda: csii(ref, deg, sr), m)
                 field = m if m in _COMPOSITE else _CSII[m]
                 result = shared['composite' if m in _COMPOSITE else 'csii']
                 if recorded:
@@ -869,7 +980,7 @@ def _score_pair(ref: np.ndarray, deg: np.ndarray, sr, names: Sequence[str],
                     scores[m] = float(getattr(result, field))
             else:
                 scores[m] = run(lambda: _compute(m, ref, deg, sr, pesq_mode, pesq_scale,
-                                                 whole))
+                                                 whole), m)
     return scores
 
 
@@ -888,6 +999,12 @@ def check_metrics_install() -> Tuple[bool, bool, bool]:
 
     Returns ``(pesq_ok, stoi_ok, sdr_ok)``. A missing back-end is logged once
     per process, with how to install it; nothing is installed automatically.
+    STOI and SDR need nothing beyond the core install; PESQ needs
+    ``kudio[pesq]``.
+
+    >>> pesq_ok, stoi_ok, sdr_ok = kudio.check_metrics_install()
+    >>> stoi_ok, sdr_ok
+    (True, True)
     """
     pesq_ok = _has_module("pesq")
     stoi_ok = True                      # kudio's own STOI
@@ -912,17 +1029,29 @@ _COLUMNS = {'PESQ': 'pesq', 'STOI': 'stoi', 'SDR': 'sdr'}
 class AudioEvaluate:
     """Evaluate enhanced audio against clean references.
 
-    >>> audio_eval = AudioEvaluate(clean_list, noisy_list)
-    >>> audio_eval.eval('ddae', enhanced_list)
-    >>> df = audio_eval.get_df()       # pandas.DataFrame, with a Baseline row
-    >>> per = audio_eval.per_file()    # one row per method x file
+    >>> t = np.arange(32000) / 16000
+    >>> voice = sum(np.sin(2 * np.pi * 150 * k * t) / k for k in range(1, 12)) / 4
+    >>> voice = voice * (np.sin(2 * np.pi * 2 * t) > 0)       # syllables and pauses
+    >>> noise = 0.1 * np.random.default_rng(0).standard_normal(t.size)
+    >>> kudio.save_wave("clean/0.wav", voice, 16000)
+    >>> kudio.save_wave("noisy/0.wav", voice + noise, 16000)
+    >>> kudio.save_wave("enhanced/0.wav", voice + 0.3 * noise, 16000)
+    >>> ev = kudio.AudioEvaluate(["clean/0.wav"], ["noisy/0.wav"])
+    >>> ev.eval("enhanced", ["enhanced/0.wav"])
+    >>> [round(x, 1) for x in ev.sdr_score()]          # baseline, enhanced
+    [4.0, 14.4]
+    >>> df = ev.get_df()          # pandas.DataFrame, with a Baseline row
+    >>> per = ev.per_file()       # one row per method x file
 
     File lists must be aligned: ``clean_list[i]`` / ``noisy_list[i]`` /
     ``enhanced_list[i]`` refer to the same utterance. Files are read with
     :func:`kudio.file_load` -- float, mono, and any format that opens, NIST
     SPHERE included.
 
-    :param pesq_mode, pesq_scale: as in :func:`kudio.pesq`. The defaults give
+    :param clean_list: the clean references.
+    :param noisy_list: the noisy inputs, scored as the Baseline row.
+    :param pesq_mode: as *mode* in :func:`kudio.pesq`.
+    :param pesq_scale: as *scale* in :func:`kudio.pesq`. The defaults give
         MOS-LQO, wideband at 16 kHz and narrowband at 8 kHz;
         ``pesq_mode='nb', pesq_scale='raw'`` is the raw P.862 score.
 
@@ -933,22 +1062,27 @@ class AudioEvaluate:
     :meth:`pesq_score` does not check the lengths at all.
     A file one metric has nothing to score in, such as a silent output for
     PESQ, gets nan in that column; after each pass one warning per column
-    names those files and why, and the means leave them out on both sides.
+    names those files and why. Each mean in :meth:`get_df` is over the files
+    its own row has a score for, the Baseline's over every noisy file it
+    scored, and :meth:`get_df` warns when the rows were not scored on the same
+    files.
 
     :meth:`get_df` has the means. :meth:`per_file` has every file, so a result
     can be broken down by noise, SNR or talker: join it to a
     :func:`kudio.save_manifest` manifest on the ``noisy`` column.
+
+    :raises ValueError: for a clean and a noisy list of different lengths.
     """
 
     def __init__(self, clean_list: Sequence, noisy_list: Sequence, *,
                  pesq_mode: str = 'auto', pesq_scale: str = 'lqo'):
         if len(clean_list) != len(noisy_list):
-            raise ValueError(f"{len(clean_list)} clean files but "
+            raise ValueError(f"AudioEvaluate(): {len(clean_list)} clean files but "
                              f"{len(noisy_list)} noisy ones: the lists pair "
                              f"up by position")
         # 16 kHz allows every combination the standards define, so this
         # refuses exactly the undefined ones before any file is read
-        _pesq_mode(16000, pesq_mode, pesq_scale)
+        _pesq_mode(16000, pesq_mode, pesq_scale, 'AudioEvaluate')
         self.enhanced_list: Optional[Sequence] = None
         self.clean_list = clean_list
         self.noisy_list = noisy_list
@@ -975,7 +1109,25 @@ class AudioEvaluate:
         return [c for c in ('PESQ', 'STOI', 'SDR') if c in self.score_dict]
 
     def eval(self, enhance_method: str, enhanced_list: Sequence) -> None:
-        """Score *enhanced_list* with every available metric."""
+        """Score *enhanced_list* with every available metric.
+
+        :param enhance_method: the name of the row, the method's name.
+        :param enhanced_list: its outputs, paired with the clean list by
+            position.
+        :raises ValueError: for a list of another length than the clean one.
+
+        >>> t = np.arange(32000) / 16000
+        >>> voice = sum(np.sin(2 * np.pi * 150 * k * t) / k for k in range(1, 12)) / 4
+        >>> voice = voice * (np.sin(2 * np.pi * 2 * t) > 0)       # syllables and pauses
+        >>> noise = 0.1 * np.random.default_rng(0).standard_normal(t.size)
+        >>> kudio.save_wave("clean/0.wav", voice, 16000)
+        >>> kudio.save_wave("noisy/0.wav", voice + noise, 16000)
+        >>> kudio.save_wave("enhanced/0.wav", voice + 0.3 * noise, 16000)
+        >>> ev = kudio.AudioEvaluate(["clean/0.wav"], ["noisy/0.wav"])
+        >>> ev.eval("enhanced", ["enhanced/0.wav"])
+        >>> ev.per_file().shape[0]                # the Baseline row and one
+        2
+        """
         self._check_length(enhanced_list)
         self.enhanced_list = enhanced_list
         columns = self._columns()
@@ -984,19 +1136,48 @@ class AudioEvaluate:
         rows = self._score_rows(enhance_method, enhanced_list, columns)
         self.rows.extend(rows)
         self.score_dict['Enh_method'].append(enhance_method)
+        # each over the files it has a score for: the Baseline over every noisy
+        # file, whichever method was scored last, so the order of eval() calls
+        # changes nothing
         for column in columns:
-            base, enhanced = _paired_means(self._baseline, rows, column)
-            self.score_dict[column].append(np.around(enhanced, 4))
-            setattr(self, f"base_{column.lower()}", base)
+            self.score_dict[column].append(np.around(_mean_of(rows, column), 4))
+            setattr(self, f"base_{column.lower()}", _mean_of(self._baseline, column))
 
     def get_df(self) -> pd.DataFrame:
         """Return the collected scores (plus a Baseline row) as a DataFrame.
 
         Before anything has been scored the DataFrame is empty, with the
         columns it will have, rather than a list.
+
+        :returns: one row per method and a Baseline row, with a column per
+            metric that ran: PESQ where ``kudio[pesq]`` is installed, STOI and
+            SDR.
+        :raises DependencyError: without pandas, ``kudio[data]``.
+
+        >>> t = np.arange(32000) / 16000
+        >>> voice = sum(np.sin(2 * np.pi * 150 * k * t) / k for k in range(1, 12)) / 4
+        >>> voice = voice * (np.sin(2 * np.pi * 2 * t) > 0)       # syllables and pauses
+        >>> noise = 0.1 * np.random.default_rng(0).standard_normal(t.size)
+        >>> kudio.save_wave("clean/0.wav", voice, 16000)
+        >>> kudio.save_wave("noisy/0.wav", voice + noise, 16000)
+        >>> kudio.save_wave("enhanced/0.wav", voice + 0.3 * noise, 16000)
+        >>> ev = kudio.AudioEvaluate(["clean/0.wav"], ["noisy/0.wav"])
+        >>> ev.eval("enhanced", ["enhanced/0.wav"])
+        >>> list(ev.get_df()["Enh_method"])
+        ['enhanced', 'Baseline']
         """
         if not self.score_dict['Enh_method']:
             return _pandas().DataFrame(columns=list(self.score_dict))
+        columns = self._columns()
+        scored: Dict[str, set] = {'Baseline': set()}
+        for row in [*(self._baseline or []), *self.rows]:
+            files = scored.setdefault(row['method'], set())
+            if any(np.isfinite(row[c]) for c in columns):
+                files.add(row['noisy'])
+        if len({frozenset(files) for files in scored.values()}) > 1:
+            warn("AudioEvaluate.get_df(): the methods were not scored on the same "
+                 "files, so each mean is over its own: "
+                 + ", ".join(f"{m} {len(files)}" for m, files in scored.items()))
         table = {key: list(values) for key, values in self.score_dict.items()}
         table['Enh_method'].append('Baseline')
         if self.base_pesq is not None:
@@ -1012,12 +1193,28 @@ class AudioEvaluate:
 
         The 'Baseline' rows score the noisy files; :attr:`rows` holds the
         method rows as plain dicts, for use without pandas.
+
+        :returns: columns ``method``, ``clean``, ``noisy``, ``file`` and one per
+            metric.
+        :raises DependencyError: without pandas, ``kudio[data]``.
+
+        >>> t = np.arange(32000) / 16000
+        >>> voice = sum(np.sin(2 * np.pi * 150 * k * t) / k for k in range(1, 12)) / 4
+        >>> voice = voice * (np.sin(2 * np.pi * 2 * t) > 0)       # syllables and pauses
+        >>> noise = 0.1 * np.random.default_rng(0).standard_normal(t.size)
+        >>> kudio.save_wave("clean/0.wav", voice, 16000)
+        >>> kudio.save_wave("noisy/0.wav", voice + noise, 16000)
+        >>> kudio.save_wave("enhanced/0.wav", voice + 0.3 * noise, 16000)
+        >>> ev = kudio.AudioEvaluate(["clean/0.wav"], ["noisy/0.wav"])
+        >>> ev.eval("enhanced", ["enhanced/0.wav"])
+        >>> list(ev.per_file().columns)[:4]
+        ['method', 'clean', 'noisy', 'file']
         """
         return _pandas().DataFrame(list(self._baseline or []) + self.rows)
 
-    def _check_length(self, files: Sequence) -> None:
+    def _check_length(self, files: Sequence, where: str = 'AudioEvaluate.eval') -> None:
         if len(files) != len(self.clean_list):
-            raise ValueError(f"{len(files)} files to score against "
+            raise ValueError(f"{where}(): {len(files)} files to score against "
                              f"{len(self.clean_list)} clean references")
 
     def _score_rows(self, method: str, files: Sequence, columns: Sequence[str],
@@ -1044,6 +1241,8 @@ class AudioEvaluate:
                 else:
                     ref, out = _cut(*whole, names=(str(cln), str(deg)),
                                     whole_for='PESQ' if 'PESQ' in columns else None)
+            except MemoryError:
+                raise
             except Exception as e:                          # noqa: BLE001
                 # one bad file does not abort a run after every file before it
                 # has been scored
@@ -1053,17 +1252,17 @@ class AudioEvaluate:
             for column in columns:
                 # held back and said once per column below: one warning per
                 # file would not even say which file it was about
-                with warnings.catch_warnings(record=True) as caught:
-                    warnings.simplefilter("always")
+                with collecting() as said:
                     failed = None
                     try:
                         with checked():
                             row[column] = _compute(_COLUMNS[column], ref, out, sr,
                                                    self.pesq_mode, self.pesq_scale,
                                                    whole)
+                    except MemoryError:
+                        raise
                     except Exception as e:                  # noqa: BLE001
                         row[column], failed = float('nan'), str(e)
-                said = [str(w.message) for w in caught]
                 if np.isfinite(row[column]):
                     for message in said:
                         warn(message)
@@ -1076,26 +1275,41 @@ class AudioEvaluate:
         return rows
 
     def _means(self, column: str) -> Tuple[float, float]:
-        if self.enhanced_list is None:
-            raise ValueError("no enhanced files yet: call eval(method, files) first")
-        self._check_length(self.enhanced_list)
         caller = f"{column.lower()}_score"
+        if self.enhanced_list is None:
+            raise ValueError(f"AudioEvaluate.{caller}(): no enhanced files yet: call "
+                             f"eval(method, files) first")
+        self._check_length(self.enhanced_list, 'AudioEvaluate.get_df')
         base = self._score_rows('Baseline', self.noisy_list, [column], caller)
         enhanced = self._score_rows('enhanced', self.enhanced_list, [column], caller)
         return _paired_means(base, enhanced, column)
 
     def sdr_score(self) -> Tuple[float, float]:
-        """``(baseline, enhanced)`` mean SDR over :attr:`enhanced_list`."""
+        """``(baseline, enhanced)`` mean SDR over :attr:`enhanced_list`.
+
+        :returns: the two means in dB, of the last :meth:`eval`.
+        :raises ValueError: before any :meth:`eval`.
+        """
         log.info("==== Evaluate SDR ====")
         return self._means('SDR')
 
     def stoi_score(self) -> Tuple[float, float]:
-        """``(baseline, enhanced)`` mean STOI over :attr:`enhanced_list`."""
+        """``(baseline, enhanced)`` mean STOI over :attr:`enhanced_list`.
+
+        :returns: the two means, from 0 to 1, of the last :meth:`eval`.
+        :raises ValueError: before any :meth:`eval`.
+        """
         log.info("==== Evaluate STOI ====")
         return self._means('STOI')
 
     def pesq_score(self) -> Tuple[float, float]:
-        """``(baseline, enhanced)`` mean PESQ over :attr:`enhanced_list`."""
+        """``(baseline, enhanced)`` mean PESQ over :attr:`enhanced_list`.
+
+        :returns: the two means of the last :meth:`eval`, on the scale the
+            constructor chose.
+        :raises ValueError: before any :meth:`eval`.
+        :raises DependencyError: without ``kudio[pesq]``.
+        """
         log.info("==== Evaluate PESQ ====")
         return self._means('PESQ')
 
@@ -1113,11 +1327,15 @@ class AudioEvaluate:
         The program also appends every score to ``pesq_results.txt`` in the
         working directory.
 
+        :param pesq_exe: the program, by name on PATH or as a path.
         :param rate: 8000 or 16000, the two rates the program runs at.
+        :returns: ``(baseline, enhanced)`` mean raw P.862 scores.
+        :raises ValueError: before any :meth:`eval`.
         """
         log.info("==== Evaluate PESQ (pesq.exe) ====")
         if self.enhanced_list is None:
-            raise ValueError("no enhanced files yet: call eval(method, files) first")
+            raise ValueError("AudioEvaluate.pesq_score_exe(): no enhanced files yet: call "
+                             "eval(method, files) first")
         if isinstance(rate, bool) or rate not in (8000, 16000):
             # any other rate makes the program print its usage text, and
             # every file would score nan
@@ -1186,11 +1404,18 @@ def _missed(caller: str, method: str, column: str, files: List[Tuple[str, str]],
     if len(files) > _NAMED:
         named += f"; and {len(files) - _NAMED} more, in per_file()"
     if method == 'Baseline':
-        out_of = f"the {column} means of the baseline and of every method"
+        out_of = f"the baseline's {column} mean, the methods' being over their own"
     else:
-        out_of = f"{method!r}'s {column} mean and the baseline's beside it"
+        out_of = (f"the {column} mean of {method!r}, the baseline's being over every "
+                  f"file it scored")
     return (f"AudioEvaluate.{caller}(): {column} has no score for {len(files)} of "
             f"{total} files, which drop out of {out_of}: {named}")
+
+
+def _mean_of(rows: List[dict], column: str) -> float:
+    """Mean of *column* over the rows that have a value, nan with none."""
+    values = [r[column] for r in rows if np.isfinite(r[column])]
+    return float(np.mean(values)) if values else float('nan')
 
 
 def _paired_means(base: List[dict], enhanced: List[dict], column: str
@@ -1219,10 +1444,22 @@ def eval_metrics(rate: int, ref: np.ndarray, deg: np.ndarray, *,
     with a warning, and a pair past :data:`MAX_LENGTH_MISMATCH` is refused,
     PESQ and all; PESQ gets the two whole, as :func:`pesq` does.
 
+    :param rate: the rate of both signals, in Hz.
+    :param ref: the clean signal, mono.
+    :param deg: the signal being judged, mono.
     :param pesq_mode: ``'nb'``, ``'wb'`` or ``'auto'`` (by sample rate).
     :param pesq_scale: ``'lqo'`` for MOS-LQO, or ``'raw'`` for the narrowband
         P.862 score. The defaults give MOS-LQO, wideband at 16 kHz and
         narrowband at 8 kHz.
+    :raises ValueError: for NaN or inf samples, and a pair whose lengths
+        differ by more than :data:`MAX_LENGTH_MISMATCH`.
+
+    >>> t = np.arange(16000) / 16000
+    >>> ref = 0.3 * np.sin(2 * np.pi * 220 * t)
+    >>> deg = ref + 0.03 * np.random.default_rng(0).standard_normal(16000)
+    >>> pesq, stoi, sdr = kudio.eval_metrics(16000, ref, deg)   # pesq None without kudio[pesq]
+    >>> round(sdr, 1)
+    17.1
     """
     rate = sample_rate(rate, 'eval_metrics')
     pesq_status, stoi_status, sdr_status = check_metrics_install()
@@ -1237,11 +1474,13 @@ def eval_metrics(rate: int, ref: np.ndarray, deg: np.ndarray, *,
         value = None
         if ok:
             try:
-                with checked():
+                with checked(), _metric_said_as('eval_metrics', name):
                     value = _compute(name, ref, deg, rate, pesq_mode=pesq_mode,
                                      pesq_scale=pesq_scale, whole=whole)
                 if value is not None and np.isnan(value):
                     value = None            # nothing to score, and it has said why
+            except MemoryError:
+                raise
             except Exception as e:                          # noqa: BLE001
                 log.warning("%s could not be computed: %s", name.upper(), e)
         values.append(value)

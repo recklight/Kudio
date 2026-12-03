@@ -70,6 +70,71 @@ def test_add_noise_snr_reproducible():
     assert a.shape == y.shape
 
 
+def test_a_shorter_noise_loops_from_where_the_seed_says():
+    """A second of noise under three seconds of clip was looped from sample 0
+    whatever the seed: every second the same, and every seed the same."""
+    rng = np.random.default_rng(0)
+    y = rng.standard_normal(48000).astype(np.float32)
+    n = rng.standard_normal(16000).astype(np.float32)
+    a = add_noise_snr(y, n, 0, seed=1) - y
+    b = add_noise_snr(y, n, 0, seed=2) - y
+    assert not np.allclose(a, b)
+    assert not np.allclose(a[:16000], a[16000:32000], atol=1e-6)
+    np.testing.assert_array_equal(add_noise_snr(y, n, 0, seed=1) - y, a)
+    for mix in (y + a, y + b):
+        assert kudio.snr(y, mix) == pytest.approx(0.0, abs=1e-4)
+
+
+def test_the_seams_of_a_loop_are_crossfaded():
+    """A ramp from -1 to 1 jumped by 2 where it started again. Faded over 160
+    samples it moves no more than its own steps, and white noise keeps its
+    level through the seams."""
+    from kudio.effects.augment import _LOOP_FADE, _looped
+    assert _LOOP_FADE == 160
+    ramp = np.linspace(-1.0, 1.0, 1000)
+    looped = _looped(ramp, 5000, 300, _LOOP_FADE)
+    assert np.max(np.abs(np.diff(looped))) < 0.02
+    assert looped[0] == ramp[300]
+    # over 400 noises, one seam each: a linear fade would dip 1.8 dB on average
+    rng = np.random.default_rng(1)
+    seams, rest = [], []
+    for _ in range(400):
+        looped = _looped(rng.standard_normal(1000), 1680, 0, _LOOP_FADE)
+        seams.append(looped[840:840 + _LOOP_FADE])
+        rest.append(looped[_LOOP_FADE:840])
+    ratio = np.mean(np.square(seams)) / np.mean(np.square(rest))
+    assert 10 * np.log10(ratio) == pytest.approx(0, abs=0.3)
+
+
+def test_a_constant_noise_is_still_refused_when_it_loops():
+    """Faded at equal power, a constant swells over the seam and is a noise
+    with variation in it; its mean goes first, and nothing is left."""
+    y = _tone()
+    with pytest.raises(kudio.FeatureError, match="no variation"):
+        add_noise_snr(y, np.full(len(y) // 3, 0.2), 5, seed=0)
+
+
+def test_a_longer_noise_is_still_cropped_at_the_seeded_offset():
+    """A noise longer than the clip is a piece of it as long as the clip,
+    taken where the seed says, and nothing else."""
+    rng = np.random.default_rng(0)
+    y = rng.standard_normal(16000).astype(np.float32)
+    n = rng.standard_normal(40000).astype(np.float32)
+    off = int(np.random.default_rng(7).integers(0, len(n) - len(y) + 1))
+    np.testing.assert_array_equal(add_noise_snr(y, n, 5, seed=7),
+                                  add_noise_snr(y, n[off:off + len(y)], 5))
+
+
+def test_add_noise_snr_says_a_silent_clip_has_no_snr():
+    noise = np.random.default_rng(0).standard_normal(1600)
+    with pytest.warns(UserWarning) as caught:
+        out = kudio.add_noise_snr(np.zeros(1600, np.float32), noise, 10.0)
+    assert [str(w.message) for w in caught] == [
+        "add_noise_snr(): the clip is digital silence, so there is no level to set an SNR "
+        "against, and it comes back silent with no noise in it"]
+    assert not np.any(out)
+
+
 def test_add_noise_snr_holds_the_snr_on_int16():
     """int16 squared wraps round in int16: a quarter-scale tone mixed at
     10 dB came out at 55.9 dB."""
@@ -458,12 +523,12 @@ def test_nothing_is_cut_from_nothing(y, frame):
 @pytest.mark.parametrize("call", [kudio.trim_silence, kudio.split_on_silence],
                          ids=lambda f: f.__name__)
 @pytest.mark.parametrize("y, says", [
-    (np.r_[np.zeros(3000), np.nan, np.inf], r" got 2 sample\(s\) that are not finite"),
+    (np.r_[np.zeros(3000), np.nan, np.inf], r": got 2 sample\(s\) that are not finite"),
     (np.ones(3000, bool), ": the samples are bool, not real numbers"),
     (np.ones(3000, complex), ": the samples are complex128, not real numbers"),
-    (np.zeros((4, 4, 4)), r" takes \(frames,\) or \(frames, channels\), got shape \(4, 4, 4\)"),
-    (np.zeros((500, 0)), r" got an array of shape \(500, 0\), with no channel in it"),
-    (np.float32(1), r" takes \(frames,\) or \(frames, channels\), got shape \(\)")])
+    (np.zeros((4, 4, 4)), r": takes \(frames,\) or \(frames, channels\), got shape \(4, 4, 4\)"),
+    (np.zeros((500, 0)), r": got an array of shape \(500, 0\), with no channel in it"),
+    (np.float32(1), r": takes \(frames,\) or \(frames, channels\), got shape \(\)")])
 def test_what_has_no_silence_to_cut_is_refused_by_name(call, y, says):
     with pytest.raises(kudio.FeatureError, match=rf"^{call.__name__}\(\)" + says):
         call(y)

@@ -34,6 +34,22 @@ _VOWELS = ((730, 1090, 2440), (270, 2290, 3010), (300, 870, 2240),
 SR = 16000
 
 
+def test_the_shortest_pair_is_the_one_the_docstrings_give():
+    """They gave 5.45 s; 87400 samples with no silence in them are nan."""
+    rng = np.random.default_rng(0)
+    for function in (siib, siib_gauss):
+        assert "5.4626 s (87401 samples at 16 kHz)" in " ".join(function.__doc__.split())
+    scores = []
+    for n in (87400, 87401):
+        t = np.arange(n) / SR
+        phase = 2 * np.pi * np.cumsum(140 + 15 * np.sin(2 * np.pi * 0.8 * t)) / SR
+        x = 0.1 * sum(np.sin(k * phase) / k for k in range(1, 20))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            scores.append(siib_gauss(x, x + 0.01 * rng.standard_normal(n), SR))
+    assert math.isnan(scores[0]) and math.isfinite(scores[1])
+
+
 def _resonator(x: np.ndarray, f: float, bandwidth: float) -> np.ndarray:
     r = math.exp(-math.pi * bandwidth / SR)
     return lfilter([1 - r], [1, -2 * r * math.cos(2 * math.pi * f / SR), r * r], x)

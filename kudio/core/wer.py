@@ -186,22 +186,32 @@ class ErrorCounts(NamedTuple):
     the counts are those of the one with the most hits. Why, and why
     another tool's split can differ while its total agrees:
     https://recklight.github.io/Kudio/guide/task-metrics/#which-errors-and-what-counts-as-a-word
+
+    :ivar hits: reference tokens aligned with the same token of the
+        hypothesis.
+    :ivar substitutions: reference tokens aligned with a different token.
+    :ivar deletions: reference tokens with nothing aligned to them.
+    :ivar insertions: hypothesis tokens with nothing aligned to them.
+    :ivar reference_length: tokens in the reference,
+        ``hits + substitutions + deletions``.
+
+    >>> counts = kudio.word_errors('the cat sat on the mat', 'the cat sat on mat')
+    >>> counts.deletions, counts.errors, counts.reference_length
+    (1, 1, 6)
     """
 
-    #: reference tokens aligned with the same token of the hypothesis
     hits: int
-    #: reference tokens aligned with a different token
     substitutions: int
-    #: reference tokens with nothing aligned to them
     deletions: int
-    #: hypothesis tokens with nothing aligned to them
     insertions: int
-    #: tokens in the reference, ``hits + substitutions + deletions``
     reference_length: int
 
     @property
     def errors(self) -> int:
-        """``substitutions + deletions + insertions``, the edit distance."""
+        """``substitutions + deletions + insertions``, the edit distance.
+
+        :returns: the count.
+        """
         return self.substitutions + self.deletions + self.insertions
 
 

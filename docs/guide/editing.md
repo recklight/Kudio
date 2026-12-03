@@ -3,19 +3,7 @@
 `kudio.effects` is what an audio editor does to a waveform, as functions:
 fades, filters, cuts and joins, trimming, level, and augmentation for training.
 Each takes a NumPy array and returns a new one; none writes into the array you
-pass in. The channel degradations have their own page,
-[Rooms and channels](degradation.md).
-
-| To do this | Use |
-|---|---|
-| stop a clip starting or ending on a click | [`fade`][kudio.effects.edit.fade] |
-| take out rumble, hum, or everything outside a band | [`highpass`][kudio.effects.filters.highpass], [`lowpass`][kudio.effects.filters.lowpass], [`bandpass`][kudio.effects.filters.bandpass], [`bandstop`][kudio.effects.filters.bandstop] |
-| take out a constant offset | [`remove_dc`][kudio.effects.edit.remove_dc] |
-| cut a span out, or patch one in | [`splice`][kudio.effects.edit.splice] |
-| drop the silence around a studio take | [`trim_silence`][kudio.effects.silence.trim_silence], [`split_on_silence`][kudio.effects.silence.split_on_silence] |
-| cut a recording where a label file says | [`load_labels`][kudio.core.dataset.load_labels] |
-| set the peak | [`normalize`][kudio.effects.augment.normalize], [`normalize_db`][kudio.effects.augment.normalize_db] |
-| get more training data out of one clip | [`pitch_shift`][kudio.effects.augment.pitch_shift], [`time_stretch`][kudio.effects.augment.time_stretch], [`add_noise_snr`][kudio.effects.augment.add_noise_snr], [`reverb`][kudio.effects.augment.reverb], [`spec_augment`][kudio.effects.augment.spec_augment] |
+pass in.
 
 ??? example "The files used on this page"
 
@@ -44,6 +32,24 @@ pass in. The channel degradations have their own page,
                                    kudio.Label(3.43, 4.87, "speech")])
     ```
 
+## When to use it
+
+| To do this | Use |
+|---|---|
+| stop a clip starting or ending on a click | [`fade`][kudio.effects.edit.fade] |
+| take out rumble, hum, or everything outside a band | [`highpass`][kudio.effects.filters.highpass], [`lowpass`][kudio.effects.filters.lowpass], [`bandpass`][kudio.effects.filters.bandpass], [`bandstop`][kudio.effects.filters.bandstop] |
+| take out a constant offset | [`remove_dc`][kudio.effects.edit.remove_dc] |
+| cut a span out, or patch one in | [`splice`][kudio.effects.edit.splice] |
+| drop the silence around a studio take | [`trim_silence`][kudio.effects.silence.trim_silence], [`split_on_silence`][kudio.effects.silence.split_on_silence] |
+| cut a recording where a label file says | [`load_labels`][kudio.core.dataset.load_labels] |
+| set the peak | [`normalize`][kudio.effects.augment.normalize], [`normalize_db`][kudio.effects.augment.normalize_db] |
+| get more training data out of one clip | [`pitch_shift`][kudio.effects.augment.pitch_shift], [`time_stretch`][kudio.effects.augment.time_stretch], [`add_noise_snr`][kudio.effects.augment.add_noise_snr], [`reverb`][kudio.effects.augment.reverb], [`spec_augment`][kudio.effects.augment.spec_augment] |
+
+A room, a phone line or a lost packet is on [Rooms and channels](degradation.md),
+and cutting at speech rather than at level on
+[Speech activity and pitch](speech.md);
+[Pick a page by the job](index.md#pick-a-page-by-the-job) lists every page.
+
 ## Channels and sample rates
 
 Anything that works in seconds takes the rate as `sr`. Every function here takes
@@ -67,8 +73,7 @@ A clip cut from a longer recording starts and stops mid-waveform, which clicks;
 [`fade_in`][kudio.effects.edit.fade_in] and [`fade_out`][kudio.effects.edit.fade_out]
 do one end each. `shape=` is `'linear'` (the default, for anti-click fades),
 `'cosine'` (flat at both ends, for audible fades) or `'exponential'` (straight in
-dB from -60 dB, for slow fade-outs). A fade longer than the clip, or a fade-in
-and fade-out that overlap, raises [`FeatureError`][kudio.exceptions.FeatureError].
+dB from -60 dB, for slow fade-outs).
 
 [`remove_dc`][kudio.effects.edit.remove_dc] subtracts each channel's mean. A
 constant offset costs headroom and stops `trim_silence` trimming; an offset that
@@ -89,9 +94,7 @@ y = kudio.lowpass(y, sr, cutoff=7000)      # hiss
 | [`bandpass`][kudio.effects.filters.bandpass] | keeps 300–3400 Hz | the telephone band |
 | [`bandstop`][kudio.effects.filters.bandstop] | removes 45–55 Hz | 50 Hz mains hum |
 
-A `lowpass` at or above Nyquist has nothing to remove and returns a copy; the
-other edges have to lie strictly between 0 and Nyquist, and band edges the wrong
-way round are refused. [`band_filter`][kudio.effects.filters.band_filter] takes
+[`band_filter`][kudio.effects.filters.band_filter] takes
 the kind as `btype=`, for code that picks it at run time.
 
 The filters run forwards and then backwards (`sosfiltfilt`), so nothing moves in
@@ -191,8 +194,7 @@ speech 1.44 23040
 [`load_labels`][kudio.core.dataset.load_labels] reads an Audacity label track or
 JSON back as [`Label`][kudio.core.dataset.Label] spans in seconds; convert with
 `round`, not `int`, which cuts 2.01 s one sample short. A frequency row from
-Audacity is skipped; a row that is not a label, a time that is not finite and an
-end before its start are a `ValueError` naming the line.
+Audacity is skipped.
 
 ## Level
 
@@ -227,8 +229,10 @@ print(round(kudio.snr(y, mix), 2), np.array_equal(mix, kudio.add_noise_snr(y, no
 
 [`add_noise_snr`][kudio.effects.augment.add_noise_snr] mixes mono `noise` into
 `y` at `snr_db`, measured over the whole clip, pauses included. Shorter noise is
-tiled, longer noise cropped at a seeded offset; noise that is silent or constant
-raises `FeatureError`. For a corpus, [`Synthesizer`][kudio.core.synth.Synthesizer]
+looped from a seeded sample, each seam an equal-power crossfade over 160
+samples (10 ms at 16 kHz); longer noise is cropped at a seeded offset. For a
+corpus,
+[`Synthesizer`][kudio.core.synth.Synthesizer]
 does the mixing ([Building a noisy dataset](synthesis.md)).
 
 [`reverb`][kudio.effects.augment.reverb] adds seven echoes `delay_ms` apart
@@ -241,7 +245,27 @@ and [`apply_rir`][kudio.core.room.apply_rir] ([Rooms and channels](degradation.m
 `time_mask_width` frames (16), one of each by default, each width drawn from 0
 up. A masked cell takes the spectrogram's mean, which is what masking with zero
 after normalising does in the paper[^specaugment]; `mask_value=` sets another.
-The parameters are under [Editing and effects](../reference/effects.md).
+
+## Limits and errors
+
+| Function | Refuses | Goes on |
+|---|---|---|
+| [`fade`][kudio.effects.edit.fade], [`fade_in`][kudio.effects.edit.fade_in], [`fade_out`][kudio.effects.edit.fade_out] | a fade longer than the clip, a fade-in and fade-out that overlap, a `shape` it does not know ([`FeatureError`][kudio.exceptions.FeatureError]) | |
+| [`highpass`][kudio.effects.filters.highpass], [`lowpass`][kudio.effects.filters.lowpass], [`bandpass`][kudio.effects.filters.bandpass], [`bandstop`][kudio.effects.filters.bandstop], [`band_filter`][kudio.effects.filters.band_filter] | an edge not strictly between 0 and Nyquist, band edges the wrong way round, a `btype` it does not know, NaN or inf (`FeatureError`) | a `lowpass` at or above Nyquist has nothing to remove and returns a copy |
+| [`splice`][kudio.effects.edit.splice], [`crossfade`][kudio.effects.edit.crossfade] | parts with different numbers of channels; a float32 first part joined to samples the float32 result cannot hold, past 3.4e38 (`FeatureError`) | a seam longer than a part shrinks to the part, with a warning |
+| [`remove_dc`][kudio.effects.edit.remove_dc], [`trim_silence`][kudio.effects.silence.trim_silence], [`split_on_silence`][kudio.effects.silence.split_on_silence], [`normalize`][kudio.effects.augment.normalize], [`normalize_db`][kudio.effects.augment.normalize_db], [`pitch_shift`][kudio.effects.augment.pitch_shift], [`time_stretch`][kudio.effects.augment.time_stretch], [`reverb`][kudio.effects.augment.reverb] | NaN or inf; for `time_stretch`, a `rate` that is not above 0; for `trim_silence` and `split_on_silence`, samples whose square float32 cannot hold, and for `pitch_shift`, samples so large that what comes of them is past what float64 holds; for `normalize` on a float32 clip, a `peak` past 3.4e38 (`FeatureError`) | `trim_silence` keeps a silent clip whole, and the two `normalize` functions leave it as it is |
+| [`gain`][kudio.effects.augment.gain], [`random_gain`][kudio.effects.augment.random_gain] | for a float32 clip, a gain that would take it past 3.4e38, which float32 cannot hold (`FeatureError`) | |
+| [`add_noise_snr`][kudio.effects.augment.add_noise_snr] | more than one channel, NaN or inf, noise that is silent or constant (`FeatureError`) | a clip that is digital silence comes back silent, with no noise in it and a warning |
+| [`load_labels`][kudio.core.dataset.load_labels] | a row that is not a label, a time that is not finite, an end before its start (`ValueError` naming the line) | |
+| [`spec_augment`][kudio.effects.augment.spec_augment] | a spectrogram that is not 2-D once squeezed (`FeatureError`) | |
+
+## Further reading
+
+- [Rooms and channels](degradation.md): rooms, phone lines and lost packets.
+- [Speech activity and pitch](speech.md): finding the speech to cut at.
+- [Building a noisy dataset](synthesis.md): noise mixed into a whole corpus.
+- [Editing and effects](../reference/effects.md) in the API reference: every
+  parameter.
 
 [^specaugment]: D. S. Park, W. Chan, Y. Zhang, C.-C. Chiu, B. Zoph, E. D. Cubuk
     and Q. V. Le, "SpecAugment: A simple data augmentation method for

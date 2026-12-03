@@ -29,24 +29,24 @@ _BTYPES = ('highpass', 'lowpass', 'bandpass', 'bandstop')
 
 
 def _check_cutoff(cutoff: Union[float, Sequence[float]], sr: int,
-                  btype: str) -> Union[float, Tuple[float, float]]:
+                  btype: str, where: str) -> Union[float, Tuple[float, float]]:
     nyquist = sr / 2.0
     if btype in ('bandpass', 'bandstop'):
         try:
             low, high = (real(c) for c in cutoff)  # type: ignore[misc]
         except (TypeError, ValueError):
             raise FeatureError(
-                f"{btype} needs two cutoffs, got {cutoff!r}") from None
+                f"{where}(): {btype} needs two cutoffs, got {cutoff!r}") from None
         if low is None or high is None or not 0.0 < low < high < nyquist:
             raise FeatureError(
-                f"{btype} needs 0 < low < high < Nyquist ({nyquist:.1f} Hz), "
+                f"{where}(): {btype} needs 0 < low < high < Nyquist ({nyquist:.1f} Hz), "
                 f"got {cutoff!r}")
         return low, high
 
     value = real(cutoff)
     if value is None or not 0.0 < value < nyquist:
         raise FeatureError(
-            f"cutoff must be between 0 and Nyquist ({nyquist:.1f} Hz) for "
+            f"{where}(): cutoff must be between 0 and Nyquist ({nyquist:.1f} Hz) for "
             f"sr={sr}, got {cutoff!r}")
     return value
 
@@ -56,31 +56,52 @@ def band_filter(y: np.ndarray, sr: int, cutoff: Union[float, Sequence[float]],
                 order: int = 4, zero_phase: bool = True) -> np.ndarray:
     """Butterworth filter of any of the four kinds.
 
+    :param y: mono, or ``(frames, channels)``.
+    :param sr: its rate, in Hz.
     :param cutoff: one frequency in Hz, or ``(low, high)`` for band types.
+    :param btype: ``'highpass'``, the default, ``'lowpass'``, ``'bandpass'``
+        or ``'bandstop'``.
     :param order: filter order. Zero-phase filtering applies it twice, so the
         effective roll-off is ``2 * order``.
     :param zero_phase: forwards-and-backwards (no delay) when True.
+    :returns: the filtered audio, the shape and type of *y*.
+    :raises FeatureError: for a *btype* it does not know, and for what the
+        four functions below refuse.
 
     A ``(frames, channels)`` array is filtered along its frames, each channel
     on its own. Integer audio comes back in its own type, rounded and held to
     the type's range: a filter overshoots at an edge, and cast straight back a
     near-full-scale int16 square wave through a 2 kHz low-pass had 1194
     samples wrap round to the other sign.
-    """
-    zero_phase = flag(zero_phase, 'zero_phase', 'band_filter', FeatureError)
-    if btype not in _BTYPES:
-        raise FeatureError(f"btype must be one of {_BTYPES}, got {btype!r}")
-    order = count(order, 'order', btype, FeatureError)
 
-    sr = sample_rate(sr, btype, FeatureError)
-    wn = _check_cutoff(cutoff, sr, btype)
-    y = channels_last(y, btype, FeatureError)
+    >>> sr = 16000
+    >>> t = np.arange(sr) / sr
+    >>> def level(x, f):     # dB at frequency f, in the middle of the clip
+    ...     return round(20 * np.log10(np.std(x[4000:12000]) / np.std(np.sin(2 * np.pi * f * t))))
+    >>> level(kudio.band_filter(np.sin(2 * np.pi * 1000 * t), sr, 2000, btype="lowpass"), 1000)
+    0
+    """
+    return _filtered(y, sr, cutoff, btype, order, zero_phase, 'band_filter')
+
+
+def _filtered(y, sr, cutoff, btype: str, order, zero_phase, where: str) -> np.ndarray:
+    """:func:`band_filter`, its refusals in the name of *where*, the function
+    called: band_filter itself, or highpass and the others it does for."""
+    zero_phase = flag(zero_phase, 'zero_phase', where, FeatureError)
+    if btype not in _BTYPES:
+        raise FeatureError(f"{where}(): btype must be one of {_BTYPES}, got {btype!r}")
+    order = count(order, 'order', where, FeatureError)
+
+    sr = sample_rate(sr, where, FeatureError)
+    wn = _check_cutoff(cutoff, sr, btype, where)
+    y = channels_last(y, where, FeatureError)
     if y.ndim > 2:
-        raise FeatureError(f"expected (frames,) or (frames, channels), got shape {y.shape}")
-    x, back = to_float(y, btype, FeatureError)
+        raise FeatureError(f"{where}(): expected (frames,) or (frames, channels), got shape "
+                           f"{y.shape}")
+    x, back = to_float(y, where, FeatureError)
     if y.size == 0:
         return y.copy()
-    finite(np.asarray(x), btype, FeatureError)             # one NaN is all that follows it
+    finite(np.asarray(x), where, FeatureError)             # one NaN is all that follows it
 
     # here and not with the module, which `import kudio` loads: scipy.signal
     # takes twice as long to import as the rest of kudio together
@@ -98,7 +119,7 @@ def band_filter(y: np.ndarray, sr: int, cutoff: Union[float, Sequence[float]],
     padlen = min(3 * (2 * len(sos) + 1), y.shape[0] - 1)
     if padlen < 1:
         raise FeatureError(
-            f"clip is too short to filter ({y.shape[0]} samples)")
+            f"{where}(): the clip is too short to filter ({y.shape[0]} samples)")
     return back(sosfiltfilt(sos, x, axis=0, padlen=padlen))
 
 
@@ -106,10 +127,29 @@ def highpass(y: np.ndarray, sr: int, cutoff: float = 80.0, order: int = 4,
              zero_phase: bool = True) -> np.ndarray:
     """Remove everything below *cutoff* Hz — rumble, handling noise, DC drift.
 
-    >>> clean = kudio.highpass(y, sr, cutoff=80)
+    >>> sr = 16000
+    >>> t = np.arange(sr) / sr
+    >>> def level(x, f):     # dB at frequency f, in the middle of the clip
+    ...     return round(20 * np.log10(np.std(x[4000:12000]) / np.std(np.sin(2 * np.pi * f * t))))
+    >>> level(kudio.highpass(np.sin(2 * np.pi * 50 * t), sr, cutoff=80), 50)          # mains hum
+    -33
+    >>> level(kudio.highpass(np.sin(2 * np.pi * 1000 * t), sr, cutoff=80), 1000)      # the voice
+    0
+
+    :param cutoff: in Hz, 80 by default.
+    :param y: mono, or ``(frames, channels)``.
+    :param sr: its rate, in Hz.
+    :param order: filter order, 4 by default; zero-phase filtering applies it
+        twice.
+    :param zero_phase: forwards and backwards, with no delay, when True, the
+        default; False is the one-pass causal filter.
+    :returns: the filtered audio, the shape and type of *y*.
+    :raises FeatureError: for an edge not strictly between 0 and Nyquist, band
+        edges the wrong way round, NaN or inf samples, and a *zero_phase* that
+        is not True or False.
     """
     zero_phase = flag(zero_phase, 'zero_phase', 'highpass', FeatureError)
-    return band_filter(y, sr, cutoff, 'highpass', order, zero_phase)
+    return _filtered(y, sr, cutoff, 'highpass', order, zero_phase, 'highpass')
 
 
 def lowpass(y: np.ndarray, sr: int, cutoff: float = 8000.0, order: int = 4,
@@ -120,25 +160,90 @@ def lowpass(y: np.ndarray, sr: int, cutoff: float = 8000.0, order: int = 4,
     A *cutoff* at or above Nyquist leaves nothing to remove, so the clip comes
     back unchanged (a copy). That is also what the 8 kHz default does to audio
     at 16 kHz and below.
+
+    >>> sr = 16000
+    >>> t = np.arange(sr) / sr
+    >>> def level(x, f):     # dB at frequency f, in the middle of the clip
+    ...     return round(20 * np.log10(np.std(x[4000:12000]) / np.std(np.sin(2 * np.pi * f * t))))
+    >>> level(kudio.lowpass(np.sin(2 * np.pi * 6000 * t), sr, cutoff=3000), 6000) < -60
+    True
+
+    :param cutoff: in Hz, 8000 by default.
+    :param y: mono, or ``(frames, channels)``.
+    :param sr: its rate, in Hz.
+    :param order: filter order, 4 by default; zero-phase filtering applies it
+        twice.
+    :param zero_phase: forwards and backwards, with no delay, when True, the
+        default; False is the one-pass causal filter.
+    :returns: the filtered audio, the shape and type of *y*.
+    :raises FeatureError: for an edge not strictly between 0 and Nyquist, band
+        edges the wrong way round, NaN or inf samples, and a *zero_phase* that
+        is not True or False.
     """
     zero_phase = flag(zero_phase, 'zero_phase', 'lowpass', FeatureError)
     sr = sample_rate(sr, 'lowpass', FeatureError)
     if real(cutoff) is not None and real(cutoff) >= sr / 2.0:
         return finite(channels_last(real_samples(y, 'lowpass', FeatureError),
                                     'lowpass', FeatureError), 'lowpass', FeatureError).copy()
-    return band_filter(y, sr, cutoff, 'lowpass', order, zero_phase)
+    return _filtered(y, sr, cutoff, 'lowpass', order, zero_phase, 'lowpass')
 
 
 def bandpass(y: np.ndarray, sr: int, low: float = 300.0, high: float = 3400.0,
              order: int = 4, zero_phase: bool = True) -> np.ndarray:
-    """Keep only ``low..high`` Hz. The default is the telephone band."""
+    """Keep only ``low..high`` Hz. The default is the telephone band.
+
+    >>> sr = 16000
+    >>> t = np.arange(sr) / sr
+    >>> def level(x, f):     # dB at frequency f, in the middle of the clip
+    ...     return round(20 * np.log10(np.std(x[4000:12000]) / np.std(np.sin(2 * np.pi * f * t))))
+    >>> level(kudio.bandpass(np.sin(2 * np.pi * 100 * t), sr), 100) < -60
+    True
+    >>> level(kudio.bandpass(np.sin(2 * np.pi * 1000 * t), sr), 1000)
+    0
+
+    :param low: the lower edge in Hz, 300 by default.
+    :param high: the upper edge in Hz, 3400 by default.
+    :param y: mono, or ``(frames, channels)``.
+    :param sr: its rate, in Hz.
+    :param order: filter order, 4 by default; zero-phase filtering applies it
+        twice.
+    :param zero_phase: forwards and backwards, with no delay, when True, the
+        default; False is the one-pass causal filter.
+    :returns: the filtered audio, the shape and type of *y*.
+    :raises FeatureError: for an edge not strictly between 0 and Nyquist, band
+        edges the wrong way round, NaN or inf samples, and a *zero_phase* that
+        is not True or False.
+    """
     zero_phase = flag(zero_phase, 'zero_phase', 'bandpass', FeatureError)
-    return band_filter(y, sr, (low, high), 'bandpass', order, zero_phase)
+    return _filtered(y, sr, (low, high), 'bandpass', order, zero_phase, 'bandpass')
 
 
 def bandstop(y: np.ndarray, sr: int, low: float = 45.0, high: float = 55.0,
              order: int = 4, zero_phase: bool = True) -> np.ndarray:
     """Remove ``low..high`` Hz. The default straddles 50 Hz mains hum; use
-    ``(55, 65)`` where the mains run at 60."""
+    ``(55, 65)`` where the mains run at 60.
+
+    >>> sr = 16000
+    >>> t = np.arange(sr) / sr
+    >>> def level(x, f):     # dB at frequency f, in the middle of the clip
+    ...     return round(20 * np.log10(np.std(x[4000:12000]) / np.std(np.sin(2 * np.pi * f * t))))
+    >>> level(kudio.bandstop(np.sin(2 * np.pi * 50 * t), sr), 50)
+    -53
+    >>> level(kudio.bandstop(np.sin(2 * np.pi * 1000 * t), sr), 1000)
+    0
+
+    :param low: the lower edge in Hz, 45 by default.
+    :param high: the upper edge in Hz, 55 by default.
+    :param y: mono, or ``(frames, channels)``.
+    :param sr: its rate, in Hz.
+    :param order: filter order, 4 by default; zero-phase filtering applies it
+        twice.
+    :param zero_phase: forwards and backwards, with no delay, when True, the
+        default; False is the one-pass causal filter.
+    :returns: the filtered audio, the shape and type of *y*.
+    :raises FeatureError: for an edge not strictly between 0 and Nyquist, band
+        edges the wrong way round, NaN or inf samples, and a *zero_phase* that
+        is not True or False.
+    """
     zero_phase = flag(zero_phase, 'zero_phase', 'bandstop', FeatureError)
-    return band_filter(y, sr, (low, high), 'bandstop', order, zero_phase)
+    return _filtered(y, sr, (low, high), 'bandstop', order, zero_phase, 'bandstop')

@@ -34,6 +34,18 @@ def test_the_numbers_of_urgent_2025(sr):
     assert mcd(clean, noisy, sr, match_gain=False) == pytest.approx(unmatched, abs=1e-10)
 
 
+@pytest.mark.parametrize("match_gain", [True, False])
+def test_a_silent_reference_has_no_mcd_and_says_why(match_gain):
+    """Matched to silence, any output is scaled to silence too and the two read
+    as one, 0 dB, the best score there is. There is nothing to compare with."""
+    deg = make_speech(16000).astype(np.float64)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        assert math.isnan(mcd(np.zeros_like(deg), deg, 16000, match_gain=match_gain))
+    said = [str(w.message) for w in caught]
+    assert len(said) == 1 and said[0].startswith("mcd(): ref is digital silence"), said
+
+
 def test_digital_silence_is_analysed_on_the_periodogram_floor():
     """1 s of zeros either side of both signals: SPTK's 1e-6 floor on the
     periodogram is what the silent frames are analysed on. URGENT's number,

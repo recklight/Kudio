@@ -263,12 +263,21 @@ def mcd(ref: np.ndarray, deg: np.ndarray, sr: int, *, match_gain: bool = True,
     """Mel-cepstral distortion of *deg* from *ref*, in dB: 0 for the same
     mel-cepstra, and larger the further apart; lower is better.
 
-    >>> kudio.mcd(clean, enhanced, 16000)                    # URGENT 2025
-    >>> kudio.mcd(natural, synthesized, 22050, match_gain=False)
+    >>> from scipy.signal import lfilter
+    >>> rng = np.random.default_rng(0)
+    >>> ref = 0.05 * lfilter([1.0], [1.0, -1.3, 0.8], rng.standard_normal(16000))  # one resonance
+    >>> deg = ref + 0.02 * rng.standard_normal(16000)                             # 15.8 dB SNR
+    >>> round(kudio.mcd(ref, deg, 16000), 2)                 # URGENT 2025
+    1.39
+    >>> round(kudio.mcd(ref, 0.5 * deg, 16000), 2)           # the gain matched away
+    1.39
+    >>> round(kudio.mcd(ref, 0.5 * deg, 16000, match_gain=False), 2)
+    3.91
 
     The URGENT 2025 challenge's MCD, every setting as its scoring script has
     it; the module notes give the steps.
 
+    :param sr: the rate of both, in Hz.
     :param match_gain: first scale *deg* by its least-squares gain against
         *ref*, as URGENT does, which needs the pair lined up and of one
         length (a small difference warns and is cut, as for
@@ -285,7 +294,8 @@ def mcd(ref: np.ndarray, deg: np.ndarray, sr: int, *, match_gain: bool = True,
         not both given, settings out of range, and with *match_gain*, a
         length mismatch past :data:`kudio.core.evaluator.MAX_LENGTH_MISMATCH`.
     :returns: the MCD in dB. nan, with a warning, for a signal shorter than
-        one frame.
+        one frame and for a *ref* of digital silence, which has no spectral
+        envelope to compare *deg* with.
     """
     sr = sample_rate(sr, 'mcd')
     if (order is None) != (alpha is None):
@@ -320,6 +330,11 @@ def mcd(ref: np.ndarray, deg: np.ndarray, sr: int, *, match_gain: bool = True,
         if len(y) < n_fft:
             return scored_nan('mcd', f"{label} needs at least one frame of {n_fft} "
                                      f"samples and has {len(y)}")
+    if not np.any(ref):
+        # matched to it, any deg is scaled to silence too, and the two read as
+        # one: 0 dB, the best score there is, for nothing to compare with
+        return scored_nan('mcd', "ref is digital silence throughout, so there is no "
+                                 "spectral envelope to compare deg with")
     if match_gain:
         with np.errstate(over='ignore', invalid='ignore'):
             gain = float(np.sum(ref * deg)) / (float(np.sum(deg * deg)) + 1e-8)

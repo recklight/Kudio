@@ -783,6 +783,288 @@ def test_a_trim_that_leaves_nothing_leaves_the_file(tmp_path, capsys, top_db, on
     assert [p.name for p in tmp_path.iterdir()] == ["take.wav"]
 
 
+@pytest.mark.parametrize("command", ["convert", "enhance"])
+def test_a_folder_reached_again_through_a_link_is_not_written_into(tmp_path, capsys, command):
+    """`kudio convert raw raw_link --recursive` wrote t02.wav beside each take."""
+    import os
+    src, link = tmp_path / "raw", tmp_path / "raw_link"
+    (src / "s0").mkdir(parents=True)
+    _write(src / "s0" / "t0.wav")
+    before = (src / "s0" / "t0.wav").read_bytes()
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(src), str(link))
+    else:
+        link.symlink_to(src, target_is_directory=True)
+    assert main([command, str(src), str(link), "--recursive"]) == 2
+    said = capsys.readouterr()
+    assert said.out == ""
+    assert said.err.startswith(f"kudio {command}: {command}_folder(): dst is src itself, "
+                               f"{link} leads to ")
+    assert [p.relative_to(src).as_posix() for p in src.rglob("*")] == ["s0", "s0/t0.wav"]
+    assert (src / "s0" / "t0.wav").read_bytes() == before
+
+
+def _run_raising(monkeypatch, error):
+    import kudio.cli as cli
+
+    def run(args):
+        raise error
+    monkeypatch.setattr(cli, "_run", run)
+
+
+@pytest.mark.parametrize("verbose", [False, True])
+def test_what_no_one_saw_coming_is_still_an_error_not_a_finding(tmp_path, capsys,
+                                                                 monkeypatch, verbose):
+    """It went out of main() as Python's traceback and exit 1, which a shell
+    test reads as a file that failed its check."""
+    _run_raising(monkeypatch, RuntimeError("something gave way"))
+    assert main(["-v"] * verbose + ["info", str(tmp_path / "take.wav")]) == 2
+    said = capsys.readouterr()
+    assert said.out == ""
+    assert said.err.splitlines()[-1] == "kudio info: RuntimeError: something gave way"
+    assert ("Traceback (most recent call last)" in said.err) == verbose
+
+
+def test_running_out_of_memory_says_what_the_file_takes(tmp_path, capsys, monkeypatch):
+    """`kudio vad` on 10 minutes held to 1 GB ended with numpy's 26-line
+    traceback and exit 1."""
+    path = tmp_path / "take.wav"
+    _write(path, sr=16000, seconds=10.0)
+    _run_raising(monkeypatch, MemoryError("Unable to allocate 221. MiB for an array"))
+    assert main(["vad", str(path)]) == 2
+    assert capsys.readouterr().err == (
+        f"kudio vad: out of memory (Unable to allocate 221. MiB for an array). {path} holds "
+        f"10 s of 1 channel(s) at 16000 Hz, 0.6 MiB as 32-bit samples, and vad takes about "
+        f"21 times that at its peak, 13 MiB\n")
+
+
+def _convert_estimate(argv):
+    """The memory _memory_taken says convert takes at its peak, in MiB."""
+    import kudio.cli as cli
+    said = cli._memory_taken(build_parser().parse_args(argv))
+    found = re.search(r"at its peak, ([\d.]+) MiB$|about ([\d.]+) MiB at its peak", said)
+    return float(found.group(1) or found.group(2)), said
+
+
+@pytest.mark.parametrize("seconds, rate, said", [
+    (10.0, 44100, "; at one channel and 44100 Hz, as convert writes it, 1.7 MiB, and convert "
+                  "takes about 7 times that at its peak, 12 MiB"),
+    (10.0, None, ", and convert takes about 7 times that at its peak, 4.3 MiB"),
+])
+def test_converts_memory_estimate_is_of_what_it_writes(tmp_path, seconds, rate, said):
+    """It said 3 times the file whatever --rate asked for: 10 minutes at
+    16 kHz taken to 44.1 kHz were said to need 110 MiB and took 616 more than
+    an idle interpreter. 3 was also short at the file's own rate, where
+    tracemalloc measures 6.5."""
+    path = tmp_path / "take.wav"
+    _write(path, sr=16000, seconds=seconds)
+    argv = ["convert", str(path), str(tmp_path / "out.wav")]
+    argv += [] if rate is None else ["--rate", str(rate)]
+    estimate, line = _convert_estimate(argv)
+    assert line == (f". {path} holds 10 s of 1 channel(s) at 16000 Hz, 0.6 MiB as 32-bit "
+                    f"samples{said}")
+
+
+def test_converts_memory_estimate_holds_for_a_stereo_file(tmp_path):
+    path = tmp_path / "stereo.wav"
+    t = np.arange(160000) / 16000
+    wavfile.write(str(path), 16000, (0.1 * np.stack([np.sin(t), np.cos(t)], 1)).astype(np.float32))
+    assert _convert_estimate(["convert", str(path), str(tmp_path / "o.wav")])[1] == (
+        f". {path} holds 10 s of 2 channel(s) at 16000 Hz, 1.2 MiB as 32-bit samples; at one "
+        f"channel and 16000 Hz, as convert writes it, 0.6 MiB, and convert takes about 7 times "
+        f"that at its peak, 4.3 MiB")
+
+
+@pytest.mark.parametrize("rate", [None, 44100])
+def test_converts_memory_estimate_is_near_what_it_takes(tmp_path, capsys, rate):
+    """tracemalloc, as the factors were measured: the estimate was 5 to 6
+    times short going up to 44.1 kHz, and 2.2 times at the file's rate. A
+    minute, as what does not grow with the file is 2 MB with numpy 1.24, and
+    on 10 s that came to 3 more times the samples."""
+    import tracemalloc
+    path = tmp_path / "take.wav"
+    _write(path, sr=16000, seconds=60.0)
+    argv = ["convert", str(path), str(tmp_path / "out.wav")]
+    argv += [] if rate is None else ["--rate", str(rate)]
+    estimate = _convert_estimate(argv)[0] * 2**20
+    tracemalloc.start()
+    try:
+        base = tracemalloc.get_traced_memory()[0]
+        assert main(argv) == 0
+        peak = tracemalloc.get_traced_memory()[1] - base
+    finally:
+        tracemalloc.stop()
+    assert 0.6 < peak / estimate < 1.25, peak / estimate
+
+
+
+def _write_stereo(path, sr, seconds):
+    t = np.arange(int(sr * seconds)) / sr
+    wavfile.write(str(path), sr, (0.1 * np.stack([np.sin(440 * t), np.cos(440 * t)], 1)
+                                  ).astype(np.float32))
+
+
+def test_converts_memory_estimate_is_of_the_reading_where_that_is_larger(tmp_path):
+    """44.1 kHz stereo taken down to 8 kHz writes a tenth of what it reads, and
+    7 times what it writes fell short of reading the file and mixing it down."""
+    path = tmp_path / "stereo.wav"
+    _write_stereo(path, 44100, 10.0)
+    assert _convert_estimate(["convert", str(path), str(tmp_path / "o.wav"),
+                              "--rate", "8000"])[1] == (
+        f". {path} holds 10 s of 2 channel(s) at 44100 Hz, 3.4 MiB as 32-bit samples; at one "
+        f"channel and 8000 Hz, as convert writes it, 0.3 MiB, and convert takes about 5.0 MiB "
+        f"at its peak, while it reads the file and mixes its channels to one")
+
+
+def test_converts_memory_estimate_of_the_reading_is_near_what_it_takes(tmp_path):
+    import tracemalloc
+    path = tmp_path / "stereo.wav"
+    _write_stereo(path, 44100, 60.0)
+    argv = ["convert", str(path), str(tmp_path / "out.wav"), "--rate", "8000"]
+    estimate = _convert_estimate(argv)[0] * 2**20
+    tracemalloc.start()
+    try:
+        base = tracemalloc.get_traced_memory()[0]
+        assert main(argv) == 0
+        peak = tracemalloc.get_traced_memory()[1] - base
+    finally:
+        tracemalloc.stop()
+    assert 0.6 < peak / estimate < 1.25, peak / estimate
+
+def _error_paths(tmp_path):
+    """argv for every way a command ends in exit 2: each refusal of the CLI's
+    own, and for each command a file that is not there."""
+    import kudio
+    from conftest import make_speech
+    take, silent, broken = tmp_path / "take.wav", tmp_path / "silent.wav", tmp_path / "nan.wav"
+    empty, quiet, nothing = tmp_path / "empty.wav", tmp_path / "quiet.wav", tmp_path / "gone.wav"
+    kudio.save_wave(str(take), make_speech(), 16000)
+    kudio.save_wave(str(silent), np.zeros(16000, np.float32), 16000)
+    wavfile.write(str(broken), 16000, np.full(16000, np.nan, np.float32))
+    wavfile.write(str(empty), 16000, np.zeros(0, np.float32))
+    _write_quiet(quiet)
+    folder = tmp_path / "corpus"
+    folder.mkdir()
+    out = str(tmp_path / "out.wav")
+    take, silent, broken, empty, quiet, nothing, folder = map(
+        str, (take, silent, broken, empty, quiet, nothing, folder))
+    return {
+        # refused by the CLI itself
+        "an empty path": ["room", ""],
+        "--split-to a file": ["vad", take, "--split-to", take],
+        "--per-item rows.txt": ["score", folder, "--reference", folder, "--metrics", "snr",
+                                "--per-item", "rows.txt"],
+        "--groups that does not compile": ["score", folder, "--reference", folder,
+                                           "--metrics", "snr", "--groups", "("],
+        "--groups with no group": ["score", folder, "--reference", folder, "--metrics", "snr",
+                                   "--groups", "abc"],
+        "loudness of samples not finite": ["loudness", broken],
+        "normalize digital silence": ["normalize", silent, out, "--lufs", "-23"],
+        "normalize --peak 2": ["normalize", take, out, "--peak", "2"],
+        "normalize under the gate": ["normalize", quiet, out, "--lufs", "-23"],
+        "enhance --set q": ["enhance", take, out, "--set", "q"],
+        "compare --noise and --noises": ["compare", take, "--noise", "mcra", "--noises", "all"],
+        "room --make with a file": ["room", take, "--make", out],
+        "room with nothing to do": ["room"],
+        "channel with nothing asked": ["channel", take, out],
+        "convert of no samples": ["convert", empty, out],
+        "synth --channel-loss alone": ["synth", "--clean", folder, "--noise", folder, "--out",
+                                       str(tmp_path / "mixed"), "--channel-loss", "0.1"],
+        "trim of no samples": ["trim", empty, out],
+        # refused by what the command calls
+        "info, no file": ["info", nothing],
+        "report, no file": ["report", nothing],
+        "loudness, no file": ["loudness", nothing],
+        "normalize, no file": ["normalize", nothing, out],
+        "enhance, no file": ["enhance", nothing, out],
+        "compare, no file": ["compare", nothing],
+        "vad, no file": ["vad", nothing],
+        "pitch, no file": ["pitch", nothing],
+        "align, no file": ["align", nothing, take],
+        "score, no folder": ["score", nothing, "--metrics", "snr", "--reference", folder],
+        "room, no file": ["room", nothing],
+        "channel, no file": ["channel", nothing, out, "--telephone"],
+        "convert, no file": ["convert", nothing, out],
+        "synth, no folder": ["synth", "--clean", nothing, "--noise", folder, "--out",
+                             str(tmp_path / "mixed")],
+        "trim, no file": ["trim", nothing, out],
+    }
+
+
+_ERROR_CASES = [
+    "an empty path", "--split-to a file", "--per-item rows.txt",
+    "--groups that does not compile", "--groups with no group",
+    "loudness of samples not finite", "normalize digital silence", "normalize --peak 2",
+    "normalize under the gate", "enhance --set q", "compare --noise and --noises",
+    "room --make with a file", "room with nothing to do", "channel with nothing asked",
+    "convert of no samples", "synth --channel-loss alone", "trim of no samples",
+    "info, no file", "report, no file", "loudness, no file", "normalize, no file",
+    "enhance, no file", "compare, no file", "vad, no file", "pitch, no file",
+    "align, no file", "score, no folder", "room, no file", "channel, no file",
+    "convert, no file", "synth, no folder", "trim, no file"]
+
+
+def test_every_error_path_has_a_case(tmp_path):
+    """Each refusal in cli.py's source has a row above, and so has each command
+    but devices, which has no file to miss."""
+    import argparse
+    import inspect
+
+    import kudio.cli as cli
+    rows = _error_paths(tmp_path)
+    assert sorted(rows) == sorted(_ERROR_CASES)
+    assert inspect.getsource(cli).count("_fail(args, ") - 1 == 17 == sum(
+        1 for name in rows if "," not in name)
+    sub, = [a for a in build_parser()._actions if isinstance(a, argparse._SubParsersAction)]
+    assert {argv[0] for name, argv in rows.items() if "," in name} == set(sub.choices) - {
+        "devices"}
+
+
+@pytest.mark.parametrize("name", _ERROR_CASES)
+def test_every_error_line_starts_with_the_command(tmp_path, capsys, monkeypatch, name):
+    """15 refusals of the CLI's own printed their sentence alone: in one log
+    of several commands, `--peak is a fraction of full scale ...` said
+    nothing of which command it came from."""
+    monkeypatch.chdir(tmp_path)
+    argv = _error_paths(tmp_path)[name]
+    capsys.readouterr()
+    assert main(argv) == 2
+    lines = [line for line in capsys.readouterr().err.splitlines()
+             if not line.startswith("warning: ")]
+    assert len(lines) == 1 and lines[0].startswith(f"kudio {argv[0]}: "), lines
+
+
+def test_running_out_of_memory_while_reading_gives_the_memory_line(tmp_path, capsys,
+                                                                   monkeypatch):
+    """file_load said it as a file that cannot be read, Could not load audio
+    file, and the line with the file's size and the estimate never came."""
+    path = tmp_path / "take.wav"
+    _write(path, sr=16000, seconds=10.0)
+
+    def out_of_memory(*args, **kwargs):
+        raise MemoryError("Unable to allocate 202. MiB for an array")
+    monkeypatch.setattr("soundfile.read", out_of_memory)
+    monkeypatch.setattr("soundfile.SoundFile.read", out_of_memory)
+    assert main(["convert", str(path), str(tmp_path / "out.wav"), "--rate", "44100"]) == 2
+    assert capsys.readouterr().err == (
+        f"kudio convert: out of memory (Unable to allocate 202. MiB for an array). {path} holds "
+        f"10 s of 1 channel(s) at 16000 Hz, 0.6 MiB as 32-bit samples; at one channel and 44100 "
+        f"Hz, as convert writes it, 1.7 MiB, and convert takes about 7 times that at its peak, "
+        f"12 MiB\n")
+
+
+def test_ctrl_c_ends_a_command_as_shells_count_it(tmp_path, capsys, monkeypatch):
+    """130, as 128 + SIGINT, and no traceback."""
+    _run_raising(monkeypatch, KeyboardInterrupt())
+    try:
+        code = main(["info", str(tmp_path / "take.wav")])
+    except KeyboardInterrupt:
+        code = "KeyboardInterrupt out of main()"
+    assert code == 130
+    assert capsys.readouterr().err == "kudio info: stopped\n"
+
+
 @pytest.mark.parametrize("argv", [["trim"], ["convert"], ["convert", "--trim-db", "30"]])
 def test_a_file_with_no_samples_is_not_written_out_again(tmp_path, capsys, argv):
     """convert_folder counts it as a failure, and one file is no different."""
@@ -792,7 +1074,8 @@ def test_a_file_with_no_samples_is_not_written_out_again(tmp_path, capsys, argv)
     _write(dst)
     before = dst.read_bytes()
     assert main([argv[0], str(src), str(dst)] + argv[1:]) == 2
-    assert capsys.readouterr().err == f"{src} holds no samples; nothing was written\n"
+    assert capsys.readouterr().err == (f"kudio {argv[0]}: {src} holds no samples; nothing "
+                                       f"was written\n")
     assert dst.read_bytes() == before
 
 
@@ -815,8 +1098,8 @@ def test_normalize_does_not_say_it_normalised_what_it_could_not(tmp_path, capsys
     warned, failed = said.err.splitlines()
     assert warned.startswith("warning: normalize_lufs(): the clip has no 400 ms block above "
                              "-70 LUFS")
-    assert failed == (f"{src} was not normalised and nothing was written; --peak scales it by "
-                      f"its peak instead")
+    assert failed == (f"kudio normalize: {src} was not normalised and nothing was written; "
+                      f"--peak scales it by its peak instead")
     assert main(["normalize", str(src), str(dst), "--peak", "0.5", "--subtype", "FLOAT"]) == 0
     assert dst.exists()
 
@@ -829,6 +1112,97 @@ def test_convert_says_it_could_not_normalise(tmp_path, capsys):
     said = capsys.readouterr()
     assert "it was not normalised" in said.err
     assert said.out == f"wrote {dst} (16000 Hz, FLOAT)\n"
+
+
+@pytest.mark.parametrize("command", [["convert"], ["normalize", "--peak", "0.5"]])
+def test_an_ogg_is_written_without_naming_a_subtype(tmp_path, capsys, command):
+    import soundfile as sf
+    src, dst = tmp_path / "in.wav", tmp_path / "out.ogg"
+    sf.write(str(src), 0.1 * np.sin(np.arange(16000) / 5), 16000)
+    assert main([command[0], str(src), str(dst), *command[1:]]) == 0
+    assert sf.info(str(dst)).subtype == "VORBIS"
+    if command == ["convert"]:
+        assert capsys.readouterr().out == f"wrote {dst} (16000 Hz, VORBIS)\n"
+
+
+@pytest.mark.parametrize("verbose", [[], ["-v"]])
+def test_an_error_exits_2_with_or_without_the_traceback(tmp_path, capsys, verbose):
+    missing = tmp_path / "missing.wav"
+    assert main([*verbose, "info", str(missing)]) == 2
+    err = capsys.readouterr().err
+    assert err.splitlines()[-1].startswith("kudio info: ") and str(missing) in err
+    assert ("Traceback (most recent call last)" in err) == bool(verbose)
+
+
+@pytest.mark.parametrize("page", ["cli.md", "cli.zh-TW.md"])
+def test_every_option_the_cli_page_names_is_one_its_command_has(page):
+    """The page named vad --labels, convert --peak and synth --subtype and
+    --rate, none of which there is."""
+    import argparse
+    path = pathlib.Path(__file__).resolve().parents[1] / "docs" / page
+    if not path.is_file():
+        pytest.skip("the docs are not beside the tests")
+    parser = build_parser()
+    commands = next(a for a in parser._actions
+                    if isinstance(a, argparse._SubParsersAction)).choices
+    everywhere = {o for a in parser._actions for o in a.option_strings}
+    missing = []
+    for section in re.split(r"^###? ", path.read_text(encoding="utf-8"), flags=re.M)[1:]:
+        name = section.split()[0]
+        if name not in commands:
+            continue
+        has = everywhere | {o for a in commands[name]._actions for o in a.option_strings}
+        # the examples run other commands too; what the prose says is this one's
+        prose = re.sub(r"```.*?```", "", section, flags=re.S)
+        missing += [f"{name} {option}" for option in
+                    sorted(set(re.findall(r"(?<![\w-])(--[a-z][a-z0-9-]*)", prose)))
+                    if option not in has]
+    assert not missing
+
+
+@pytest.mark.parametrize("command, option, kind", [
+    (["vad", "{take}", "--split-to", "{file}"], "--split-to", "file; it needs a folder"),
+    (["align", "{take}", "{take}", "--write-to", "{file}"], "--write-to",
+     "file; it needs a folder"),
+    (["pitch", "{take}", "--labels", "{folder}"], "--labels", "folder; it needs a file")])
+def test_an_output_of_the_wrong_kind_is_named_before_anything_is_done(
+        tmp_path, capsys, command, option, kind):
+    """The operating system's words came after the result had been printed,
+    and a folder given for --labels was said to be a matter of permission."""
+    import soundfile as sf
+    take, file, folder = tmp_path / "take.wav", tmp_path / "notes.txt", tmp_path / "labels"
+    t = np.arange(16000) / 16000
+    sf.write(str(take), 0.3 * np.sin(2 * np.pi * 150 * t) * (t > 0.3), 16000)
+    file.write_text("keep")
+    folder.mkdir()
+    argv = [a.format(take=take, file=file, folder=folder) for a in command]
+    assert main(argv) == 2
+    said = capsys.readouterr()
+    path = file if kind.startswith("file") else folder
+    assert said.out == ""
+    assert said.err == f"kudio {command[0]}: {option} {path} is a {kind}\n"
+    assert file.read_text() == "keep"
+
+
+def test_compare_exits_1_when_a_method_failed(tmp_path, capsys):
+    """Every method failing on a clip shorter than a frame came back as 0."""
+    import soundfile as sf
+    tiny, take = tmp_path / "tiny.wav", tmp_path / "take.wav"
+    sf.write(str(tiny), 0.1 * np.ones(100), 16000)
+    sf.write(str(take), 0.1 * np.random.default_rng(0).standard_normal(16000), 16000)
+    assert main(["compare", str(tiny), "--methods", "logmmse", "wiener"]) == 1
+    assert capsys.readouterr().out.count("failed: ") == 2
+    assert main(["compare", str(take), "--methods", "logmmse", "wiener"]) == 0
+
+
+def test_a_single_output_that_is_a_folder_is_said_to_be_one(tmp_path, capsys):
+    import soundfile as sf
+    take = tmp_path / "take.wav"
+    sf.write(str(take), 0.3 * np.sin(np.arange(16000) / 5), 16000)
+    (tmp_path / "adir").mkdir()
+    assert main(["normalize", str(take), str(tmp_path / "adir"), "--peak", "0.5"]) == 2
+    assert capsys.readouterr().err == (f"kudio normalize: Could not write audio file: "
+                                       f"{tmp_path / 'adir'} (it is a folder, not a file)\n")
 
 
 def test_loudness_tells_quiet_from_silent(tmp_path, capsys):
@@ -845,3 +1219,109 @@ def test_loudness_tells_quiet_from_silent(tmp_path, capsys):
     capsys.readouterr()
     assert main(["loudness", str(silent)]) == 0
     assert capsys.readouterr().out == "integrated      -inf LUFS — the file is digital silence\n"
+
+
+#: every argument of the commands that names a file or folder, given as '':
+#: the command line and the line it ends with, with exit status 2. An option
+#: is refused by the command, as `if args.write_to:` would take '' for an
+#: option left out; a file or folder that has to be given, by the call it goes to
+EMPTY_ARGUMENTS = [
+    (["info", ""], "kudio info: Could not read audio header: '' (the path is empty)"),
+    (["report", ""], "kudio report: Could not load audio file: '' (the path is empty)"),
+    (["loudness", ""], "kudio loudness: Could not load audio file: '' (the path is empty)"),
+    (["normalize", "", "o.wav", "--peak", "0.9"],
+     "kudio normalize: Could not load audio file: '' (the path is empty)"),
+    (["normalize", "a.wav", "", "--peak", "0.9"],
+     "kudio normalize: Could not write audio file: '' (the path is empty)"),
+    (["enhance", "", "o.wav"], "kudio enhance: Could not load audio file: '' (the path is empty)"),
+    (["enhance", "a.wav", ""],
+     "kudio enhance: Could not write audio file: '' (the path is empty)"),
+    (["enhance", "", "out", "--recursive"],
+     "kudio enhance: enhance_folder(): no audio files found in '' (the path is empty)"),
+    (["enhance", "clean", "", "--recursive"],
+     "kudio enhance: enhance_folder(): dst='' (the path is empty)"),
+    (["compare", ""], "kudio compare: Could not load audio file: '' (the path is empty)"),
+    (["compare", "a.wav", "--reference", ""],
+     "kudio compare: --reference '' (the path is empty)"),
+    (["compare", "a.wav", "--write-to", ""], "kudio compare: --write-to '' (the path is empty)"),
+    (["vad", ""], "kudio vad: Could not load audio file: '' (the path is empty)"),
+    (["vad", "a.wav", "--split-to", ""], "kudio vad: --split-to '' (the path is empty)"),
+    (["pitch", ""], "kudio pitch: Could not load audio file: '' (the path is empty)"),
+    (["pitch", "a.wav", "--labels", ""], "kudio pitch: --labels '' (the path is empty)"),
+    (["align", "", "a.wav"], "kudio align: Could not load audio file: '' (the path is empty)"),
+    (["align", "a.wav", ""], "kudio align: Could not load audio file: '' (the path is empty)"),
+    (["align", "a.wav", "a.wav", "--write-to", ""],
+     "kudio align: --write-to '' (the path is empty)"),
+    (["score", "", "--reference", "clean", "--metrics", "snr"],
+     "kudio score: score_dataset(): deg='' (the path is empty)"),
+    (["score", "clean", "--reference", ""], "kudio score: --reference '' (the path is empty)"),
+    (["score", "clean", "--reference", "clean", "--baseline", ""],
+     "kudio score: --baseline '' (the path is empty)"),
+    (["score", "clean", "--groups", ""], "kudio score: --groups '' (the path is empty)"),
+    (["score", "clean", "--per-item", ""], "kudio score: --per-item '' (the path is empty)"),
+    (["score", "clean", "--bib", ""], "kudio score: --bib '' (the path is empty)"),
+    (["room", ""], "kudio room: file '' (the path is empty)"),
+    (["room", "--make", ""], "kudio room: --make '' (the path is empty)"),
+    (["room", "a.wav", "--apply", ""], "kudio room: --apply '' (the path is empty)"),
+    (["channel", "", "o.wav", "--telephone"],
+     "kudio channel: Could not load audio file: '' (the path is empty)"),
+    (["channel", "a.wav", "", "--telephone"],
+     "kudio channel: Could not write audio file: '' (the path is empty)"),
+    (["convert", "", "o.wav"], "kudio convert: Could not load audio file: '' (the path is empty)"),
+    (["convert", "a.wav", ""],
+     "kudio convert: Could not write audio file: '' (the path is empty)"),
+    (["convert", "", "out", "--recursive"],
+     "kudio convert: convert_folder(): no audio files found in '' (the path is empty)"),
+    (["convert", "clean", "", "--recursive"],
+     "kudio convert: convert_folder(): dst='' (the path is empty)"),
+    (["synth", "--clean", "", "--noise", "noise", "--out", "mix"],
+     "kudio synth: --clean '' (the path is empty)"),
+    (["synth", "--clean", "clean", "--noise", "", "--out", "mix"],
+     "kudio synth: --noise '' (the path is empty)"),
+    (["synth", "--clean", "clean", "--noise", "noise", "--out", ""],
+     "kudio synth: --out '' (the path is empty)"),
+    (["synth", "--clean", "clean", "--noise", "noise", "--out", "mix", "--manifest", ""],
+     "kudio synth: --manifest '' (the path is empty)"),
+    (["trim", "", "o.wav"], "kudio trim: Could not load audio file: '' (the path is empty)"),
+    (["trim", "a.wav", ""], "kudio trim: Could not write audio file: '' (the path is empty)"),
+]
+
+
+@pytest.mark.parametrize("argv, said", EMPTY_ARGUMENTS,
+                         ids=[" ".join(a or "''" for a in argv) for argv, _ in EMPTY_ARGUMENTS])
+def test_a_path_argument_given_as_empty_is_refused(tmp_path, monkeypatch, capsys, argv, said):
+    """Before, enhance --recursive with dst '' wrote into the folder it ran in,
+    synth --out '' emptied ./mixed and wrote there, and every option given as
+    '' was passed over as one left out."""
+    for name in ("a.wav", "clean/c.wav", "noise/n.wav"):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        _write(tmp_path / name, seconds=2.0)
+    monkeypatch.chdir(tmp_path)
+    there = sorted(p.as_posix() for p in tmp_path.rglob("*"))
+    assert main(argv) == 2
+    assert capsys.readouterr().err.splitlines()[-1] == said
+    assert sorted(p.as_posix() for p in tmp_path.rglob("*")) == there
+
+
+# -- an output whose folder cannot be made --------------------------------------
+
+@pytest.mark.parametrize("args", [
+    ["pitch", "{take}", "--labels", "{notes}/voiced.txt"],
+    ["vad", "{take}", "--split-to", "{notes}/spans"],
+    ["align", "{take}", "{take}", "--write-to", "{notes}/al"],
+])
+def test_an_output_under_a_file_is_refused_before_anything_is_worked_out(tmp_path, capsys,
+                                                                         args):
+    """[WinError 183], after pitch and vad had printed what they found."""
+    sr = 16000
+    t = np.arange(2 * sr) / sr
+    y = 0.3 * sum(np.sin(2 * np.pi * 150 * k * t) / k for k in range(1, 9))
+    take = tmp_path / "take.wav"
+    wavfile.write(take, sr, (y * 32767 / np.max(np.abs(y))).astype(np.int16))
+    notes = tmp_path / "notes"
+    notes.write_text("keep me")
+    code = main([a.format(take=take, notes=notes) for a in args])
+    out, err = capsys.readouterr()
+    assert code == 2 and out == ""
+    assert f"{notes} is a file, not a folder" in err
+    assert notes.read_text() == "keep me"

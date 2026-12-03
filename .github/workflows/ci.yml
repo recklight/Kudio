@@ -9,6 +9,15 @@ on:
 jobs:
   test:
     runs-on: ${{ matrix.os }}
+    # bash on Windows too: PowerShell judges a run of two lines by the last
+    # one, so a failed pip upgrade would go by unseen. The Windows runner's
+    # code page is cp1252, and UTF-8 mode keeps a test that prints Chinese
+    # from failing on that rather than on kudio.
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: "1"
     strategy:
       fail-fast: false
       matrix:

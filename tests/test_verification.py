@@ -14,6 +14,7 @@ from fractions import Fraction
 import numpy as np
 import pytest
 
+from conftest import beside_a_thread_that_warns
 from kudio.core import verification as module
 from kudio.core.verification import DetCurve, det_curve, eer, min_dcf
 
@@ -755,3 +756,19 @@ def test_a_masked_array_with_masked_trials_is_refused(fn, side):
 def test_a_mask_with_nothing_masked_is_read_as_its_values():
     scores, labels = [0.9, 0.8, 0.1, 0.2], [1, 1, 0, 0]
     assert eer(np.ma.masked_array(scores), np.ma.masked_array(labels)) == eer(scores, labels)
+
+
+def test_c_primary_hears_no_other_threads_warnings():
+    """It listened for act_dcf's warnings with warnings.catch_warnings, which up
+    to Python 3.13 takes those of every thread: with another thread warning, a
+    sound list of 200 000 trials came back nan 19 times in 20, under the other
+    thread's message."""
+    rng = np.random.default_rng(6)
+    labels = rng.random(200_000) < 0.3
+    llrs = np.where(labels, rng.normal(2.0, 1.5, labels.size),
+                    rng.normal(-2.0, 1.5, labels.size))
+    alone = module.c_primary(llrs, labels)
+    results, given, reached = beside_a_thread_that_warns(
+        lambda: [module.c_primary(llrs, labels) for _ in range(40)])
+    assert results == [alone] * 40
+    assert given > 0 and reached == given

@@ -4,16 +4,6 @@
 with nothing beyond numpy. [`f0`][kudio.core.pitch.f0] tracks the pitch with
 pYIN and keeps the voiced/unvoiced decision beside it.
 
-| To | Use |
-|---|---|
-| find where somebody is talking, as `(start, end)` in seconds | [`vad`][kudio.core.vad.vad] |
-| cut each stretch of speech out as its own clip | [`vad_split`][kudio.core.vad.vad_split] |
-| drop everything before the first word and after the last | [`vad_trim`][kudio.core.vad.vad_trim] |
-| find the recordings in a folder with no speech in them | [`speech_ratio`][kudio.core.vad.speech_ratio] |
-| mark each spectrogram frame as speech or not | [`vad_frames`][kudio.core.vad.vad_frames] |
-| track the pitch, and where there is one | [`f0`][kudio.core.pitch.f0], a [`PitchTrack`][kudio.core.pitch.PitchTrack] |
-| open either result in an editor | [`Label`][kudio.core.dataset.Label], [`save_labels`][kudio.core.dataset.save_labels] |
-
 The examples run on three files this block makes. Run it in an empty folder.
 
 ??? example "The recording used on this page"
@@ -62,6 +52,23 @@ The examples run on three files this block makes. Run it in an empty folder.
     kudio.save_wave("empty.wav", clatter + fan, sr)       # nobody talking
     ```
 
+## When to use it
+
+| To | Use |
+|---|---|
+| find where somebody is talking, as `(start, end)` in seconds | [`vad`][kudio.core.vad.vad] |
+| cut each stretch of speech out as its own clip | [`vad_split`][kudio.core.vad.vad_split] |
+| drop everything before the first word and after the last | [`vad_trim`][kudio.core.vad.vad_trim] |
+| find the recordings in a folder with no speech in them | [`speech_ratio`][kudio.core.vad.speech_ratio] |
+| mark each spectrogram frame as speech or not | [`vad_frames`][kudio.core.vad.vad_frames] |
+| track the pitch, and where there is one | [`f0`][kudio.core.pitch.f0], a [`PitchTrack`][kudio.core.pitch.PitchTrack] |
+| open either result in an editor | [`Label`][kudio.core.dataset.Label], [`save_labels`][kudio.core.dataset.save_labels] |
+
+Silence around a studio take that holds no speech, or sounds that are not
+speech in a quiet room, are cut by level on
+[Editing and effects](editing.md#trimming-and-splitting-on-silence);
+[Pick a page by the job](index.md#pick-a-page-by-the-job) lists every page.
+
 ## Where somebody is talking
 
 ```python
@@ -74,7 +81,7 @@ for name in ("quiet.wav", "fan.wav"):
 
 ```text
 quiet.wav [(0.73, 1.67), (2.94, 4.04), (4.53, 5.47)] 4 parts
-fan.wav   [(0.77, 1.64), (2.99, 4.01), (4.64, 5.36)] 1 parts
+fan.wav   [(0.77, 1.64), (2.98, 4.01), (4.64, 5.36)] 1 parts
 ```
 
 [`vad`][kudio.core.vad.vad] returns `(start, end)` pairs in seconds, an empty
@@ -103,17 +110,18 @@ for name in ("empty.wav", "fan.wav", "quiet.wav"):
 ```text
 12320 85760 4.59
 empty.wav    0%
-fan.wav     43%
+fan.wav     44%
 quiet.wav   50%
 ```
 
 [`vad_split`][kudio.core.vad.vad_split] returns the spans as waveforms,
 [`vad_trim`][kudio.core.vad.vad_trim] keeps first speech to last as
 `(clip, (start, end))` in samples, and [`speech_ratio`][kudio.core.vad.speech_ratio]
-gives the share of speech. With no speech, `vad_trim` returns the clip untouched
-and logs it at INFO. `empty.wav` holds a clatter louder than any word and still
+gives the share of speech. `empty.wav` holds a clatter louder than any word and still
 reads 0 %. `vad` takes its noise floor from the file, so run these on whole
-recordings: a clip already cut to the words is its own floor. `kudio vad
+recordings: a clip already cut to the words is its own floor and finds less of
+the speech, and one with no pause at all finds none and says so in a warning
+([How vad decides](#how-vad-decides)). `kudio vad
 fan.wav --split-to spans/` does the same from a shell and exits 1 when there is
 no speech.
 
@@ -138,7 +146,8 @@ defaults; pass the same `hop_length`, `n_fft` or `center` if you change them.
 
 ## How vad decides
 
-[`vad`][kudio.core.vad.vad] looks at 30 ms frames every 10 ms. A frame has to
+[`vad`][kudio.core.vad.vad] looks at 30 ms frames every 10 ms, each with its own
+mean taken out, so a DC offset does not count as level. A frame has to
 sit [`THRESHOLD_DB`][kudio.core.vad.THRESHOLD_DB] (8 dB) above the noise floor,
 the 15th percentile of the frame levels, and no more than
 [`FLOOR_REL_DB`][kudio.core.vad.FLOOR_REL_DB] (45 dB) under the loudest frame.
@@ -152,7 +161,7 @@ passed, for fricatives. Gaps up to `min_silence` are bridged, spans shorter than
 
 | Argument | Default | Change it when |
 |---|---|---|
-| `threshold_db` | 8.0 dB | a quiet talker is missed (lower it), or a noisy room leaks in (raise it) |
+| `threshold_db` | 8.0 dB | a quiet talker is missed (lower it), or a noisy room leaks in (raise it); `-inf` judges each frame on the flatness test alone |
 | `flatness_max` | 0.40 | the audio is not speech (1.0 switches the test off) |
 | `min_speech` | 0.10 s | clicks and knocks come through as short spans (raise it) |
 | `min_silence` | 0.15 s | words split at their stops (raise it), or separate phrases merge (lower it) |
@@ -164,7 +173,9 @@ than about 85 % of it is taken for speech, so cut the file where the background
 changes; noise that fills only part of the spectrum, a rumble below 500 Hz or a
 hiss above 3.5 kHz, passes the flatness test; broadband noise right next to a
 word joins it; and a clip needs something quieter than the speech in 15 % of its
-frames. A multichannel array raises [`FeatureError`][kudio.exceptions.FeatureError].
+frames. One without, a held vowel or speech cut to the words, gives no speech
+and a warning. `threshold_db=-inf` then finds it, and finds a steady hum or fan
+as well, which the flatness test takes for harmonic too.
 
 ## Pitch with f0
 
@@ -209,25 +220,30 @@ median 499.4 Hz  ·  499.4-499.4 Hz (0.0 semitones)  ·  100% voiced
 ```
 
 The first line is an octave low, and a median sitting on `fmin` is the other
-sign to look for; set `fmin` and `fmax` for singing or a child's voice. An
-`fmin` not between 0 and `fmax`, an `fmax` above Nyquist and a `frame_length`
-shorter than `2 * floor(sr / fmin) + 2` raise `FeatureError`. Left out,
-`frame_length` is 2048, or 4096 at 88.2 and 96 kHz.
+sign to look for; set `fmin` and `fmax` for singing or a child's voice. Left
+out, `frame_length` is 2048, or 4096 at 88.2 and 96 kHz; the settings `f0`
+refuses are under [Limits and errors](#limits-and-errors).
 
 `print(track)` shows the median and the 5th to 95th percentile range, which one
 octave error cannot move; [`summary()`][kudio.core.pitch.PitchTrack.summary]
-gives them as a dict. pYIN's voicing does not look at level, so to keep only the
-pitch inside the speech, combine it with `vad_frames` at the track's hop:
+gives them as a dict. pYIN's voicing does not look at level, and it judges a
+frame on all of its window, 128 ms at the default 2048 samples and 16 kHz: a
+pause shorter than that, digital silence included, comes back voiced. Of 100 ms
+of silence in a steady tone all ten frames are voiced, and librosa's pYIN gives
+the same frames. To keep only the pitch inside the speech, combine it with
+`vad_frames` at the track's hop:
 `track.f0[track.voiced & kudio.vad_frames(y, sr, hop_length=track.hop_length)]`.
 
 ## Labels: opening the result in an editor
 
 ```python
+from pathlib import Path
+
 speech = [kudio.Label(a, b, f"speech {n}")
           for n, (a, b) in enumerate(kudio.vad(y, sr), 1)]
 kudio.save_labels("fan.txt", speech)
 kudio.save_labels("fan.voiced.txt", track.to_labels())
-print(open("fan.voiced.txt").read())
+print(Path("fan.voiced.txt").read_text())
 ```
 
 ```text
@@ -243,5 +259,24 @@ shorter than 0.05 s (`min_seconds`). Reading a corrected track back is on
 [Editing and effects](editing.md). `kudio pitch fan.wav --segments --labels
 fan.voiced.txt` prints the summary and the voiced spans, writes the label track,
 and exits 1 when nothing is voiced.
+
+## Limits and errors
+
+| Function | Refuses | Goes on |
+|---|---|---|
+| [`vad`][kudio.core.vad.vad], [`vad_split`][kudio.core.vad.vad_split], [`vad_trim`][kudio.core.vad.vad_trim], [`speech_ratio`][kudio.core.vad.speech_ratio], [`vad_frames`][kudio.core.vad.vad_frames] | two channels, NaN or inf, samples so large that the power of a frame is past what float64 holds, a rate that is not a positive number, a `band` that is not `0 <= low < high <= sr / 2` ([`FeatureError`][kudio.exceptions.FeatureError]) | a clip with no speech, empty or too short included, gives an empty list and a ratio of 0; `vad_trim` returns it as it was and logs that at INFO. A clip with no quiet part to take a floor from gives the same, with a warning |
+| [`f0`][kudio.core.pitch.f0] | two channels, NaN or inf, samples past 3.4e38, which float32, the type it works in, cannot hold; an `fmin` not between 0 and `fmax`, an `fmax` above Nyquist, a `frame_length` shorter than `2 * floor(sr / fmin) + 2` (`FeatureError`) | a clip shorter than two periods of `fmin` is tracked, with a warning that says which pitches it cannot tell; silence longer than the window comes back unvoiced, and a shorter pause, digital silence included, voiced |
+| [`save_labels`][kudio.core.dataset.save_labels] | a label that ends before it starts (`ValueError`); something that is not a `kudio.Label` (`TypeError`) | |
+
+## Further reading
+
+- [Editing and effects](editing.md#cutting-at-labels): reading a corrected
+  label track back, and cutting a recording at it.
+- [Recognizers, verifiers and pitch trackers](task-metrics.md#pitch-trackers-gpe-vde-ffe-fpe-and-the-rmse-in-cents):
+  an F0 track scored against a reference track.
+- [`kudio vad`](../cli.md#vad) and [`kudio pitch`](../cli.md#pitch): the same
+  from a shell.
+- [Speech activity and pitch](../reference/speech.md) in the API reference:
+  every parameter.
 
 [^pyin]: M. Mauch and S. Dixon, "pYIN: A fundamental frequency estimator using probabilistic threshold distributions", Proc. ICASSP 2014, pp. 659-663, doi:10.1109/ICASSP.2014.6853678.

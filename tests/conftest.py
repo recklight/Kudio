@@ -3,7 +3,6 @@ import os
 
 import numpy as np
 import pytest
-from scipy.io import wavfile
 
 SR = 16000
 
@@ -19,10 +18,44 @@ def write_wav(path, wave: np.ndarray, sr: int = SR) -> None:
     Not ``(wave * iinfo(int16).max).astype(int16)``: the shared noise fixture
     peaks at 1.207, so that cast would flip the sign of twelve of its samples,
     and every test that mixed against it would be mixing against clicks it did
-    not ask for.
+    not ask for. It is clipped here, as the 16-bit file clips it, rather
+    than said in a warning by every test that writes it.
     """
     from kudio import save_wave
+    if np.issubdtype(np.asarray(wave).dtype, np.floating):
+        wave = np.clip(wave, -1.0, 1.0)
     save_wave(path, wave, sr)
+
+
+def beside_a_thread_that_warns(run):
+    """*run*() on this thread while another one calls kudio.snr on a pair under
+    one step of 16-bit audio, which warns every time: *run*'s result, how many
+    warnings the other thread gave, and how many of them reached the filters.
+    Up to Python 3.13 warnings.catch_warnings swaps the warning machinery of
+    the whole process, so a block of it inside *run* takes some of them."""
+    import threading
+    import warnings
+
+    import kudio
+    quiet = (3e-6 * np.sin(2 * np.pi * 220 * np.arange(16000) / 16000)).astype(np.float32)
+    stop, given = threading.Event(), [0]
+
+    def other():
+        while not stop.is_set():
+            kudio.snr(quiet, 1.1 * quiet)
+            given[0] += 1
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        thread = threading.Thread(target=other)
+        thread.start()
+        try:
+            result = run()
+        finally:
+            stop.set()
+            thread.join()
+    reached = [w for w in caught if str(w.message).startswith("snr(): ref and deg peak")]
+    return result, given[0], len(reached)
 
 
 def make_speech(sr: int = SR, seconds: float = 6.0, seed: int = 0) -> np.ndarray:
@@ -42,8 +75,109 @@ def make_speech(sr: int = SR, seconds: float = 6.0, seed: int = 0) -> np.ndarray
         return (harmonics * envelope / 6).astype(np.float32)
 
     y[sr:2 * sr] += burst(sr, 120.0)
-    y[int(3.5 * sr):int(4.8 * sr)] += burst(int(1.3 * sr), 150.0)
+    # a burst as long as its slice: at 11025 Hz int(4.8 sr) - int(3.5 sr) is
+    # 14333 samples, and int(1.3 sr) 14332
+    start, stop = int(3.5 * sr), int(4.8 * sr)
+    y[start:stop] += burst(stop - start, 150.0)
     return y
+
+
+#: float64 samples past float32's largest, and past the root of float64's,
+#: where a sum of their squares is inf
+FAR = (1e39, 1e40, 1e155, 1e200)
+
+
+def _numbers(value):
+    """Every number in *value*, a result of any shape, in one float64 array."""
+    out = []
+
+    def walk(v):
+        if isinstance(v, dict):
+            for key in sorted(v, key=str):
+                walk(v[key])
+        elif isinstance(v, (list, tuple)):
+            for item in v:
+                walk(item)
+        elif isinstance(v, np.ndarray):
+            if v.dtype.kind in 'fiub':
+                out.extend(v.astype(float).ravel().tolist())
+            elif v.dtype.kind == 'c':
+                out.extend(np.abs(v).astype(float).ravel().tolist())
+        elif isinstance(v, (bool, int, float, np.bool_, np.integer, np.floating)):
+            out.append(float(v))
+        elif hasattr(v, '_asdict'):
+            walk(v._asdict())
+        elif hasattr(v, '__dict__') and not isinstance(v, type):
+            walk(vars(v))
+    walk(value)
+    return np.array(out, dtype=float)
+
+
+def _close(a, b, rel, abs_):
+    with np.errstate(over='ignore', invalid='ignore'):
+        return np.isclose(a, b, rtol=rel, atol=abs_, equal_nan=True)
+
+
+def _run(call, scale):
+    import warnings
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        try:
+            return call(scale), None, caught
+        except Exception as e:      # noqa: BLE001 -- judged below
+            return None, e, caught
+
+
+def far_past_full_scale(name, call, metric=False):
+    """What is wrong with *call* given samples :data:`FAR` past full scale,
+    one line a level; *call* takes the level.
+
+    A refusal starts with *name* (or a method of it), says how high the
+    samples go and calls them neither NaN nor inf. A result holds no inf or
+    NaN that the clip at its own level does not, gives numpy no warning, and
+    has each number go with the level as it goes from 0.5 to 1 to 1e6: the
+    same, times the level, or that many dB up. A metric may score nan with
+    a warning of its own that the pair is too loud.
+    """
+    import math
+    import re
+    levels = [_run(call, s) for s in (0.5, 1.0, 1e6)]
+    assert all(e is None for _, e, _ in levels), [e for _, e, _ in levels]
+    half, one, million = (_numbers(v) for v, _, _ in levels)
+    rules = {'same': lambda r, s: r, 'times': lambda r, s: r * s,
+             'dB': lambda r, s: r + 20 * math.log10(s)}
+    kind = np.full(one.shape, '', dtype=object)
+    if half.shape == one.shape == million.shape:
+        for rule, at in rules.items():
+            kind[(kind == '') & np.isfinite(one) & _close(half, at(one, 0.5), 1e-6, 1e-9)
+                 & _close(million, at(one, 1e6), 1e-5, 1e-6)] = rule
+    wrong = []
+    for scale in FAR:
+        value, error, said = _run(call, scale)
+        if error is not None:
+            text = str(error)
+            if not (re.match(re.escape(name) + r"(\.\w+)?\(", text) and 'go as high as' in text
+                    and not re.search(r"\b(NaN|inf|not finite)\b", text)):
+                wrong.append(f"{scale:g}: {type(error).__name__}: {text}")
+            continue
+        got = _numbers(value)
+        if got.shape != one.shape:
+            wrong.append(f"{scale:g}: {got.size} numbers, {one.size} at full scale")
+            continue
+        broken = ~np.isfinite(got) & np.isfinite(one)
+        if metric and broken.any() and any(
+                w.category is UserWarning and 'too loud' in str(w.message) for w in said):
+            continue
+        with np.errstate(over='ignore'):
+            want = np.full(got.shape, np.nan)
+            for rule, at in rules.items():
+                want = np.where(kind == rule, at(one, scale), want)
+        off = (kind != '') & ~_close(got, want, 1e-4, 1e-6)
+        numpy_said = [str(w.message) for w in said if w.category is RuntimeWarning]
+        if broken.any() or off.any() or numpy_said:
+            wrong.append(f"{scale:g}: {int(broken.sum())} inf or NaN, {int(off.sum())} of "
+                         f"{got.size} off; numpy: {numpy_said[:2]}")
+    return wrong
 
 
 def pytest_sessionstart(session):

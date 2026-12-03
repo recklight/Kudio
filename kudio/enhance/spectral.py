@@ -63,10 +63,14 @@ measure. At 5 dB SNR, `logmmse` gained +7.1 dB on the clip with pauses and
 leading second of room tone beats anything adaptive: +9.5 dB against +2.2 for
 `mcra`.
 
->>> clean = kudio.spectral_enhance(y, sr)                    # logmmse
->>> clean = kudio.spectral_enhance(y, sr, method='omlsa', noise='quantile')
->>> for r in kudio.compare_enhancers(y, sr, reference=truth):
-...     print(r.method, r.si_sdr_db)
+>>> t = np.arange(32000) / 16000
+>>> voice = sum(np.sin(2 * np.pi * 150 * k * t) / k for k in range(1, 12)) / 4
+>>> voice = voice * (np.sin(2 * np.pi * 2 * t) > 0)       # syllables and pauses
+>>> noisy = voice + 0.1 * np.random.default_rng(0).standard_normal(t.size)
+>>> clean = kudio.spectral_enhance(noisy, 16000)                # logmmse
+>>> clean = kudio.spectral_enhance(noisy, 16000, method='omlsa', noise='quantile')
+>>> round(kudio.si_sdr(voice, noisy), 1), round(kudio.si_sdr(voice, clean), 1)
+(3.9, 11.6)
 """
 from __future__ import annotations
 
@@ -79,10 +83,11 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
+from kudio._paths import PATHS, given_path
 from kudio._numbers import count, flag, real, within
-from kudio._samples import as_float, finite, one_channel
+from kudio._samples import as_float, finite, fits, one_channel
 from kudio.core._framing import convolve_same
-from kudio.core._policy import sample_rate
+from kudio.core._policy import called_as, sample_rate
 from kudio.core.io import ConvertResult, PathLike
 from kudio.exceptions import FeatureError
 
@@ -111,7 +116,16 @@ CUSTOM_NOISE = 'own'
 
 @dataclass(frozen=True)
 class Param:
-    """One tunable knob, described well enough to build a control from it."""
+    """One tunable knob, described well enough to build a control from it.
+
+    ``name`` is the keyword it goes by, ``label`` what a control shows,
+    ``default``, ``low`` and ``high`` its value and range, ``step`` and
+    ``decimals`` how a spin box moves and shows it, ``suffix`` its unit as
+    shown (``' dB'``), and ``help`` a sentence for a tooltip.
+
+    >>> kudio.METHODS["omlsa"].params[-1].name, kudio.METHODS["omlsa"].params[-1].high
+    ('q', 0.95)
+    """
     name: str
     label: str
     default: float
@@ -125,15 +139,29 @@ class Param:
 
 @dataclass(frozen=True)
 class Method:
-    """An enhancement method: what it is, and what it lets you turn."""
+    """An enhancement method: what it is, and what it lets you turn.
+
+    ``name`` is what :func:`spectral_enhance` takes, ``label`` what a GUI
+    shows, ``summary`` a sentence on what it does, ``params`` its
+    :class:`Param` entries, and ``reference`` the work it comes from, empty
+    for a method without one.
+
+    >>> m = kudio.METHODS["omlsa"]
+    >>> m.label, [p.name for p in m.params]
+    ('OM-LSA', ['alpha', 'gain_floor_db', 'q'])
+    """
     name: str
     label: str
     summary: str
     params: Tuple[Param, ...] = ()
-    #: cited source, for the ones that have one
     reference: str = ""
 
     def defaults(self) -> Dict[str, float]:
+        """Each parameter's default, by name.
+
+        >>> kudio.METHODS["omlsa"].defaults()
+        {'alpha': 0.98, 'gain_floor_db': -25.0, 'q': 0.3}
+        """
         return {p.name: p.default for p in self.params}
 
 
@@ -246,7 +274,17 @@ class NoiseTracker:
     rule lives here once, and the offline path is a loop over it.
 
     ``quantile`` is the exception and is deliberately not a tracker: it needs
-    to see the future.
+    to see the future. :func:`make_noise_tracker` makes one by name.
+
+    >>> t = np.arange(32000) / 16000
+    >>> voice = sum(np.sin(2 * np.pi * 150 * k * t) / k for k in range(1, 12)) / 4
+    >>> voice = voice * (np.sin(2 * np.pi * 2 * t) > 0)       # syllables and pauses
+    >>> noisy = voice + 0.1 * np.random.default_rng(0).standard_normal(t.size)
+    >>> power = np.abs(kudio.STFT().analyse(noisy)) ** 2
+    >>> tracker = kudio.make_noise_tracker("mcra")
+    >>> noise = [tracker.update(frame) for frame in power]
+    >>> len(noise), noise[0].shape
+    (126, (257,))
     """
     #: can this run on audio that has not finished arriving?
     streamable = True
@@ -259,6 +297,9 @@ class NoiseTracker:
         refusing anything else. Checking it here as well made a frame of either 8 %
         slower. A NaN given straight to it stays in the estimate until
         :meth:`reset`.
+
+        :param power: one frame's power spectrum, ``(bins,)``.
+        :returns: the noise power spectrum for that frame, ``(bins,)``.
         """
         raise NotImplementedError
 
@@ -358,39 +399,56 @@ _TRACKERS = {'mcra': _MCRATracker, 'initial': _InitialTracker,
 def make_noise_tracker(method: str = 'mcra', **kwargs) -> NoiseTracker:
     """A stateful tracker for *method*.
 
+    :param method: ``'mcra'``, the default, ``'initial'`` or ``'minimum'``.
+    :param kwargs: the estimator's settings, as :data:`NOISE_ESTIMATORS` lists
+        them.
+    :returns: a :class:`NoiseTracker`, fed one frame at a time.
+
+    >>> kudio.make_noise_tracker("mcra", window=100).update(np.ones(257)).shape
+    (257,)
+
     :raises FeatureError: for ``quantile``, which is not a tracker — it is a
         statistic over the whole file, and there is no honest way to compute it
         one frame at a time.
     """
     if method not in NOISE_ESTIMATORS:
         raise FeatureError(
-            f"unknown noise estimator {method!r}. "
+            f"make_noise_tracker(): unknown noise estimator {method!r}. "
             f"Choose from {', '.join(sorted(NOISE_ESTIMATORS))}")
     if method == 'quantile':
         raise FeatureError(
-            "'quantile' takes a low quantile over the whole file, so it cannot "
-            "run on audio that has not finished arriving. Use 'mcra' (adaptive) "
+            "make_noise_tracker(): 'quantile' takes a low quantile over the whole file, "
+            "so it cannot run on audio that has not finished arriving. Use 'mcra' (adaptive) "
             "or 'initial' (assumes the opening is room tone) for streaming.")
     cls = _TRACKERS[method]
-    _check_noise_kwargs(method, kwargs, cls)
+    _check_noise_kwargs(method, kwargs, cls, 'make_noise_tracker')
     return cls(**kwargs)
 
 
-def _check_noise(method: str, kwargs: dict) -> None:
+def _check_noise(method: str, kwargs: dict, where: str = 'estimate_noise_psd',
+                 given: str = '') -> None:
     """Everything :func:`estimate_noise_psd` refuses before it looks at the
     audio: an unknown estimator, a key it does not take, a quantile outside
-    0 to 1. :func:`enhance_folder` calls it once, before the first file."""
+    0 to 1. :func:`enhance_folder` calls it once, before the first file, and
+    :func:`spectral_enhance` and :class:`StreamEnhancer` before the first
+    frame, with *given* the name of the dict the settings came in."""
     if method not in NOISE_ESTIMATORS:
         raise FeatureError(
-            f"unknown noise estimator {method!r}. "
+            f"{where}(): unknown noise estimator {method!r}. "
             f"Choose from {', '.join(sorted(NOISE_ESTIMATORS))}")
     if method == 'quantile':
-        _check_noise_kwargs(method, kwargs)
+        _check_noise_kwargs(method, kwargs, None, where, given)
         q = kwargs.get('quantile', 0.15)
         if real(q) is None or not 0.0 < real(q) < 1.0:
-            raise FeatureError(f"quantile must be between 0 and 1, got {q!r}")
+            raise FeatureError(f"{where}(): {_key('quantile', given)} must be between 0 "
+                               f"and 1, got {q!r}")
     else:
-        _check_noise_kwargs(method, kwargs, _TRACKERS[method])
+        _check_noise_kwargs(method, kwargs, _TRACKERS[method], where, given)
+
+
+def _key(name: str, given: str) -> str:
+    """*name* as the caller wrote it: noise_kwargs['window'], or window."""
+    return f"{given}[{name!r}]" if given else name
 
 
 #: what the estimators' settings can be. Past it the estimate is none, and what is
@@ -401,24 +459,24 @@ _NOISE_RANGES = {'ass': dict(low=0, high=1), 'ad': dict(low=0, high=1),
                  'delta': dict(above=0), 'bias': dict(above=0)}
 
 
-def _check_noise_kwargs(method: str, kwargs: dict, cls=None) -> None:
+def _check_noise_kwargs(method: str, kwargs: dict, cls=None,
+                       where: str = 'estimate_noise_psd', given: str = '') -> None:
     """Refuse a noise_kwargs key the estimator does not take, by its public
     name: a bare TypeError would name the private class behind it. And a
-    value that is none."""
+    value that is none, in the name of *where* and as *given* holds it."""
     import inspect
     takes = (['quantile'] if cls is None else
              [p for p in inspect.signature(cls.__init__).parameters if p != 'self'])
     unknown = set(kwargs) - set(takes)
     if unknown:
         raise FeatureError(
-            f"noise estimator {method!r} does not take "
+            f"{where}(): noise estimator {method!r} does not take "
             f"{', '.join(sorted(unknown))}. It takes: {', '.join(takes)}")
     for name, value in kwargs.items():
         if name in _NOISE_COUNTS:
-            count(value, name, f"noise estimator {method!r}", FeatureError, ' of frames')
+            count(value, _key(name, given), where, FeatureError, ' of frames')
         elif name in _NOISE_RANGES:
-            within(value, name, f"noise estimator {method!r}", FeatureError,
-                   **_NOISE_RANGES[name])
+            within(value, _key(name, given), where, FeatureError, **_NOISE_RANGES[name])
 
 
 def estimate_noise_psd(power: np.ndarray, method: str = 'mcra',
@@ -429,14 +487,26 @@ def estimate_noise_psd(power: np.ndarray, method: str = 'mcra',
     lever as the gain rule, because a gain rule can only be as good as the
     noise it is told about.
 
+    :param power: ``(frames, bins)``, the squared magnitude of an STFT.
+    :param method: one of :data:`NOISE_ESTIMATORS`, ``'mcra'`` by default.
+    :param kwargs: the estimator's settings.
+    :returns: ``(frames, bins)``, the noise power in each.
     :raises FeatureError: for anything but real, finite power of 0 or more in
         two dimensions, an unknown method and a setting it does not take or that
         is out of its range.
+
+    >>> t = np.arange(32000) / 16000
+    >>> voice = sum(np.sin(2 * np.pi * 150 * k * t) / k for k in range(1, 12)) / 4
+    >>> voice = voice * (np.sin(2 * np.pi * 2 * t) > 0)       # syllables and pauses
+    >>> noisy = voice + 0.1 * np.random.default_rng(0).standard_normal(t.size)
+    >>> power = np.abs(kudio.STFT().analyse(noisy)) ** 2
+    >>> kudio.estimate_noise_psd(power, "quantile").shape
+    (126, 257)
     """
     _check_noise(method, kwargs)
     power = finite(np.asarray(power), 'estimate_noise_psd', FeatureError)
     if power.ndim != 2 or not power.size:
-        raise FeatureError(f"estimate_noise_psd() takes a power spectrogram (frames, bins), got "
+        raise FeatureError(f"estimate_noise_psd(): takes a power spectrogram (frames, bins), got "
                            f"shape {power.shape}")
     below = int(np.count_nonzero(power < 0))
     if below:
@@ -468,15 +538,42 @@ class DecisionDirected:
     posteriori SNR, the smoothing, the feedback of the previous frame's
     estimate — is identical, and is why they can be compared at all. It is also
     already recursive, which is what makes those four streamable for free.
+
+    :param alpha: the weight of the fed-back estimate against this frame's,
+        held to the 0.5 to 0.999 :func:`spectral_enhance` takes. Past 1 or
+        under 0 the two are no longer averaged at all.
+    :param gain_fn: ``gain_fn(xi, gamma) -> gain``, the a priori and a
+        posteriori SNR in, the gain out.
+    :raises FeatureError: for an *alpha* outside that range, and a *gain_fn*
+        that cannot be called.
+
+    >>> wiener = kudio.DecisionDirected(lambda xi, gamma: xi / (1 + xi))
+    >>> gains = wiener.update(np.full(257, 4.0), np.ones(257))   # power, noise
+    >>> gains.shape, bool(gains.max() <= 1)
+    ((257,), True)
     """
 
     def __init__(self, gain_fn, alpha: float = 0.98):
-        self.gain_fn, self.alpha = gain_fn, alpha
+        if not callable(gain_fn):
+            # a name, 'wiener', was taken and called at the first update()
+            raise FeatureError(f"DecisionDirected(): gain_fn is a function, "
+                               f"gain_fn(xi, gamma) -> gain, got {type(gain_fn).__name__} "
+                               f"{gain_fn!r:.40}; make_gain_rule() takes a method's name")
+        value = real(alpha)
+        if value is None or not _ALPHA.low <= value <= _ALPHA.high:
+            raise FeatureError(f"DecisionDirected(): alpha={alpha!r} is outside "
+                               f"{_ALPHA.low:g} to {_ALPHA.high:g}")
+        self.gain_fn, self.alpha = gain_fn, value
         self._previous = None             # |A(k, l-1)|^2, the fed-back estimate
 
     def update(self, power: np.ndarray, noise: np.ndarray) -> np.ndarray:
         """This frame's gains, from its power and the noise in it, both taken as
-        they come, as :meth:`NoiseTracker.update` takes its frame."""
+        they come, as :meth:`NoiseTracker.update` takes its frame.
+
+        :param power: the frame's power spectrum, ``(bins,)``.
+        :param noise: the noise power in it, ``(bins,)``.
+        :returns: a gain for each bin, ``(bins,)``.
+        """
         gamma = np.minimum(power / noise, _GAMMA_MAX)
         instant = np.maximum(gamma - 1.0, 0.0)
         if self._previous is None:
@@ -511,14 +608,19 @@ def _gain_mmse_stsa(xi, gamma):
 
     ``exp(-v/2) I_n(v/2)`` overflows on its own for large v, so it is evaluated
     through `scipy.special.ive`, which is exactly that product. As v grows the
-    whole thing tends to the Wiener gain.
+    whole thing tends to the Wiener gain, ``xi / (1 + xi)``, as Ephraim and
+    Malah note of a high SNR, and from v = 500 on that gain is taken in its
+    place. It is not the same there: the formula stays 1/(4 gamma) above it,
+    5e-4 at v = 500 with gamma = 1 + xi (0.004 dB), so the gain steps down by
+    that much where one gives way to the other. The formula itself is finite
+    well past it, to v = 1e6 at least.
     """
     from scipy.special import ive
     v = np.minimum(xi / (1.0 + xi) * gamma, 700.0)
     half = v / 2.0
     gain = (np.sqrt(np.pi) / 2.0) * (np.sqrt(v) / np.maximum(gamma, _EPS)) * \
         ((1.0 + v) * ive(0, half) + v * ive(1, half))
-    # the series is numerically hopeless for very large v; it is Wiener there
+    # Wiener from v = 500, which the formula tends to, 1/(4 gamma) under it
     return np.where(np.isfinite(gain) & (v < 500.0), gain, xi / (1.0 + xi))
 
 
@@ -630,18 +732,54 @@ def _spectral_gate_gains(power: np.ndarray, noise: np.ndarray, *,
 RECURSIVE_METHODS = ('wiener', 'mmse_stsa', 'logmmse', 'omlsa')
 
 
+def _settings(value: Any, name: str, where: str) -> dict:
+    """*value*, settings by name, as a dict; {} for None. A string or a list of
+    pairs got as far as Python's ``argument after ** must be a mapping``."""
+    from collections.abc import Mapping
+    if value is None:
+        return {}
+    if not isinstance(value, Mapping):
+        raise FeatureError(f"{where}(): {name} is a dict of settings by name, got "
+                           f"{type(value).__name__} {value!r:.60}")
+    return dict(value)
+
+
 def make_gain_rule(method: str, settings: Optional[dict] = None
                    ) -> Callable[[np.ndarray, np.ndarray], np.ndarray]:
     """The per-frame gain function for one of :data:`RECURSIVE_METHODS`.
 
     Exposed so the streaming enhancer resolves a method name the same way the
     offline one does, instead of keeping its own mapping to fall out of step.
+
+    :param method: one of ``'wiener'``, ``'mmse_stsa'``, ``'logmmse'`` or
+        ``'omlsa'``.
+    :returns: ``rule(power, noise) -> gains``, carrying its state from frame
+        to frame.
+    :param settings: the method's parameters, as :func:`spectral_enhance`
+        takes them, the rest from ``METHODS[method]``.
+    :raises FeatureError: for a method with no per-frame rule, and for a
+        setting the method does not take or outside the range
+        ``METHODS[method]`` gives it, as :func:`spectral_enhance` refuses
+        them: ``gain_floor`` for ``gain_floor_db`` was dropped without a word,
+        and ``q=-1`` gave gains up to 2.1.
+
+    >>> rule = kudio.make_gain_rule("wiener", {"alpha": 0.95})
+    >>> rule(np.full(257, 4.0), np.ones(257)).shape
+    (257,)
     """
     if method not in RECURSIVE_METHODS:
         raise FeatureError(
-            f"{method!r} is not a per-frame gain rule. "
+            f"make_gain_rule(): {method!r} is not a per-frame gain rule. "
             f"Choose from {', '.join(RECURSIVE_METHODS)}")
-    settings = {**METHODS[method].defaults(), **(settings or {})}
+    settings = _settings(settings, 'settings', 'make_gain_rule')
+    defaults = METHODS[method].defaults()
+    unknown = set(settings or {}) - set(defaults)
+    if unknown:
+        raise FeatureError(
+            f"make_gain_rule(): {method!r} does not take {', '.join(sorted(unknown))}. "
+            f"It takes: {', '.join(sorted(defaults))}")
+    settings = {**defaults, **(settings or {})}
+    _check_ranges(method, settings, 'make_gain_rule')
     if method == 'omlsa':
         g_min = 10.0 ** (settings.get('gain_floor_db', -25.0) / 20.0)
         return _gain_omlsa_factory(settings['q'], g_min)
@@ -661,22 +799,34 @@ def spectral_enhance(y: np.ndarray, sr: int, method: str = 'logmmse', *,
                      **params) -> np.ndarray:
     """Enhance *y* with one of the methods in :data:`METHODS`.
 
-    >>> clean = kudio.spectral_enhance(y, sr)                       # logmmse
-    >>> clean = kudio.spectral_enhance(y, sr, method='omlsa', q=0.4)
-    >>> clean = kudio.spectral_enhance(y, sr, noise='quantile')
+    >>> t = np.arange(32000) / 16000
+    >>> voice = sum(np.sin(2 * np.pi * 150 * k * t) / k for k in range(1, 12)) / 4
+    >>> voice = voice * (np.sin(2 * np.pi * 2 * t) > 0)       # syllables and pauses
+    >>> noisy = voice + 0.1 * np.random.default_rng(0).standard_normal(t.size)
+    >>> clean = kudio.spectral_enhance(noisy, 16000)                # logmmse
+    >>> clean = kudio.spectral_enhance(noisy, 16000, method='omlsa', q=0.4)
+    >>> clean = kudio.spectral_enhance(noisy, 16000, noise='quantile')
+    >>> clean.shape, round(kudio.si_sdr(voice, clean), 1)
+    ((32000,), 12.0)
 
     The output is the **same length** as the input, so it lines up sample for
     sample with what it came from.
 
+    :param sr: the rate of *y*, in Hz.
     :param method: see :data:`METHODS`; each entry lists its own parameters.
+    :param window: Hann by default; any window :func:`scipy.signal.get_window`
+        takes.
+    :param noise_kwargs: the noise estimator's settings, as
+        :data:`NOISE_ESTIMATORS` lists them.
     :param noise: see :data:`NOISE_ESTIMATORS`. The estimator matters at least
         as much as the gain rule.
     :param hop_length: samples between frames, ``n_fft // 4`` when not given or 0.
         Half of *n_fft* suits every usual window. Where frames overlap less,
         what the gain leaves at the edge of one is divided by next to nothing,
         so a hop that lets the overlapping windows fall under 9% of their peak
-        is refused. The last ``hop_length`` samples at most, which only one
-        frame may reach, are faded where its window falls under 3%.
+        is refused. The clip is padded with zeros until every frame over its
+        last sample is there, and cut back after, so a gain of 1 gives every
+        sample back, the last ones too.
     :param params: method parameters, defaulted from ``METHODS[method]``.
     :raises FeatureError: on an unknown method, non-mono audio, samples that
         are not finite, a clip too short to frame, or a *hop_length* too long
@@ -684,41 +834,56 @@ def spectral_enhance(y: np.ndarray, sr: int, method: str = 'logmmse', *,
     """
     if method not in METHODS:
         raise FeatureError(
-            f"unknown method {method!r}. Choose from "
+            f"spectral_enhance(): unknown method {method!r}. Choose from "
             f"{', '.join(sorted(METHODS))}")
     sr = sample_rate(sr, 'spectral_enhance', FeatureError)
     n_fft = count(n_fft, 'n_fft', 'spectral_enhance', FeatureError, ' of samples')
 
     y = one_channel(y, 'spectral_enhance', FeatureError)
+    fits(y, 'spectral_enhance', FeatureError, works='float32')
     y = np.ascontiguousarray(np.asarray(y, dtype=np.float32).squeeze())
     if y.ndim != 1:
         raise FeatureError(
-            f"spectral_enhance() takes mono audio, got shape {y.shape}")
+            f"spectral_enhance(): takes mono audio, got shape {y.shape}")
     if y.size < n_fft:
         raise FeatureError(
-            f"clip is shorter than one {n_fft}-sample frame ({y.size} samples); "
-            f"pass a smaller n_fft")
+            f"spectral_enhance(): clip is shorter than one {n_fft}-sample frame "
+            f"({y.size} samples); pass a smaller n_fft")
     if not np.all(np.isfinite(y)):
         raise FeatureError(
-            f"spectral_enhance() got {int(np.count_nonzero(~np.isfinite(y)))} "
+            f"spectral_enhance(): got {int(np.count_nonzero(~np.isfinite(y)))} "
             f"sample(s) that are not finite (NaN or inf); repair the clip first")
 
     hop_length = hop_length or n_fft // 4
+    noise_kwargs = _settings(noise_kwargs, 'noise_kwargs', 'spectral_enhance')
+    _check_noise(noise, noise_kwargs, 'spectral_enhance', 'noise_kwargs')
     settings = METHODS[method].defaults()
     unknown = set(params) - set(settings)
     if unknown:
         raise FeatureError(
-            f"{method!r} does not take {', '.join(sorted(unknown))}. "
+            f"spectral_enhance(): {method!r} does not take {', '.join(sorted(unknown))}. "
             f"It takes: {', '.join(sorted(settings)) or 'nothing'}")
     settings.update(params)
-    _check_ranges(method, settings)
+    _check_ranges(method, settings, 'spectral_enhance')
 
     from kudio.core.stft import STFT
-    stft = STFT(sr=sr, n_fft=n_fft, hop_length=hop_length, window=window)
+    with called_as('spectral_enhance', 'STFT'):
+        stft = STFT(sr=sr, n_fft=n_fft, hop_length=hop_length, window=window)
     _check_overlap(stft._overlap(), n_fft, hop_length, 'spectral_enhance')
-    spec = stft._analyse(y, 'spectral_enhance')             # (frames, bins)
-    power = np.maximum(np.abs(spec) ** 2, _EPS)
-    noise_psd = estimate_noise_psd(power, noise, **(noise_kwargs or {}))
+    # the end padded with zeros until every frame over the last sample is
+    # there: short of that, the last samples are under the edge of one window
+    # or of none, and come back faded or as zeros
+    from kudio.core._spectral import power_fits
+    power_fits(y, n_fft, 'spectral_enhance')                  # its power, below
+    spec = stft._analyse(_padded_to_reach(y, stft), 'spectral_enhance')   # (frames, bins)
+    # the noise and the gains come from the frames up to the first that
+    # reaches the last sample, and the frames after that one take its gains:
+    # an estimate over the whole clip, the quantile's or the gate's, would
+    # otherwise count those frames of zeros and change from the first sample
+    n_est = _frames_reaching(len(y), stft)
+    power = np.maximum(np.abs(spec[:n_est]) ** 2, _EPS)
+    with called_as('spectral_enhance', 'estimate_noise_psd', 'make_noise_tracker'):
+        noise_psd = estimate_noise_psd(power, noise, **(noise_kwargs or {}))
 
     g_min = 10.0 ** (settings.get('gain_floor_db', -25.0) / 20.0)
 
@@ -742,6 +907,7 @@ def spectral_enhance(y: np.ndarray, sr: int, method: str = 'logmmse', *,
                                    make_gain_rule(method, settings))
 
     gains = np.clip(gains, g_min, 1.0)
+    gains = np.concatenate([gains, np.repeat(gains[-1:], len(spec) - n_est, axis=0)])
     return _fade_thin_tail(stft.synthesise(spec * gains, length=len(y)), stft, len(spec))
 
 
@@ -755,6 +921,32 @@ _THIN_OVERLAP = 0.09
 #: last sample under a Hann window, 255 past the centre of 512, has 1e-9 of it
 #: and came out at 109 times the peak of the clip. At 0.01 the worst was 1.05.
 _THIN_TAIL = 0.03
+
+
+def _padded_to_reach(y: np.ndarray, stft) -> np.ndarray:
+    """*y* with as few zeros after it as it takes for every frame over its
+    last sample to be there, so that sample has the overlap the middle of
+    the clip has; *y* itself when it already does.
+
+    Padding only until one window reached the last sample left it under the
+    edge of that window alone: at hop = n_fft / 2 the end came back faded,
+    to 7.6e-7 of itself with Hann at 512/256.
+    """
+    y = np.asarray(y)
+    pad = 0
+    # the frame after the last starts past the last sample
+    while stft.n_frames(len(y) + pad) * stft.hop_length - stft.n_fft // 2 < len(y):
+        pad += 1
+    return np.concatenate([y, np.zeros(pad, dtype=y.dtype)]) if pad else y
+
+
+def _frames_reaching(n: int, stft) -> int:
+    """How many frames *stft* makes of *n* samples padded with as few zeros as
+    it takes for a window to lie over the last of them."""
+    pad = 0
+    while stft._reach(stft.n_frames(n + pad)) < n:
+        pad += 1
+    return stft.n_frames(n + pad)
 
 
 def _check_overlap(overlap: np.ndarray, n_fft: int, hop_length: int, name: str) -> None:
@@ -790,18 +982,18 @@ def _fade_thin_tail(out: np.ndarray, stft, n_frames: int) -> np.ndarray:
     return out
 
 
-def _check_ranges(method: str, settings: dict) -> None:
+def _check_ranges(method: str, settings: dict, where: str) -> None:
     """Hold each parameter to the range :data:`METHODS` gives it. A gain floor
     of +10 dB would clip every gain to 1 and hand the input back as its own
-    "enhanced" version, with nothing said."""
+    "enhanced" version, with nothing said. *where* is the function called."""
     for param in METHODS[method].params:
         value = real(settings[param.name])
         if value is None:
-            raise FeatureError(f"{method}: {param.name} has to be a finite number, got "
-                               f"{settings[param.name]!r}")
+            raise FeatureError(f"{where}(): {method}: {param.name} has to be a finite "
+                               f"number, got {settings[param.name]!r}")
         if not param.low <= value <= param.high:
             raise FeatureError(
-                f"{method}: {param.name}={value:g} is outside "
+                f"{where}(): {method}: {param.name}={value:g} is outside "
                 f"{param.low:g} to {param.high:g}{param.suffix}")
 
 
@@ -819,7 +1011,20 @@ class CustomEnhancer:
 
     >>> from kudioenhance.inference import Enhancer       # doctest: +SKIP
     >>> model = Enhancer.load("runs/exp1")                # doctest: +SKIP
-    >>> kudio.compare_enhancers(y, sr, ['logmmse', ('model', model.enhance)])
+    >>> kudio.compare_enhancers(y, sr, ['logmmse', ('model', model.enhance)])  # doctest: +SKIP
+
+    A function of ``(y, sr)`` given bare or as ``(name, function)`` is wrapped
+    in one; ``name`` is its row's name, ``fn`` the function and ``label`` what
+    a GUI shows.
+
+    >>> t = np.arange(32000) / 16000
+    >>> voice = sum(np.sin(2 * np.pi * 150 * k * t) / k for k in range(1, 12)) / 4
+    >>> voice = voice * (np.sin(2 * np.pi * 2 * t) > 0)       # syllables and pauses
+    >>> noisy = voice + 0.1 * np.random.default_rng(0).standard_normal(t.size)
+    >>> halve = kudio.CustomEnhancer("halve", lambda y, sr: 0.5 * y)
+    >>> [r.label for r in kudio.compare_enhancers(noisy, 16000, ["logmmse", halve],
+    ...                                           metrics=False)]
+    ['logmmse + mcra', 'halve + own']
     """
     name: str
     fn: Any = field(repr=False)
@@ -829,12 +1034,12 @@ class CustomEnhancer:
         return self.fn(y, sr)
 
 
-def _as_enhancer(item):
+def _as_enhancer(item, where: str = 'compare_enhancers'):
     """Normalise one entry of ``methods`` to a name or a CustomEnhancer."""
     if isinstance(item, str):
         if item not in METHODS:
             raise FeatureError(
-                f"unknown method {item!r}. Choose from "
+                f"{where}(): unknown method {item!r}. Choose from "
                 f"{', '.join(sorted(METHODS))}, or pass (name, callable)")
         return item
     if isinstance(item, CustomEnhancer):
@@ -842,12 +1047,12 @@ def _as_enhancer(item):
     if isinstance(item, tuple) and len(item) == 2:
         name, fn = item
         if not callable(fn):
-            raise FeatureError(f"{name!r}: expected (name, callable)")
+            raise FeatureError(f"{where}(): {name!r}: expected (name, callable)")
         return CustomEnhancer(name=str(name), fn=fn)
     if callable(item):
         return CustomEnhancer(name=getattr(item, '__name__', 'custom'), fn=item)
     raise FeatureError(
-        f"cannot compare {item!r}: give a method name, a callable, or "
+        f"{where}(): cannot run {item!r}: give a method name, a callable, or "
         f"(name, callable)")
 
 
@@ -862,6 +1067,21 @@ class EnhanceResult:
     The reference metrics are ``None`` when no clean reference was given — the
     normal case for a real recording, and the reason `noise_floor_db` and
     `lufs` are always filled in.
+
+    ``method`` and ``noise`` name the run, ``audio`` is its output and
+    ``seconds`` how long it took. With a reference, ``snr_db``, ``si_sdr_db``
+    and ``delta_snr_db`` (the SNR gained over the input) are in dB, ``stoi``
+    from 0 to 1, and ``pesq`` on the scale asked for, None without
+    ``kudio[pesq]``. ``error`` holds what went wrong in a run that failed.
+
+    >>> t = np.arange(32000) / 16000
+    >>> voice = sum(np.sin(2 * np.pi * 150 * k * t) / k for k in range(1, 12)) / 4
+    >>> voice = voice * (np.sin(2 * np.pi * 2 * t) > 0)       # syllables and pauses
+    >>> noisy = voice + 0.1 * np.random.default_rng(0).standard_normal(t.size)
+    >>> r = kudio.compare_enhancers(noisy, 16000, ["logmmse"], reference=voice,
+    ...                             metrics=False)[0]
+    >>> r.label, r.error
+    ('logmmse + mcra', None)
     """
     method: str
     audio: np.ndarray = field(repr=False)
@@ -878,7 +1098,10 @@ class EnhanceResult:
 
     @property
     def label(self) -> str:
-        """``method + noise`` — what actually distinguishes one run."""
+        """``method + noise`` — what actually distinguishes one run.
+
+        :returns: ``'logmmse + mcra'``, say.
+        """
         return f"{self.method} + {self.noise}"
 
     def __str__(self) -> str:  # pragma: no cover - presentation only
@@ -905,14 +1128,22 @@ def compare_enhancers(y: np.ndarray, sr: int,
                       **common) -> List[EnhanceResult]:
     """Run several methods over the same clip and measure each one.
 
-    >>> for result in kudio.compare_enhancers(y, sr, reference=clean):
-    ...     print(result)
+    >>> t = np.arange(32000) / 16000
+    >>> voice = sum(np.sin(2 * np.pi * 150 * k * t) / k for k in range(1, 12)) / 4
+    >>> voice = voice * (np.sin(2 * np.pi * 2 * t) > 0)       # syllables and pauses
+    >>> noisy = voice + 0.1 * np.random.default_rng(0).standard_normal(t.size)
+    >>> results = kudio.compare_enhancers(noisy, 16000, reference=voice, metrics=False)
+    >>> len(results), results[0].si_sdr_db >= results[-1].si_sdr_db     # best first
+    (7, True)
 
     **Both axes can be swept.** `methods` chooses gain rules, `noises` chooses
     noise estimators, and giving both compares the full grid:
 
-    >>> kudio.compare_enhancers(y, sr, ['logmmse'], noises=list(NOISE_ESTIMATORS))
-    >>> kudio.compare_enhancers(y, sr, noises=['mcra', 'quantile'])   # 2 x all
+    >>> len(kudio.compare_enhancers(noisy, 16000, ['logmmse'],
+    ...                             noises=list(kudio.NOISE_ESTIMATORS)))
+    4
+    >>> len(kudio.compare_enhancers(noisy, 16000, noises=['mcra', 'quantile']))   # 2 x all
+    14
 
     That second axis is not decoration: the estimator moves the result as
     much as the gain rule does, so a comparison that sweeps only `methods` is
@@ -931,6 +1162,11 @@ def compare_enhancers(y: np.ndarray, sr: int,
     enhancer that returns a third of the clip for instance: its row carries the
     refusal, and the other runs are scored.
 
+    :param sr: the rate of *y*, in Hz.
+    :param metrics: score STOI and, with ``kudio[pesq]``, PESQ as well as the
+        SNRs. True by default; it needs *reference*.
+    :param pesq_mode: as *mode* in :func:`kudio.pesq`.
+    :param pesq_scale: as *scale* in :func:`kudio.pesq`.
     :param common: passed to every run (`n_fft=`, `alpha=`, ...). Anything a
         given method does not accept is dropped for that method, so one call
         can hold the framing still across all of them.
@@ -949,13 +1185,13 @@ def compare_enhancers(y: np.ndarray, sr: int,
 
     if noises is not None and 'noise' in common:
         raise FeatureError(
-            "pass noises=[...] to sweep the estimator, or noise='...' to fix "
-            "it — not both")
+            "compare_enhancers(): pass noises=[...] to sweep the estimator, or "
+            "noise='...' to fix it, not both")
     estimators = list(noises) if noises is not None \
         else [common.pop('noise', 'mcra')]
     unknown = [n for n in estimators if n not in NOISE_ESTIMATORS]
     if unknown:
-        raise FeatureError(f"unknown noise estimator(s): {', '.join(unknown)}")
+        raise FeatureError(f"compare_enhancers(): unknown noise estimator(s): {', '.join(unknown)}")
     if not estimators:
         raise FeatureError("compare_enhancers(): noises is empty; leave it out for 'mcra'")
 
@@ -968,16 +1204,18 @@ def compare_enhancers(y: np.ndarray, sr: int,
         # dropping a key per method is deliberate -- alpha means nothing to
         # specsub -- but one no method takes is a typo, and alpah=0.5 would
         # run every method on its defaults
-        raise FeatureError(f"no method here takes {', '.join(sorted(stray))}")
+        raise FeatureError(f"compare_enhancers(): no method here takes "
+                           f"{', '.join(sorted(stray))}")
 
     sr = sample_rate(sr, 'compare_enhancers', FeatureError)
-    y = np.atleast_1d(np.asarray(one_channel(y, 'compare_enhancers', FeatureError),
-                                 dtype=np.float32))
+    y = one_channel(y, 'compare_enhancers', FeatureError)
+    fits(y, 'compare_enhancers', FeatureError, works='float32')
+    y = np.atleast_1d(np.asarray(y, dtype=np.float32))
     if not np.all(np.isfinite(y)):
         # every run would fail on it, one line each, and the table would
         # still come back as if something had been compared
         raise FeatureError(
-            f"compare_enhancers() got {int(np.count_nonzero(~np.isfinite(y)))} "
+            f"compare_enhancers(): got {int(np.count_nonzero(~np.isfinite(y)))} "
             f"sample(s) that are not finite (NaN or inf); repair the clip first")
     baseline = (_reference_metrics(reference, y, sr, metrics, pesq_mode,
                                    pesq_scale)
@@ -1032,6 +1270,8 @@ def _run_one(name, estimator, call, y, sr, reference, baseline, metrics,
         return _measure(name, estimator, np.asarray(out, dtype=np.float32), y,
                         sr, elapsed, reference, baseline, metrics,
                         pesq_mode, pesq_scale)
+    except MemoryError:
+        raise
     except Exception as e:                                  # noqa: BLE001
         log.warning("%s + %s failed: %s", name, estimator, e)
         return EnhanceResult(
@@ -1048,14 +1288,29 @@ class EnhanceFolderResult(ConvertResult):
 
     A :class:`kudio.ConvertResult` — same `written` / `total` / `failed` — plus
     `floors`, the before-and-after noise floor of each file when it was asked
-    for. Subclassing rather than inventing a parallel type keeps one shape for
-    "I processed a folder".
+    for: ``(path, before_dbfs, after_dbfs)`` per file, empty unless
+    ``report=True``. Subclassing rather than inventing a parallel type keeps one shape for
+    "I processed a folder". ``outputs`` lists the files written.
+
+    >>> t = np.arange(32000) / 16000
+    >>> voice = sum(np.sin(2 * np.pi * 150 * k * t) / k for k in range(1, 12)) / 4
+    >>> voice = voice * (np.sin(2 * np.pi * 2 * t) > 0)       # syllables and pauses
+    >>> noisy = voice + 0.1 * np.random.default_rng(0).standard_normal(t.size)
+    >>> kudio.save_wave("noisy/a.wav", noisy, 16000)
+    >>> result = kudio.enhance_folder("noisy", "enhanced", report=True)
+    >>> print(result)
+    1/1 written, 0 failed
+    >>> len(result.floors)
+    1
     """
-    #: ``(path, before_dbfs, after_dbfs)`` per file; empty unless ``report=True``
     floors: Tuple[Tuple[Any, float, float], ...] = ()
 
     def mean_reduction_db(self) -> Optional[float]:
-        """Average drop in noise floor, or ``None`` without a report."""
+        """Average drop in noise floor, or ``None`` without a report.
+
+        :returns: the mean of each file's floor before minus after, in dB,
+            over the files ``report=True`` measured.
+        """
         usable = [(b, a) for _, b, a in self.floors
                   if b is not None and a is not None
                   and np.isfinite(b) and np.isfinite(a)]
@@ -1085,9 +1340,15 @@ def enhance_folder(src: Any, dst: PathLike,
     ``.txt`` list from the deepest folder its files share -- so two files with
     the same name in different subfolders do not collide.
 
+    >>> t = np.arange(32000) / 16000
+    >>> voice = sum(np.sin(2 * np.pi * 150 * k * t) / k for k in range(1, 12)) / 4
+    >>> voice = voice * (np.sin(2 * np.pi * 2 * t) > 0)       # syllables and pauses
+    >>> noisy = voice + 0.1 * np.random.default_rng(0).standard_normal(t.size)
+    >>> for name in ("day1/a.wav", "day1/b.wav", "day2/a.wav"):
+    ...     kudio.save_wave(f"noisy/{name}", noisy, 16000)
     >>> result = kudio.enhance_folder("noisy/", "clean/", 'logmmse')
     >>> print(result)
-    412/412 written, 0 failed
+    3/3 written, 0 failed
 
     :param method: a name from :data:`METHODS`, or anything
         :class:`CustomEnhancer` accepts — a callable, or ``(name, callable)``.
@@ -1098,6 +1359,14 @@ def enhance_folder(src: Any, dst: PathLike,
     :param hop_length: as in :func:`spectral_enhance`.
     :param window: as in :func:`spectral_enhance`.
     :param noise_kwargs: as in :func:`spectral_enhance`.
+    :param sr: resample every file to this rate as it is read; ``None`` keeps
+        each file's own.
+    :param subtype: the WAV subtype the outputs are written in.
+    :param overwrite: an output whose name is taken goes to the next free
+        one, ``x2.wav`` beside ``x.wav``, and the file there is left as it is
+        (:func:`kudio.check_file`); ``True`` replaces it.
+    :param progress: ``callback(done, total, path)``, called after each file,
+        written or failed.
     :param report: also measure each file's noise floor before and after, and
         return them on the result -- worth it when the question is "did this
         help" rather than "run it".
@@ -1115,25 +1384,29 @@ def enhance_folder(src: Any, dst: PathLike,
         be put together again. Met file by file, each of
         these would fail every file the same way.
     :raises ValueError: before the first file as well, for an *sr* that is not
-        a positive whole rate and a *subtype* a WAV file does not hold.
+        a positive whole rate, a *subtype* a WAV file does not hold, and a
+        *dst* given as ''.
     """
+    src = given_path(src, 'src', 'enhance_folder', PATHS)
+    dst = given_path(dst, 'dst', 'enhance_folder')
     overwrite = flag(overwrite, 'overwrite', 'enhance_folder', FeatureError)
     report = flag(report, 'report', 'enhance_folder', FeatureError)
-    from kudio.core.io import WAVE_SUFFIX, _check_rate, _check_subtype, check_file, \
-        check_input, file_load, save_wave
+    from kudio.core.io import WAVE_SUFFIX, _check_rate, _check_subtype, _clipping_said_by, \
+        check_file, check_input, file_load, save_wave
     from kudio.core.report import audio_report
     from kudio.exceptions import AudioIOError, DependencyError
 
-    sr = _check_rate(sr, optional=True)
+    sr = _check_rate(sr, optional=True, where='enhance_folder')
     _check_subtype(subtype, 'enhance_folder')
-    entry = _as_enhancer(method)
+    entry = _as_enhancer(method, 'enhance_folder')
     if on_error not in ('collect', 'raise'):
-        raise FeatureError(f"on_error must be 'collect' or 'raise', got {on_error!r}")
+        raise FeatureError(f"enhance_folder(): on_error must be 'collect' or 'raise', got "
+                           f"{on_error!r}")
     if isinstance(entry, CustomEnhancer):
         if params:
             raise FeatureError(
-                f"{entry.name!r} is a callable — it takes no method "
-                f"parameters, but got {', '.join(sorted(params))}")
+                f"enhance_folder(): {entry.name!r} is a callable, which takes no "
+                f"method parameters, but got {', '.join(sorted(params))}")
         run = entry
     else:
         # Validate the parameters here rather than letting each file trip over
@@ -1142,35 +1415,52 @@ def enhance_folder(src: Any, dst: PathLike,
         unknown = set(params) - set(METHODS[entry].defaults())
         if unknown:
             raise FeatureError(
-                f"{entry!r} does not take {', '.join(sorted(unknown))}. It "
+                f"enhance_folder(): {entry!r} does not take {', '.join(sorted(unknown))}. It "
                 f"takes: {', '.join(sorted(METHODS[entry].defaults())) or 'nothing'}")
 
         settings = METHODS[entry].defaults()
         settings.update(params)
-        _check_ranges(entry, settings)
+        _check_ranges(entry, settings, 'enhance_folder')
         # the estimator's name and keys too: noise='mcar' would come back as
         # "0/2 written, 2 failed", the same refusal once per file; and so would a
         # hop the frames cannot be put together from
-        _check_noise(noise, noise_kwargs or {})
+        noise_kwargs = _settings(noise_kwargs, 'noise_kwargs', 'enhance_folder')
+        _check_noise(noise, noise_kwargs, 'enhance_folder', 'noise_kwargs')
         from kudio.core.stft import STFT
         size = count(n_fft, 'n_fft', 'enhance_folder', FeatureError, ' of samples')
         step = hop_length or size // 4
-        _check_overlap(STFT(sr=sr or 16000, n_fft=size, hop_length=step,
-                            window=window)._overlap(), size, step, 'enhance_folder')
+        with called_as('enhance_folder', 'STFT'):
+            stft = STFT(sr=sr or 16000, n_fft=size, hop_length=step, window=window)
+        _check_overlap(stft._overlap(), size, step, 'enhance_folder')
 
         def run(y, rate):
             return spectral_enhance(y, rate, entry, noise=noise, n_fft=n_fft,
                                     hop_length=hop_length, window=window,
                                     noise_kwargs=noise_kwargs, **params)
 
-    from kudio.core.io import _relative, _source_root
-    files, skipped = check_input(src)
+    from kudio._paths import EMPTY, empty
+    from kudio.core.io import (_holds, _not_in_dst, _not_into_itself, _output_folder,
+                               _progress, _relative, _source_root, _source_there, _walked)
+    _progress(progress, 'enhance_folder')
+    _output_folder(dst, 'enhance_folder')
+    if empty(src):
+        raise AudioIOError(f"enhance_folder(): no audio files found in {EMPTY}")
+    _source_there(src, 'enhance_folder')
+    _not_into_itself(src, dst, 'enhance_folder')
+    with called_as('enhance_folder', 'check_input'):
+        files, skipped = check_input(src)
+    # what a run wrote into a dst inside a folder it walks would be walked
+    # again on the next run. Files named one by one are taken as named: a list
+    # of them with their own folder as dst, overwrite=True, denoises them in
+    # place, which is how a conversion's outputs get a denoise pass of their own
+    if any(_holds(folder, dst) for folder in _walked(src)):
+        files = _not_in_dst(files, src, dst, 'enhance_folder')
     if not files:
-        raise AudioIOError(f"no audio files found in {src!r}")
+        raise AudioIOError(f"enhance_folder(): no audio files found in {src!r}")
 
     # the same layout rule as convert_folder: a list landing flat would turn
     # day1/take1 and day2/take1 into take1 and take12
-    root = _source_root(src, files)
+    root = _source_root(src, files, where='enhance_folder')
     out_root = Path(dst)
     out_root.mkdir(parents=True, exist_ok=True)
 
@@ -1185,11 +1475,12 @@ def enhance_folder(src: Any, dst: PathLike,
 
             target = (out_root / _relative(f, root)).with_suffix(WAVE_SUFFIX)
             target = Path(check_file(target, rename=not overwrite))
-            save_wave(target, out, rate, subtype=subtype)
+            with _clipping_said_by('enhance_folder'):
+                save_wave(target, out, rate, subtype=subtype)
             outputs.append(target)
             if report:
                 floors.append((target, before, after))
-        except DependencyError:
+        except (DependencyError, MemoryError):
             raise
         except Exception as e:                              # noqa: BLE001
             if on_error == 'raise':
@@ -1211,6 +1502,8 @@ def _warm_up(y: np.ndarray, sr: int, names: Sequence[str], noise: str) -> None:
     for name in names:
         try:
             spectral_enhance(sample, sr, name, noise=noise)
+        except MemoryError:
+            raise
         except Exception:                                   # noqa: BLE001
             pass          # a run that cannot work will be reported properly
 
@@ -1223,6 +1516,8 @@ def _measure(name, estimator, out, noisy, sr, elapsed, reference, baseline,
     try:
         report = audio_report(out, sr)
         floor, lufs = report.noise_floor_dbfs, report.lufs
+    except MemoryError:
+        raise
     except Exception:                                       # noqa: BLE001
         floor = lufs = float('nan')
 
@@ -1249,7 +1544,8 @@ def _reference_metrics(reference, degraded, sr, metrics,
 
     ref = np.atleast_1d(np.asarray(as_float(reference, 'compare_enhancers', FeatureError),
                                    dtype=np.float32).squeeze())
-    deg = np.atleast_1d(np.asarray(as_float(degraded), dtype=np.float32).squeeze())
+    deg = np.atleast_1d(np.asarray(as_float(degraded, 'compare_enhancers', FeatureError),
+                                   dtype=np.float32).squeeze())
     if min(len(ref), len(deg)) == 0:
         return (None, None, None, None)
     has_pesq = has_stoi = False
@@ -1257,9 +1553,10 @@ def _reference_metrics(reference, degraded, sr, metrics,
         from kudio.core.evaluator import check_metrics_install
         has_pesq, has_stoi, _ = check_metrics_install()
         has_pesq = has_pesq and int(sr) in (8000, 16000)
-    whole = _sides(ref, deg, names=('the reference', 'the clip'))
+    whole = _sides(ref, deg, names=('the reference', 'the clip'),
+                   caller='compare_enhancers')
     ref, deg = _cut(*whole, names=('the reference', 'the clip'),
-                    whole_for='PESQ' if has_pesq else None)
+                    caller='compare_enhancers', whole_for='PESQ' if has_pesq else None)
 
     try:
         # the pair has been called faint above if it is; not again by snr
@@ -1267,6 +1564,8 @@ def _reference_metrics(reference, degraded, sr, metrics,
         with checked():
             snr = float(_snr(ref, deg))
             si_sdr = float(_si_sdr(ref, deg))
+    except MemoryError:
+        raise
     except Exception:                                       # noqa: BLE001
         snr = si_sdr = None
     pesq = stoi = None
@@ -1280,11 +1579,15 @@ def _reference_metrics(reference, degraded, sr, metrics,
                 with checked():
                     pesq = _compute('pesq', ref, deg, int(sr), pesq_mode,
                                     pesq_scale, whole)
+            except MemoryError:
+                raise
             except Exception as e:                          # noqa: BLE001
                 log.debug("PESQ could not be computed: %s", e)
         if has_stoi:
             try:
                 stoi = _compute('stoi', ref, deg, int(sr))
+            except MemoryError:
+                raise
             except Exception as e:                          # noqa: BLE001
                 log.debug("STOI could not be computed: %s", e)
     return (snr, si_sdr, pesq, stoi)

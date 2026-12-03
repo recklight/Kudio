@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 import numpy as np
+import pytest
 
 from kudio import trad_enhance, wavelet_low_pass_filter
 
@@ -21,6 +22,15 @@ def _noisy_sine(sr=16000, seconds=1.0, lead_in=0.2, noise_scale=0.2, seed=0):
     rng = np.random.default_rng(seed)
     noisy = clean + noise_scale * rng.standard_normal(len(t))
     return clean, noisy
+
+
+@pytest.mark.parametrize("n", [16000, 16001, 16255, 16383])
+def test_trad_enhance_leaves_no_silent_tail(n):
+    """The last len(y) % 256 samples came back as zeros."""
+    y = (0.3 * np.random.default_rng(n).standard_normal(n)).astype(np.float32)
+    out = trad_enhance(y, 16000)
+    assert len(out) == n
+    assert np.count_nonzero(out[-(n % 256 or 256):]) == (n % 256 or 256)
 
 
 def test_trad_enhance_improves_si_snr():

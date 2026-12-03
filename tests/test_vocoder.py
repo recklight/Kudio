@@ -382,9 +382,9 @@ CALLS = {'time_stretch': lambda y: kudio.time_stretch(y, 1.25),
     (np.array(['a'] * 3000), "the samples are <U1, not real numbers"),
     (np.arange(3000, dtype=np.int64), "int64, and no audio file holds 64-bit integers"),
     (np.ones((2, 3000)), "channels first"),
-    (np.ones((4, 4, 4)), "() takes (frames,) or (frames, channels), got shape (4, 4, 4)"),
-    (np.ones((3000, 0)), "() takes (frames,) or (frames, channels), got shape (3000, 0)"),
-    (np.float32(1), "() takes (frames,) or (frames, channels), got shape ()")])
+    (np.ones((4, 4, 4)), "(): takes (frames,) or (frames, channels), got shape (4, 4, 4)"),
+    (np.ones((3000, 0)), "(): takes (frames,) or (frames, channels), got shape (3000, 0)"),
+    (np.float32(1), "(): takes (frames,) or (frames, channels), got shape ()")])
 def test_what_is_no_clip_is_refused(name, y, said):
     with warnings.catch_warnings():
         warnings.simplefilter("error")

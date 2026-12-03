@@ -3,6 +3,22 @@
 Audio that is still arriving: taken from a microphone or from a device on the
 network, drawn or denoised while the take runs, and played back.
 
+## When to use it
+
+| To | Use |
+|---|---|
+| record a take of a fixed length | [`record`][kudio.core.stream.record] |
+| record until someone stops it, watching the level | [`StreamRecorder`][kudio.core.stream.StreamRecorder] |
+| pick the input | [`list_devices`][kudio.util.check.list_devices], [`CheckDevice`][kudio.util.check.CheckDevice] |
+| draw a spectrogram while the audio arrives | [`SpectrogramStream`][kudio.core.spectrogram.SpectrogramStream] |
+| denoise while it arrives | [`StreamEnhancer`][kudio.enhance.streaming.StreamEnhancer] |
+| play an array or a file | [`play_audio`][kudio.core.stream.play_audio] |
+| read the chunks of an input or a network device yourself | [`LocalStreamReader`][kudio.core.stream.LocalStreamReader], [`RemoteStreamReader`][kudio.core.stream.RemoteStreamReader], [`AudioBuffer`][kudio.core.buffer.AudioBuffer] |
+
+A take that has finished is a file like any other
+([Audio files](audio-files.md));
+[Pick a page by the job](index.md#pick-a-page-by-the-job) lists every page.
+
 ## What needs the audio extra
 
 ```bash
@@ -53,10 +69,11 @@ kudio.save_wave("take.wav", y, rec.sr)
 [`StreamRecorder`][kudio.core.stream.StreamRecorder] captures on PortAudio's
 thread and keeps every sample; in a GUI, call
 [`start()`][kudio.core.stream.StreamRecorder.start] and
-[`stop()`][kudio.core.stream.StreamRecorder.stop] from the buttons. `sr=` is a
-request: if the device refuses it, 16000, 22050 and 44100 Hz are tried, then the
-device's default, and the choice is logged at INFO. `rec.sr` and `rec.channels`
-are what the take is in. An input that will not open raises `DeviceError`.
+[`stop()`][kudio.core.stream.StreamRecorder.stop] from the buttons. `sr=` is the
+take's rate: one the device refuses raises a `DeviceError` that names the device
+and the rate, as `record()` does. Left out, 16000, 22050 and 44100 Hz are tried,
+then the device's default, and the choice is logged at INFO. `rec.sr` and
+`rec.channels` are what the take is in.
 
 | Safe from any thread | Returns |
 |---|---|
@@ -137,7 +154,7 @@ follow every `hop_length` (`n_fft // 4`).
   index; [`to_stft()`][kudio.core.spectrogram.SpectrogramStream.to_stft] gives
   the matching geometry.
 - It holds no lock: push and draw from one thread, and leave the crossing to
-  `StreamRecorder.drain()`. A 2-D block is refused with `FeatureError`.
+  `StreamRecorder.drain()`.
 
 With matplotlib (`kudio[viz]`) and a microphone, the live view is this; for a
 denoised view, push `enhancer.process(rec.drain())` from a
@@ -183,7 +200,7 @@ path, or an open `wave.Wave_read`, and returns a message instead of raising for
 most failures, so check what comes back; `None` means it played. Arrays must be
 int16 or float32. An array plays in the background, so a script that ends on the
 next line cuts it off; `sounddevice.wait()` blocks until it is done. A path is
-read as `file_load` reads it. A missing sounddevice raises `DependencyError`.
+read as `file_load` reads it.
 
 ## The lower-level pieces
 
@@ -233,5 +250,25 @@ The server sends samples once the connection is open and should stop on the text
 `stop`. Send other commands with
 [`sock_send()`][kudio.core.stream.RemoteStreamReader.sock_send] before
 `start()`. A chunk that arrives in pieces is put back together, up to
-`break_count` (10) further reads. The parameters are under
-[Live audio](../reference/live-audio.md) in the API reference.
+`break_count` (10) further reads.
+
+## Limits and errors
+
+| Function | Refuses | Goes on |
+|---|---|---|
+| everything that uses sounddevice | no `kudio[audio]` ([`DependencyError`][kudio.exceptions.DependencyError]); on Linux, no PortAudio library ([`DeviceError`][kudio.exceptions.DeviceError] naming the system package) | |
+| [`record`][kudio.core.stream.record], [`StreamRecorder`][kudio.core.stream.StreamRecorder], [`Recorder`][kudio.core.stream.Recorder] | a rate the device refuses, a device that does not start (`DeviceError`, naming the device and the rate); for `StreamRecorder`, a `start()` after `stop()` that comes back at another rate; for `Recorder`, a device that stops delivering, ten seconds after the take should have ended | `StreamRecorder` with no `sr=` tries 16000, 22050 and 44100 Hz, then the device's default, and logs the choice at INFO; past `max_seconds` the take stops growing and `capped` turns true |
+| [`CheckDevice.default_input`][kudio.util.check.CheckDevice.default_input] | a default input that does not start (`DeviceError`) | with no default input, the last input that opens and starts |
+| [`SpectrogramStream`][kudio.core.spectrogram.SpectrogramStream] | a block of two channels, NaN or inf, or samples so large that the power of a frame is past what float64 holds ([`FeatureError`][kudio.exceptions.FeatureError]) | |
+| [`play_audio`][kudio.core.stream.play_audio] | | most failures, an array that is neither int16 nor float32 among them, come back as a message instead of an exception; `None` means it played |
+| [`LocalStreamReader`][kudio.core.stream.LocalStreamReader] | | a device that will not open leaves it uninitialised, and `get_status()` says so; an exception inside `on_frame` is logged and the stream goes on |
+| [`AudioBuffer`][kudio.core.buffer.AudioBuffer], [`FetchBuffer`][kudio.core.buffer.FetchBuffer] | `get()` past its `timeout` (`TimeoutError`); `get_fixed_size_data(0)` (`ValueError`); a `FetchBuffer` of anything but an `AudioBuffer` (`TypeError`) | |
+
+## Further reading
+
+- [Denoising](enhancement.md#audio-that-is-still-arriving): `StreamEnhancer`
+  and how far its output is from the offline one.
+- [STFT and features](features.md): the offline spectrogram and its geometry.
+- [`kudio devices`](../cli.md#devices): the devices from a shell.
+- [Live audio](../reference/live-audio.md) in the API reference: every
+  parameter.

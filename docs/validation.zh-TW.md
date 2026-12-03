@@ -18,18 +18,19 @@
 | `mcd` | 在 pysptk 1.0.1 和 fastdtw 0.3.4 上的 URGENT 2025 MCD | 7.1e-15 dB |
 | `srmr` | SRMRToolbox 為它的測試錄音存的四個比值 | 相對 4.5e-13 |
 | `wada_snr` | 用另一種方式算出的模型 | 讀取 SNR 的那條曲線上 2.3e-11 |
+| `loudness` | 48 kHz 下照 BS.1770-4 的表算出的結果；pyloudnorm 0.2.0 | 和表差 0；pyloudnorm 差在它的濾波器，依頻譜和取樣率，從低 0.043 LU 到高 0.021 LU |
 | `pesq` | ITU-T P.862 Annex A 的一致性測試 2(b) | 5.0e-4，也就是表格的捨入 |
 | `dnsmos`、`dnsmos_p808` | DNS-Challenge 的 `dnsmos_local.py`，在它釘的套件版本下執行；torchmetrics 1.9.0 | 6.8e-7；和 torchmetrics 相比為 0 |
 | `ncm` | pysepm_evo 0.1.1；ANSI S3.5-1997 表格的兩份副本 | 16 kHz 為 2.2e-6，8 kHz 為 8.3e-9；表格數值完全相同 |
-| `csii` | pysepm_evo 0.1.1；ANSI S3.5-1997 表格的兩份副本 | 4.4e-16；表格數值完全相同 |
+| `csii` | pysepm_evo 0.1.1；ANSI S3.5-1997 表格的兩份副本 | 照 CSII.m 給 pysepm 加上 float64 的 eps 時 4.4e-16，不加時 7.4e-15；表格數值完全相同 |
 | `siib`、`siib_gauss` | 用第二種方式重算的兩個指標；commit 226c2f3 的 pySIIB；pySIIB 範例圖上的點 | 16 kHz 時，SIIB^Gauss 和兩者的相對差都在 1e-12 以下，SIIB 相對 1.4e-5，也就是打破平手的雜訊；其他取樣率是 pySIIB 的重新取樣，差幾 bit/s；15 個點全在圖的讀數範圍內，SIIB 要用 pySIIB 的濾波器轉到 16 kHz |
 | `wer`、`cer` | 列舉所有對齊；完整的編輯距離表 | 0 |
-| `eer`、`min_dcf`、`det_curve` | 以有理數精確計算的掃描；scikit-learn；VoxSRC 和 NIST 的評分程式 | EER 為 0；min DCF 為 2.2e-16 |
+| `eer`、`min_dcf`、`det_curve` | 以有理數精確計算的掃描；scikit-learn；VoxSRC 和 NIST 的評分程式 | EER：對掃描 0，對 NIST 的程式 1.1e-16，對 VoxSRC 的 1.9e-12，也就是它 `brentq` 的容許誤差；min DCF：對掃描和 scikit-learn 2.2e-16，對 VoxSRC 的 1.0e-15；DET 曲線的點 1.1e-16 |
 | `cllr`、`min_cllr`、`act_dcf`、`c_primary` | 40 位數精度；PYLLR 的規則；scikit-learn 的 isotonic regression；有理數精確計算 | 3.3e-16 bit；成本 2.8e-14 |
-| F0 指標 | mir_eval 0.8.2；逐音框計數 | 計數為 0；比率為 1.1e-16 |
-| `der`、`jer`、`detection_error_rate` | pyannote.metrics 4.2.0；dscore 的 JER；1 ms 音框計數 | 8.9e-16 |
+| F0 指標 | mir_eval 0.8.2；逐音框計數 | 計數為 0；比率為 1.1e-16；FPE 為 6.9e-18；RMSE 為 4.5e-13 音分 |
+| `der`、`jer`、`detection_error_rate` | pyannote.metrics 4.2.0；dscore 的 JER；1 ms 音框計數 | DER 對 pyannote.metrics 8.9e-16，對 1 ms 計數 5.3e-15；JER 6.7e-16；偵測錯誤率 4.4e-16 |
 | `pit_si_sdr`、`si_sdr_improvement`、`bss_eval`、`sdr_improvement` | torchmetrics 1.9.0；所有排列；mir_eval 0.8.2 | SI-SDR 為 8.9e-11 dB；BSS Eval 為 0 |
-| `bootstrap_ci`、`paired_ci`、`rate_ci`、`paired_rate_ci`、`permutation_test`、`holm` | scipy 的 `bootstrap` 和 `permutation_test`（1.13.1 和 1.18.1），同一批重抽樣和符號組合；有理數精確值；重寫的定義 | 從 scipy 的重抽樣讀出的百分位數兩端和精確 p 值為 0；BCa 為寬度的 2.4e-14 |
+| `bootstrap_ci`、`paired_ci`、`rate_ci`、`paired_rate_ci`、`permutation_test`、`holm` | scipy 的 `bootstrap` 和 `permutation_test`（1.13.1 和 1.18.1），同一批重抽樣和符號組合；有理數精確值；重寫的定義 | 從 scipy 的重抽樣讀出的百分位數兩端和精確 p 值為 0，對 scipy 1.18.1 自己讀出的兩端為寬度的 1.0e-15；BCa 為寬度的 2.4e-14，但有些重抽樣每個項目剛好各一次時，kudio 把它們當成和估計值相等，5 個項目時差到寬度的 7.7e-2 |
 | `audio_report` 的 `band_limited`、`source_rates`、`mirrored` | 沒有可比對的實作；來歷已知的 720 個升取樣檔案、10 個編解碼器截頻和 470 段錄音 | 0 和 -20 dB 時 480 個標出 468 個，沒標出的 12 個是取樣率比不是整數倍的線性內插；沒有指名錯的；470 段錄音沒有一段被標出 |
 | `tonal_lines` | 沒有可比對的實作；720 個正弦波、90 段雜訊、40 組梳狀 | 正弦波上 0.162 Hz、0.52 dB；雜訊裡沒有線；40 組梳狀都分對 |
 | `audio_report` 的 `clipped_samples`、`full_scale_samples` | 沒有可比對的實作；1000 個平滑波峰、409 個削掉的正弦波、一段過載的人聲 | 沒有平滑波峰被算到；推到 1.01 倍以上的正弦波，平台全部完整算到 |
@@ -71,6 +72,27 @@
 定義出處
 :   Kim 和 Stern，[^wada] 式 1、6、8 和 17，語音為形狀參數 0.4 的 gamma 分布，雜訊為
     高斯分布。
+
+## 響度 {#loudness}
+
+定義出處
+:   ITU-R BS.1770-4，[^bs1770] 附錄 1。48 kHz 時它的表 1 和表 2 直接給出 K 加權兩個
+    濾波器的係數，所以不必設計任何東西就能把量測算一遍：那兩個 biquad、每 100 ms 一個
+    400 ms 的區塊、-70 LKFS 的閘門，以及閘門後平均值往下 10 LU 的那道。在語音、雜訊、
+    -20 dBFS 的 1 kHz 純音和一組立體聲上，`loudness` 和它逐位元相同。
+
+pyloudnorm 0.2.0 讀出來的不一樣，差在它的濾波器，差多少要看頻譜和取樣率。8 到 48 kHz 七種
+取樣率的 175 段片段（雜訊、chirp、60 Hz 到 3 kHz 的純音、脈衝列、諧波音和一組立體聲），
+它從低 0.043 LU 到高 0.021 LU 都有。48 kHz 時，除了低頻的純音以外都低 0.041 到 0.043 LU，
+100 Hz 的純音低 0.038，60 Hz 低 0.030。8 kHz 時兩個方向都有：3 kHz 的純音低 0.038 LU，雜訊
+和脈衝列低 0.005 到 0.009，chirp 反而高，最多 0.005 LU，1 kHz 的純音高 0.021。把它的濾波器
+放進上面的算法，區塊也照它的方式切，8 到 96 kHz 每個取樣率都和 pyloudnorm 相差不到 2.7e-15。
+區塊怎麼切只在 11.025 kHz 有影響：那裡 100 ms 是 1102.5 個樣本，pyloudnorm 第 j 個區塊從
+1102.5 j 往下取整的那個樣本開始，kudio 每 1102 個樣本一個，光這一點就讓讀數差到 0.0015 LU。
+反過來用表上的濾波器配 pyloudnorm 切區塊的方式，48 kHz 時和表相差不到 3.6e-15。pyloudnorm
+用截止頻率和 Q 設計它的高通濾波器，頻帶頂端是 0 dB；表 2 的高通在那裡高出 0.043 dB，正好是
+48 kHz 寬頻片段差距的大小。低取樣率時差距為什麼這樣變，我還沒查清楚。這一節的片段和每個
+數字，都由 `tools/validation/loudness.py` 產生和算出。
 
 ## DNSMOS {#dnsmos}
 
@@ -202,7 +224,8 @@
 `snr`、`si_sdr`、`segmental_snr` 和 `sdi` 各是幾行 numpy，定義在
 [品質評估](guide/metrics.md#what-each-metric-sees)。`stoi` 和 `estoi` 是 pystoi，`sdr`
 是照 mir_eval 做的 BSS Eval。kudio 把兩者裁到共同的長度再傳下去，所以它們的數字就是這些
-套件的數字。
+套件的數字，只有兩處不同，都寫在 [kudio 和 pystoi](#kudio-and-pystoi)：ESTOI 的最後幾位，
+pystoi 自己每次呼叫都會變；語音太少的配對，pystoi 給 1e-5，kudio 給 nan。
 
 ## kudio 和 librosa {#kudio-and-librosa}
 
@@ -242,6 +265,12 @@ kudio 的 pYIN 每一個轉移都搜尋，和 librosa 0.11 一樣；librosa 1.0 
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 雜訊底低 60 dB | 0/12001 | 0/6001 | 0/4001 | 0/3001 | 0/2401 | 0/2001 | 1/1501 | 5/1334 | 267/1201 | 63/1001 | 21/858 |
 | 雜訊底低 40 dB | 0/12001 | 0/6001 | 0/4001 | 0/3001 | 0/2401 | 0/2001 | 1/1501 | 5/1334 | 267/1201 | 63/1001 | 20/858 |
+
+scipy 低於 1.12 時，`voiced_prob` 除了最後幾位以外和 librosa 相同，音高和有聲判斷仍然逐位元
+相同。那些版本裡，kudio 拿來算 100 個門檻權重的 `scipy.special.betainc`，和 librosa 用的
+`scipy.stats.beta` 是兩段不同的程式碼：scipy 1.10.1 下有 17 個權重不同，最多差 1e-15。在
+numpy 1.24.4、scipy 1.10.1 上，比過的 1769 條音軌裡有 361 條的 `voiced_prob` 不同，
+最多差 7.8e-16；腳本在那裡把它另列一列，用測試的 2e-15 當容許值，表上其他各列和上面相同。
 
 時間伸縮本來就不打算和 librosa 一樣。kudio 的相位以 float64 累加，過了最後一個音框
 之後保持振幅、相位繼續轉，所以在結尾，人聲和 librosa 0.11 最多差峰值的 0.8 %，和 1.0
@@ -309,8 +338,18 @@ CI 上做比對的工作設了 `KUDIO_REQUIRE_PYSTOI=1`。
 | STOI 和 ESTOI，雜訊換成零：8 到 48 kHz、0.5 到 4 秒、float32 和 float64 | 72 | 0 |
 | 同上，邊界情形：剛好剩 30 個音框、停頓在峰值下 42 dB | 4 | 0 |
 | STOI，未修改的 pystoi | 1 | 0 |
-| ESTOI，未修改的 pystoi | 1 | 小於 1e-15 |
+| ESTOI，未修改的 pystoi，每對呼叫 20 次：8 到 48 kHz、2 到 4 秒、停頓有底噪 | 24 | 8.3e-17 |
+| 同上，停頓是數位靜音，float32 和 float64 | 24 | 1.6e-13 |
 | `score(['stoi', 'estoi'])` | 2 | 0 |
+
+ESTOI 的差全是 pystoi 的雜訊造成的：同樣的 20 次呼叫，pystoi 自己的 ESTOI 在停頓有底噪時
+最多差 1.4e-16，停頓是數位靜音時差到 2.8e-13；kudio 不加這個雜訊，每次都是同一個值。
+
+去掉靜音音框後剩不到 30 個音框，也就是語音不到大約 0.4 秒時，pystoi 發警告並傳回 1e-5；
+`score` 發警告並給 nan，因為真正的分數也可能是 1e-5 或更低，1e-5 說不出配對太短。
+`tools/validation/stoi.py` 在 8、16、22.05 和 48 kHz、一半是靜音的 0.5 秒配對上檢查這一點，
+STOI 和 ESTOI 都查，也做出上表那兩列呼叫 20 次的配對；它先設定 numpy 全域亂數的種子，所以
+每次跑都得到這些數字。
 
 ## 執行這些腳本 {#running-the-scripts}
 
@@ -320,9 +359,15 @@ CI 上做比對的工作設了 `KUDIO_REQUIRE_PYSTOI=1`。
 python tools/validation/quality.py
 ```
 
-每個腳本都匯入它所在 checkout 裡的 kudio，印出每項比對的最大差異和容許誤差，有一項
-超出時以 1 結束；缺少參考套件的列會略過並列出。pysepm 和 pySIIB 是 GPL-3.0，只在
-kudio 旁邊執行，kudio 裡沒有它們的任何程式碼。
+每個腳本都匯入它所在 checkout 裡的 kudio，印出每項比對的最大差異和容許誤差。每個差異
+都在容許誤差內時以 0 結束，有一項超出時以 1 結束，沒有東西可比時以 2 結束：命令列上給的
+檔案或資料夾不存在、`dnsmos.py` 的參考直譯器執行失敗，或者每項比對都要用到的套件沒裝，
+例如沒有 librosa 的 `against_librosa.py`、沒有 pysptk 的 `melcepstrum.py`、沒有 onnxruntime
+的 `dnsmos.py`，以及沒有 SRMRpy 也沒給 `--toolbox-test` 資料夾的 `srmr.py`；這時會用一行
+說明是哪一種，命令列本身有誤時，前面還有 argparse 印的用法。只有某幾列要用的套件沒裝時，那幾列會略過並列出，其餘照比。沒預料到的錯誤，
+例如 ZIP 不是它要的那一個，也以 2 結束，用一行寫出腳本、例外和訊息；加上 `-v`，或在環境變數
+設 `KUDIO_TRACEBACK=1`，會在那一行上面印出 traceback。按 Ctrl+C 停下時以 130 結束。
+pysepm 和 pySIIB 是 GPL-3.0，只在 kudio 旁邊執行，kudio 裡沒有它們的任何程式碼。
 
 | 腳本 | 檢查 | kudio 以外需要的東西 | 時間 |
 |---|---|---|---|
@@ -331,6 +376,8 @@ kudio 旁邊執行，kudio 裡沒有它們的任何程式碼。
 | `melcepstrum.py` | `mcd` | pysptk、fastdtw | 2 分鐘 |
 | `srmr.py [--toolbox-test DIR]` | `srmr` | SRMRpy；DIR 是 SRMRToolbox checkout 裡的 `test` 資料夾 | 有 DIR 時 53 s，沒有時 49 s；沒有 SRMRpy 時 1 s |
 | `wada.py [--table FILE]` | `wada_snr` | 不需要；FILE 是 snreval 的 `Alpha0.400000.txt` | 14 s |
+| `loudness.py` | `loudness` | 不需要；有裝 pyloudnorm 時也和它比 | 15 s |
+| `stoi.py` | `stoi`、`estoi` 和保留雜訊的 pystoi 比 | pystoi | 16 s |
 | `pesq_conformance.py --annex-a ZIP [--corrigendum-2 ZIP]` | `pesq` | pesq；ZIP 是 ITU 發佈的 P.862 Amendment 2 軟體檔和 Corrigendum 2 檔，照原樣使用 | 5 s |
 | `dnsmos.py --reference-python PY [--models DIR]` | `dnsmos`、`dnsmos_p808` | onnxruntime；PY 是裝了 `dnsmos_local.py` 所釘套件的直譯器；DIR 是 DNS-Challenge checkout 裡的 `DNSMOS` 資料夾；有裝的話，torchmetrics 和 0.9 以後的 librosa | 2 分鐘；沒有 DIR 時 5 s |
 | `intelligibility.py [--loizou-examples DIR]` | `ncm`、`csii` | pysepm_evo；DIR 放 NCM.m 的範例配對 | 約 4 分鐘 |
@@ -345,9 +392,10 @@ kudio 旁邊執行，kudio 裡沒有它們的任何程式碼。
 | `stats.py [--repetitions N]` | `bootstrap_ci`、`paired_ci`、`rate_ci`、`paired_rate_ci`、`permutation_test`、`holm` | scipy | 85 s；`--repetitions 500` 時 30 s |
 | `band_limit.py` | `audio_report` 的頻寬上限 | 不需要 | 2 分鐘 |
 | `report_checks.py` | `tonal_lines`，以及 `audio_report` 的削波計數和樣本格點 | 不需要 | 2 分鐘 |
+| `enhancement_gains.py` | 降噪那一頁[幫不上忙的情況](guide/enhancement.md#where-it-does-not-help)的表和底下的數字 | 不需要 | 5 s |
 | `against_librosa.py [--all] [--long]` | 重新取樣、短時傅立葉轉換與反轉換、梅爾頻帶與 MFCC、靜音切割、`f0`、`time_stretch` | librosa | librosa 0.11 約 1 分鐘、1.0 約 1.5 分鐘；加 `--all --long` 是 6 和 4.5 分鐘 |
 
-這一頁的數字來自五個環境：
+這一頁的數字來自六個環境：
 
 - Python 3.9.13、numpy 2.0.2、scipy 1.13.1、librosa 0.11.0、soxr 1.1.0 和 scikit-learn 1.6.1：
   `lsd.py`、`wada.py`、`wer.py`、`verification.py`、`stats.py`、`siib.py`、`band_limit.py` 和
@@ -365,9 +413,13 @@ kudio 旁邊執行，kudio 裡沒有它們的任何程式碼。
   以及再跑一次的 `stats.py` 和 `siib.py` 的預設執行。
 - Python 3.9.13，加上 DNS-Challenge 的 `requirements.txt` 釘的 numpy 1.22.4、librosa 0.8.1
   和 onnxruntime 1.13.1，以及 scipy 1.9.3：`dnsmos.py` 的參考那一半。
+- Python 3.9.13、numpy 1.24.4、scipy 1.10.1、pyloudnorm 0.2.0 和 pystoi 0.4.1：
+  `loudness.py`，它在 Python 3.13.9、numpy 2.5.4、scipy 1.18.1 上印出的結果相同；以及
+  `stoi.py`，它在 Python 3.13.9、numpy 2.5.5 上只有停頓有底噪時 pystoi 自己各次呼叫的差不同，
+  那裡是 1.1e-16。
 
 `against_librosa.py` 用的是 Python 3.9.13 上的 librosa 0.11.0 和 Python 3.13.9 上的
-librosa 1.0.1。時間是在一台桌上型電腦的 CPU 上量的。
+librosa 1.0.1；scipy 低於 1.12 的那一段，用的是 numpy 1.24.4、scipy 1.10.1 上的 librosa 0.11.0。時間是在一台桌上型電腦的 CPU 上量的。
 
 ## 輸入規則和不載入選用套件的匯入 {#the-input-rule-and-the-import-without-optional-packages}
 
@@ -390,6 +442,7 @@ librosa 1.0.1。時間是在一台桌上型電腦的 CPU 上量的。
 [^nvsr]: H. Liu, W. Choi, X. Liu, Q. Kong, Q. Tian and D. Wang, "Neural vocoder is all you need for speech super-resolution", Proc. Interspeech 2022, pp. 4227-4231, doi:10.21437/Interspeech.2022-11017, Eq. 7. Code: <https://github.com/haoheliu/ssr_eval>.
 [^srmr]: T. H. Falk, C. Zheng and W.-Y. Chan, "A non-intrusive quality and intelligibility measure of reverberant and dereverberated speech", IEEE Trans. Audio, Speech, Lang. Process. 18(7), pp. 1766-1774, 2010, doi:10.1109/TASL.2010.2052247.
 [^srmrnorm]: J. F. Santos, M. Senoussaoui and T. H. Falk, "An improved non-intrusive intelligibility metric for noisy and reverberant speech", Proc. IWAENC 2014, pp. 55-59, doi:10.1109/IWAENC.2014.6953337.
+[^bs1770]: Recommendation ITU-R BS.1770-4 (10/2015), "Algorithms to measure audio programme loudness and true-peak audio level". Annex 1 is the loudness measurement and Annex 2 the true-peak meter.
 [^wada]: C. Kim and R. M. Stern, "Robust signal-to-noise ratio estimation based on waveform amplitude distribution analysis", Proc. Interspeech 2008, pp. 2598-2601, doi:10.21437/Interspeech.2008-644.
 [^mhl09]: J. Ma, Y. Hu and P. C. Loizou, "Objective measures for predicting speech intelligibility in noisy conditions based on new band-importance functions", J. Acoust. Soc. Am. 125(5), pp. 3387-3405, 2009, doi:10.1121/1.3097493.
 [^ka05]: J. M. Kates and K. H. Arehart, "Coherence and the speech intelligibility index", J. Acoust. Soc. Am. 117(4), pp. 2224-2237, 2005, doi:10.1121/1.1862575.

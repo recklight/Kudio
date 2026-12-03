@@ -65,7 +65,7 @@ RATED = [name for name in PAIRED if name not in (
     'snr', 'si_sdr', 'segmental_snr', 'sdi', 'si_sdr_improvement', 'pit_si_sdr',
     'sdr_improvement', 'bss_eval')]
 
-#: SIIB scores nan with a warning under 5.45 s of speech, which REF does not
+#: SIIB scores nan with a warning under 5.46 s of speech, which REF does not
 #: hold, so where a test needs a number it gets the whole 6 s REF is cut from
 LONG = ('siib', 'siib_gauss')
 _LONG_REF = make_speech(SR, 6.0, seed=0).astype(np.float64)
@@ -264,7 +264,8 @@ def test_a_rate_given_another_way_scores_as_the_int(name, sr):
 def test_score_passes_the_rate_on_as_it_was_given():
     """Taking int(sr) first, score() would score llr at 16000.5 while llr
     itself refuses it."""
-    with pytest.raises(ValueError, match=r"^llr\(\): defined at 8 and 16 kHz only, not 16000.5 Hz"):
+    with pytest.raises(ValueError, match=r"^score\(\): llr cannot score this pair: "
+                                         r"defined at 8 and 16 kHz only, not 16000.5 Hz"):
         kudio.score(REF, DEG, 16000.5, ['llr'])
     with pytest.raises(ValueError, match=r"^score\(\): sr "):
         kudio.score(REF, DEG, float('nan'), ['snr'])
@@ -287,9 +288,26 @@ def test_a_back_end_that_would_overflow_says_so_instead_of_scoring(name, package
         value = kudio.score(REF * 1e160, DEG * 1e160, SR, [name])[name]
     said = [str(w.message) for w in caught]
     assert math.isnan(value)
-    assert len(said) == 1 and said[0].startswith(f"{name}(): the pair is too loud"), said
+    assert len(said) == 1 and said[0].startswith(f"score(): {name}: the pair is too loud"), said
 
 
 def test_score_refuses_an_unknown_name_by_name():
     with pytest.raises(ValueError, match=r"^score\(\): unknown metric"):
         kudio.score(REF, DEG, SR, ['snrr'])
+
+
+
+@pytest.mark.parametrize("name", ALL)
+def test_samples_far_past_full_scale_score_right_or_nan_for_being_too_loud(name):
+    """Past the root of float64's largest, a metric scores nan and says the
+    pair is too loud to square; short of it, and past float32's, it scores as
+    the pair at full scale does."""
+    from conftest import far_past_full_scale
+    mixed = {'si_sdr_improvement', 'sdr_improvement', 'bss_eval'}
+    if name in SINGLE:
+        call = lambda s: SINGLE[name](DEG * s, SR)              # noqa: E731
+    elif name in mixed:
+        call = lambda s: getattr(kudio, name)(REF * s, DEG * s, MIX * s)   # noqa: E731
+    else:
+        call = lambda s: PAIRED[name](REF * s, DEG * s, SR)     # noqa: E731
+    assert far_past_full_scale(name, call, metric=True) == []

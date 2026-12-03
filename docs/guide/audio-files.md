@@ -33,6 +33,21 @@ the files this block makes; run it in an empty folder.
         kudio.save_wave(f"takes/{name}", tone(250, 0.5), 16000)
     ```
 
+## When to use it
+
+| To | Use |
+|---|---|
+| see a file's rate, length, format and peak without loading it | [`audio_info`][kudio.core.io.audio_info] |
+| load a file as float32, at its own rate or another | [`file_load`][kudio.core.io.file_load] |
+| write an array to a file | [`save_wave`][kudio.core.io.save_wave] |
+| change the rate of an array already in memory | [`resample`][kudio.core.io.resample] |
+| collect the `.wav` files of folders and lists | [`check_input`][kudio.core.io.check_input], [`load_waves`][kudio.core.io.load_waves], [`copy_waves`][kudio.core.io.copy_waves] |
+| resample, normalise or re-encode a whole folder | [`convert_folder`][kudio.core.io.convert_folder] |
+| find a file name nothing is using | [`check_file`][kudio.core.io.check_file] |
+
+Whether a recording is any good is [Inspecting a recording](inspection.md);
+[Pick a page by the job](index.md#pick-a-page-by-the-job) lists every page.
+
 ## Looking before loading
 
 ```python
@@ -67,7 +82,7 @@ print(y.shape, sr, y8.shape, sr8, st.shape)
 OGG, MP3, AIFF and NIST SPHERE among them. `mono=True`, the default, averages
 the channels. A file it cannot read raises an
 [`AudioIOError`][kudio.exceptions.AudioIOError] naming the path and the reason;
-a rate of 0, NaN, `True` or 16000.5 is a `ValueError`.
+the rest of what it refuses is under [Limits and errors](#limits-and-errors).
 
 !!! warning "Channels last"
     `librosa.load(..., mono=False)` returns `(channels, frames)`. In kudio the
@@ -86,17 +101,14 @@ missing:
 pip install "kudio[compressed]"
 ```
 
+A file named as a format soundfile reads (`.wav`, `.flac`, `.ogg`, `.aiff`, ...)
+that soundfile cannot make out is not a valid one, and the error says so with
+soundfile's reason, ffmpeg or no ffmpeg. ffmpeg is still tried on it first, as
+it reads an m4a that somebody named `.wav`.
+
 An encoder pads its last block, so 2 s of sound comes back as 2.043 s from a
 bare AAC stream and 2.000 s from an m4a: [line such files
 up](metrics.md#finding-the-delay) before comparing them sample by sample.
-
-### A file that was cut short
-
-A WAV that ends before its header says is read as far as it goes, with a
-warning such as `take.wav: the header says 6.00 s and 3.00 s are there, 96022
-bytes fewer. The file may have been cut short.` A length of 0 or 0x7FFFF000 and
-up, which streaming writers leave, is not held against the file. A FLAC that was
-cut raises.
 
 ## Writing a file
 
@@ -116,31 +128,42 @@ print(kudio.file_load("out/hotf.wav")[0])
 [ 1.2 -1.3  0.5]
 ```
 
+Writing `hot16.wav` and `hot.flac` warns once each, with the count and the
+highest sample: `save_wave(): 2 of the 3 samples are past full scale, the
+highest at 1.3, and are clipped to it in out/hot16.wav (PCM_16)`.
+
 | `subtype` | Stores | Past ±1.0 |
 |---|---|---|
-| `PCM_16` (default) | integers, 65,536 steps | clipped to full scale |
-| `PCM_24` | integers, 16,777,216 steps | clipped to full scale |
+| `PCM_16` (default) | integers, 65,536 steps | clipped to full scale, with a warning |
+| `PCM_24` | integers, 16,777,216 steps | clipped to full scale, with a warning |
 | `FLOAT` | 32-bit floats | kept as written |
+| `ALAC_16` to `ALAC_32`, in `.caf` | integers, compressed without loss | clipped to full scale, with a warning |
 
 [`save_wave`][kudio.core.io.save_wave] creates missing folders, replaces an
 existing file only once the new one is whole, and resamples first with
-`d_sample=`. The subtype has to suit the container: FLAC takes `PCM_16` and
-`PCM_24`, not `FLOAT`. kudio clips and rounds every integer subtype itself;
-libsndfile's own conversion floors, half a 16-bit step low on average, and with
-its clipping off wraps 1.2 round to -0.8:
+`d_sample=`. A process that is killed, a window that is closed or a power cut
+can leave a `.kudio-take.wav.3f2a9c01.tmp` beside the file (a shorter name where
+that one would make the path too long); it can be deleted. The subtype has to suit the container: FLAC takes `PCM_16` and
+`PCM_24`, not `FLOAT`, and one it does not take is refused with the ones it
+does. Left out, it is `PCM_16`, or the container's own where it holds no PCM:
+`VORBIS` for `.ogg`, `MPEG_LAYER_III` for `.mp3`. kudio clips and rounds every
+integer subtype itself; libsndfile's own conversion floors, half a 16-bit step
+low on average, and with its clipping off wraps 1.2 round to -0.8:
 
 ![Left: a 220 Hz tone peaking at 1.25, read back from a FLOAT file from save_wave (intact), a PCM_16 file from save_wave (flat at plus and minus 1) and a PCM_16 file written with libsndfile's clipping off (the tops wrapped round to the other sign). Right: rounding error of 20,000 random samples written to 16 bits, spread from -1 to 0 steps through soundfile.write and from -0.5 to +0.5 through save_wave.](../images/audio-files-full-scale-light.webp#only-light)
 ![Left: a 220 Hz tone peaking at 1.25, read back from a FLOAT file from save_wave (intact), a PCM_16 file from save_wave (flat at plus and minus 1) and a PCM_16 file written with libsndfile's clipping off (the tops wrapped round to the other sign). Right: rounding error of 20,000 random samples written to 16 bits, spread from -1 to 0 steps through soundfile.write and from -0.5 to +0.5 through save_wave.](../images/audio-files-full-scale-dark.webp#only-dark)
 
+ALAC is written in `.caf`, from `ALAC_16` to `ALAC_32`, and `ALAC_32` keeps all
+32 bits of int32 and float64 input, as `PCM_32` does, where libsndfile writes it
+right. Its ALAC encoder writes loud noise wrong, in whole packets: `ALAC_32`
+even on one channel, `ALAC_20` and `ALAC_24` on two or more. `save_wave` reads
+every ALAC file back and refuses one written wrong, leaving the file at the path
+as it was; the message suggests `ALAC_16`, or FLAC or WAV with `PCM_24`. Sines
+and square waves come out right, so trying it with them shows nothing.
+
 An integer array is scaled by its own type's full scale everywhere in kudio:
 int16 by 1/32768, int32 by 1/2^31, uint8 around 128. int64 is refused, since on
 its scale 16-bit samples sit 288 dB down.
-
-### NaN and inf
-
-A file holding NaN or inf loads at its own rate, with a warning that counts the
-samples; at another rate it is an `AudioIOError`, since a resampler would spread
-them. `save_wave` refuses such samples and writes nothing.
 
 ## Changing the rate in memory
 
@@ -175,7 +198,10 @@ print(len(waves), sr, length, [p.name for p in copied])
 [`check_input`][kudio.core.io.check_input] is how every folder tool reads its
 input: files, folders at any depth, `.txt` lists (UTF-8, lines relative to the
 working directory) and lists of these, and returns the `.wav` files and what it
-could not use. [`load_waves`][kudio.core.io.load_waves] loads mono at the native
+could not use. In a folder it skips the files whose names start with a dot,
+such as the `._take.wav` macOS leaves beside each file it copies to a USB drive;
+a file named on its own or in a list is still taken.
+[`load_waves`][kudio.core.io.load_waves] loads mono at the native
 rate, `std_len=True` cut to the shortest; [`copy_waves`][kudio.core.io.copy_waves]
 copies flat by name, so the second `a.wav` arrives as `a2.wav`.
 
@@ -201,8 +227,13 @@ mixed to mono unless `mono=False`), trims silence if `trim_db=` is set,
 normalises to `peak=` or `lufs=` (not both), and writes `subtype=`, `PCM_16` by
 default, mirroring the tree below `dst`. A list is mirrored below the deepest
 folder its files share, or below `root=`. A taken name gets a free one, so empty
-`dst` or pass `overwrite=True` to redo a run. Under `lufs=` a file shorter than
-0.4 s fails, and a quiet file with one loud transient can pass full scale.
+`dst` or pass `overwrite=True` to redo a run. A `dst` that is `src` is refused,
+also when it leads there through a link, a junction or a symbolic one. With
+`dst` inside the folder `src`, what is in `dst` is not taken as input, by
+[`enhance_folder`][kudio.enhance.spectral.enhance_folder] as well. `enhance_folder`
+takes files named one by one as named, so a list of files with their own folder
+as `dst` and `overwrite=True` denoises them in place; `convert_folder` refuses
+that call, since all its files lie in `dst`.
 
 ```python
 result = kudio.convert_folder("incoming/", "clean/")
@@ -245,5 +276,32 @@ the parent folders, not the file, so ask right before `save_wave`.
 ## Clips kept by a GUI
 
 [`AudioDataManager`][kudio.core.manager.AudioDataManager] is the registry a GUI
-keeps behind its clip list. `save_all(dst_path=...)` writes every clip, and
+keeps behind its clip list. `save_all(dst_path=...)` writes every clip, one of
+two channels as two mono files `<name>_ch0.wav` and `<name>_ch1.wav`, and
 returns `False` without writing when two clips would land on one file.
+
+## Limits and errors
+
+| Function | Refuses | Goes on |
+|---|---|---|
+| [`file_load`][kudio.core.io.file_load] | a file it cannot read, with the path and the reason (`AudioIOError`): a missing file, an empty path, a folder, a file named `.wav`, `.flac` and so on that is not one, a FLAC cut short, m4a and the like without the `compressed` extra or ffmpeg; NaN or inf samples when asked for another rate, since a resampler would spread them (`AudioIOError`); a rate of 0, NaN, `True` or 16000.5 (`ValueError`) | a WAV that ends before its header says is read as far as it goes, with a warning such as `take.wav: the header says 6.00 s and 3.00 s are there, 96022 bytes fewer`; a header that gives the length of the samples as 0, which a recorder that stopped before it could go back to its header leaves, is read to the end of the file, with a warning that says how much was read; 0x7FFFF000 and up, which streaming writers leave, is not held against it. NaN or inf at the file's own rate load, with a warning that counts them |
+| [`audio_info`][kudio.core.io.audio_info] | a file it cannot read, an empty path, a folder (`AudioIOError`) | |
+| [`save_wave`][kudio.core.io.save_wave] | NaN or inf samples, samples past 3.4e38 in a subtype it writes from float32, such as `PCM_16`, `PCM_24` or `FLOAT` (`PCM_32` and `DOUBLE`, written from float64, take them), a subtype the container does not hold, a rate its header cannot hold, more channels than the format takes (FLAC up to 8, with the most it takes in the message), OGG Vorbis with 256 channels or more or above 200000 Hz, a DWVW subtype in any container, RAW included, which libsndfile writes and cannot read, samples libsndfile would write wrong, an empty path, a path that is a folder or lies below a file (`notes/out.wav` where `notes` is a file), an ALAC file libsndfile wrote wrong, as it writes loud noise (`AudioIOError`); int64 samples, channels first, a rate that is not a positive whole number (`ValueError`) | samples past full scale in an integer subtype are clipped, with a warning that counts them |
+| [`resample`][kudio.core.io.resample] | when it changes the rate: NaN or inf, and samples past 3.4e38, which float32, the type it works in, cannot hold (`ValueError`) | |
+| [`convert_folder`][kudio.core.io.convert_folder] | `peak=` with `lufs=`, `dst` the same folder as `src`, also through a link, a `dst` that is a file, lies below a file or is an empty path (`ValueError`); a source that is not there, has no `.wav` file in it, or is given as an empty path (`AudioIOError`) | a file that fails goes into `failed` with its reason, and the result is falsy; under `lufs=` that is a file shorter than 0.4 s. A quiet file with one loud transient is pushed past full scale, with a warning, and clipped when written |
+| [`check_input`][kudio.core.io.check_input] | | what it cannot use comes back in the second list |
+| [`load_waves`][kudio.core.io.load_waves], [`copy_waves`][kudio.core.io.copy_waves] | an input in which nothing is found: a path that is not there, `load_waves(): wave 'raw/' does not exist`, or no audio file in it (`AudioIOError`); `copy_waves` makes no folder then | a path of a list that is not there is skipped and logged |
+| [`AudioDataManager`][kudio.core.manager.AudioDataManager] | | `save_all` returns `False` and writes nothing when two clips would land on one file |
+
+Whenever `save_wave` refuses, the file already at the path stays as it was.
+Which subtypes, rates and channel counts each format takes is in its
+[docstring][kudio.core.io.save_wave].
+
+## Further reading
+
+- [Inspecting a recording](inspection.md): whether what you loaded is usable.
+- [Editing and effects](editing.md): cutting, filtering and trimming it.
+- [`kudio info`](../cli.md#info) and [`kudio convert`](../cli.md#convert): the
+  same from a shell.
+- [Audio files](../reference/audio-files.md) in the API reference: every
+  parameter.

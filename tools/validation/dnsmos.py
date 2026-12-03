@@ -53,13 +53,15 @@ What it checks:
    so that it downloads nothing.
 
 It prints the largest differences and exits with 1 if one is past its
-tolerance.
+tolerance, and with 2, having compared nothing, without onnxruntime or when
+the reference interpreter fails.
 """
 from __future__ import annotations
 
 import argparse
 import json
 import math
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -125,7 +127,8 @@ def serve_reference(folder: Path, models) -> None:
                                     'pSIG', 'pBAK', 'pOVRL', 'P808_MOS')}
         inputs = []
         for idx in range(num_hops):
-            audio_seg = audio[int(idx * hop_len_samples): int((idx + INPUT_LENGTH) * hop_len_samples)]
+            audio_seg = audio[int(idx * hop_len_samples):
+                              int((idx + INPUT_LENGTH) * hop_len_samples)]
             if len(audio_seg) < len_samples:
                 continue
             input_features = np.array(audio_seg).astype('float32')[np.newaxis, :]
@@ -176,7 +179,8 @@ def clips():
         yield f'{seconds:g}s clean', clean
         yield f'{seconds:g}s white 5 dB', mix(clean, noise(n, 2), 5)
         yield f'{seconds:g}s pink 10 dB', mix(clean, noise(n, 3, 'pink'), 10)
-        yield f'{seconds:g}s second talker 0 dB', mix(clean, speech(SR, seconds, seed=7, floor=0), 0)
+        yield f'{seconds:g}s second talker 0 dB', mix(clean, speech(SR, seconds, seed=7,
+                                                                   floor=0), 0)
         room = np.asarray(kudio.apply_rir(clean, kudio.rir(SR, rt60=0.4, seed=3)), float)[:n]
         yield f'{seconds:g}s room 0.4 s', room
         yield f'{seconds:g}s low-passed 4 kHz', sosfiltfilt(butter(8, 4000, fs=SR, output='sos'),
@@ -199,6 +203,17 @@ def main():
                         help="an interpreter with dnsmos_local.py's pinned packages")
     parser.add_argument('--models', help="a DNS-Challenge checkout's DNSMOS folder")
     args = parser.parse_args()
+    if shutil.which(args.reference_python) is None:
+        parser.error(f"--reference-python: {args.reference_python} is not an interpreter "
+                     f"that can be run")
+    if args.models and not Path(args.models).is_dir():
+        parser.error(f"--models: {args.models} is not a folder")
+    try:
+        import onnxruntime
+    except ImportError:
+        print("onnxruntime is not installed, and every check here needs it: "
+              "pip install onnxruntime")
+        return 2
 
     start = time.perf_counter()
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -220,11 +235,10 @@ def main():
         if run.returncode:
             print(run.stdout + run.stderr)
             print("the reference interpreter failed")
-            return 1
+            return 2
         reference = json.loads((folder / 'reference.json').read_text(encoding='utf-8'))
         theirs_in = {name: np.load(str(folder / f'{name}.p808in.npy')) for name in signals}
 
-    import onnxruntime
     import scipy
     print(f"kudio {kudio.__version__} from {Path(kudio.__file__).parent}; numpy "
           f"{np.__version__}, scipy {scipy.__version__}, onnxruntime "
@@ -348,4 +362,5 @@ if __name__ == '__main__':
             warnings.simplefilter('ignore')
             serve_reference(Path(sys.argv[2]), rest[1] if rest[:1] == ['--models'] else None)
         sys.exit(0)
-    sys.exit(main())
+    from _exit import run
+    run(main)

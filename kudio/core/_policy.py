@@ -18,7 +18,7 @@ import math
 import numbers
 import sys
 import warnings
-from typing import Iterator, Optional, Sequence, Tuple, Type, Union
+from typing import Iterator, List, Optional, Sequence, Tuple, Type, Union
 
 import numpy as np
 
@@ -39,17 +39,183 @@ ONE_STEP = 2.0 ** -15
 _CHECKED = contextvars.ContextVar('kudio_pair_checked', default=False)
 
 
+#: The renames of the :func:`called_as` blocks the code runs in, the innermost
+#: last: a warning from inside one goes out in the caller's name, as a refusal
+#: does. align warned as find_delay().
+_SAID_AS = contextvars.ContextVar('kudio_said_as', default=())
+
+#: The list of the innermost :func:`collecting` block the code runs in, and
+#: whether a warning the caller's filters make an error is raised there; None
+#: outside one.
+_HEARD = contextvars.ContextVar('kudio_heard', default=None)
+
+
 def _inside_kudio(frame) -> bool:
     name = frame.f_globals.get('__name__', '')
     return name == 'kudio' or name.startswith('kudio.')
 
 
+@contextlib.contextmanager
+def called_as(where: str, *inner: str) -> Iterator[None]:
+    """Say a refusal one of *inner* raises, ``inner(): ...``, in the name of
+    *where*, the function that was called and calls them: ``find_delay():``
+    told whoever had called :func:`kudio.align` of a function they never
+    called. The exception itself goes on, its type and its cause kept. A
+    warning one of *inner* gives through :func:`warn` is said in the name of
+    *where* too."""
+    token = _SAID_AS.set(_SAID_AS.get() + ((where, inner, None),))
+    try:
+        yield
+    except (ValueError, TypeError, LookupError, OSError) as e:
+        _rename(e, where, inner)
+        raise
+    except Exception as e:                    # kudio's own: KudioError
+        from kudio.exceptions import KudioError
+        if isinstance(e, KudioError):
+            _rename(e, where, inner)
+        raise
+    finally:
+        _SAID_AS.reset(token)
+
+
+def _rename(e: BaseException, where: str, inner: Sequence[str]) -> None:
+    if not e.args or not isinstance(e.args[0], str):
+        return
+    for name in inner:
+        if e.args[0].startswith(f"{name}()"):
+            e.args = (f"{where}(){e.args[0][len(name) + 2:]}",) + e.args[1:]
+            return
+
+
+def refusals_as(where: str, *inner: str):
+    """A function's body under :func:`called_as`."""
+    import functools
+
+    def wrap(function):
+        @functools.wraps(function)
+        def named(*args, **kwargs):
+            with called_as(where, *inner):
+                return function(*args, **kwargs)
+        return named
+    return wrap
+
+
+def refusals_named(where: str):
+    """A function's body whose refusals that name no function, those of the
+    helpers it shares with others, are said in the name of *where*."""
+    import functools
+    import re
+
+    def wrap(function):
+        @functools.wraps(function)
+        def named(*args, **kwargs):
+            try:
+                return function(*args, **kwargs)
+            except (ValueError, TypeError) as e:
+                if e.args and isinstance(e.args[0], str) and \
+                        not re.match(r"[\w.]+\(\)", e.args[0]):
+                    e.args = (f"{where}(): {e.args[0]}",) + e.args[1:]
+                raise
+        return named
+    return wrap
+
+
+@contextlib.contextmanager
+def collecting(*, errors: bool = False) -> Iterator[List[str]]:
+    """Gather the warnings kudio gives in the block, as text, instead of
+    giving them.
+
+    ``warnings.catch_warnings`` swaps the warning machinery of the whole
+    process up to Python 3.13, so a block of it on one thread took the
+    warnings every other thread gave in the meantime for its own, and kept
+    them from their callers. This list is the block's alone: a context
+    variable holds it, and :func:`warn` and :func:`give` look it up, so only
+    the warnings of this thread and this call land in it. Other packages'
+    warnings are not gathered and go out as they would.
+
+    :param errors: raise a warning that the caller's filters make an error,
+        as ``warnings.warn`` would, rather than gather it.
+    """
+    heard: List[str] = []
+    token = _HEARD.set((heard, errors))
+    try:
+        yield heard
+    finally:
+        _HEARD.reset(token)
+
+
+def _renamed(message: str) -> str:
+    for where, inner, metric in reversed(_SAID_AS.get()):
+        for name in inner:
+            if message.startswith(f"{name}()"):
+                if metric:
+                    return f"{where}(): {metric}{message[len(name) + 2:]}"
+                return f"{where}(){message[len(name) + 2:]}"
+    return message
+
+
+@contextlib.contextmanager
+def warnings_as(where: str, metric: str, *inner: str) -> Iterator[None]:
+    """Say a warning one of *inner* gives, ``inner(): ...``, as
+    ``where(): metric: ...``: what score() was asked for, in the name of the
+    function that was called. score(..., ['stoi']) warned as stoi(), which
+    nobody can call, and as snr() where the pair was too loud to square.
+    Refusals are left to what relays them."""
+    token = _SAID_AS.set(_SAID_AS.get() + ((where, inner, metric),))
+    try:
+        yield
+    finally:
+        _SAID_AS.reset(token)
+
+
+def _an_error(message: str, category: Type[Warning], frame) -> bool:
+    """Whether the filters make this warning, given at *frame*, an error: the
+    first filter that matches decides, as in ``warnings.warn``."""
+    module = 'sys' if frame is None else frame.f_globals.get('__name__', '<string>')
+    lineno = 1 if frame is None else frame.f_lineno
+    for action, text, kind, where, line in warnings.filters:
+        if ((text is None or text.match(message)) and issubclass(category, kind)
+                and (where is None or where.match(module))
+                and (line == 0 or line == lineno)):
+            return action == 'error'
+    return warnings.defaultaction == 'error'
+
+
+def _taken(message: str, category: Type[Warning], frame) -> bool:
+    """Whether a :func:`collecting` block took *message*, given at *frame*."""
+    held = _HEARD.get()
+    if held is None:
+        return False
+    heard, errors = held
+    if errors and _an_error(message, category, frame):
+        raise category(message)
+    heard.append(message)
+    return True
+
+
 def warn(message: str) -> None:
-    """*message* as a UserWarning at the first line outside kudio."""
+    """*message* as a UserWarning at the first line outside kudio, in the name
+    of the function that was called (:func:`called_as`); into the list of
+    the :func:`collecting` block it is given in, if any."""
+    message = _renamed(message)
     frame, level = sys._getframe(1), 2
     while frame.f_back is not None and _inside_kudio(frame):
         frame, level = frame.f_back, level + 1
-    warnings.warn(message, UserWarning, stacklevel=level)
+    if not _taken(message, UserWarning, frame):
+        warnings.warn(message, UserWarning, stacklevel=level)
+
+
+def give(message: str, category: Type[Warning] = UserWarning, stacklevel: int = 1) -> None:
+    """``warnings.warn(message, category, stacklevel)`` from the caller's
+    frame, or into the list of the :func:`collecting` block it is given in:
+    :func:`warn` for the warnings that name a line of their own."""
+    message = _renamed(message)
+    try:
+        frame = sys._getframe(stacklevel)
+    except ValueError:                  # a stack that short: warnings says sys
+        frame = None
+    if not _taken(message, category, frame):
+        warnings.warn(message, category, stacklevel=stacklevel + 1)
 
 
 def scored_nan(function: str, reason: str) -> float:

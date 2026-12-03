@@ -21,13 +21,15 @@ references that share no code with kudio:
   float32, as torch's ``.float()`` computes them) and NIST's SRE 2016 scoring
   script (version 4.1).
 
-It needs numpy, scipy and scikit-learn, and runs on the kudio of the checkout
-it sits in:
+It needs numpy and scipy, and scikit-learn for the comparisons with it and
+with the scorers built on its roc_curve; without scikit-learn those are
+skipped and named. It runs on the kudio of the checkout it sits in:
 
     python tools/validation/verification.py
 
 It prints the largest differences found, then every number the module
-docstring quotes, measured again, then how long a million trials take.
+docstring quotes, measured again, then how long a million trials take, and
+exits with 1 if a difference is past its tolerance.
 """
 from __future__ import annotations
 
@@ -44,6 +46,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from kudio.core import verification  # noqa: E402
 from kudio.core.verification import det_curve, eer, min_dcf  # noqa: E402
+
+try:
+    from sklearn.metrics import det_curve as sklearn_det_curve
+    from sklearn.metrics import roc_curve
+except ImportError:
+    sklearn_det_curve = roc_curve = None
 
 INF = math.inf
 
@@ -214,8 +222,12 @@ def lowest_cost(points, t, n, p_target, c_miss=1.0, c_fa=1.0):
 # ------------------------------------------- references: other scorers' rules
 
 def roc(scores, labels, **kwargs):
-    from sklearn.metrics import roc_curve
     return roc_curve(labels.astype(int), scores, pos_label=1, **kwargs)
+
+
+def with_sklearn(fn, scores, labels):
+    """fn's EER to four places, or '-' without scikit-learn."""
+    return '-' if roc_curve is None else '%.4f' % fn(scores, labels)
 
 
 def voxsrc_eer(scores, labels):
@@ -322,15 +334,27 @@ class Table:
     def __init__(self):
         self.rows = []
 
-    def add(self, what, cases, diffs, note=""):
+    def add(self, what, cases, diffs, tolerance, note=""):
         diffs = np.abs(np.asarray(diffs, dtype=float))
-        self.rows.append((what, cases, float(diffs.max()) if diffs.size else 0.0, note))
+        worst = float(diffs.max()) if diffs.size else 0.0
+        self.rows.append((what, cases, worst, tolerance, note))
+
+    def skip(self, what):
+        self.rows.append((what, 0, 0.0, INF, "skipped, no scikit-learn"))
 
     def show(self):
+        """Print the table; True if a difference is past its tolerance."""
         width = max(len(r[0]) for r in self.rows)
-        print(f"{'comparison':<{width}}  {'cases':>5}  {'largest |diff|':>14}  note")
-        for what, cases, worst, note in self.rows:
-            print(f"{what:<{width}}  {cases:>5}  {worst:>14.3g}  {note}")
+        print(f"{'comparison':<{width}}  {'cases':>5}  {'largest |diff|':>14}  "
+              f"{'limit':>5}  note")
+        failed = False
+        for what, cases, worst, tolerance, note in self.rows:
+            over = worst > tolerance
+            failed |= over
+            limit = '-' if math.isinf(tolerance) else f"{tolerance:.0e}"
+            print(f"{what:<{width}}  {cases:>5}  {worst:>14.3g}  {limit:>5}  {note}"
+                  f"{'  PAST' if over else ''}")
+        return failed
 
 
 def has_mixed_ties(scores, labels):
@@ -362,25 +386,28 @@ def against_exact(table: Table, small, medium):
     for scores, labels in medium:
         hull, _ = crossing_hull(*sorted_counts(scores, labels))
         d_hull_m.append(eer(scores, labels, method='rocch') - float(hull))
-    table.add("eer, default, against the brute-force sweep", len(small), d_lin,
+    table.add("eer, default, against the brute-force sweep", len(small), d_lin, 1e-12,
               "exact fractions")
-    table.add("eer, rocch, against the monotone-chain hull", len(small), d_hull, "exact")
-    table.add("eer, rocch, against the hull (1k-10k trials)", len(medium), d_hull_m, "exact")
+    table.add("eer, rocch, against the monotone-chain hull", len(small), d_hull, 1e-12,
+              "exact")
+    table.add("eer, rocch, against the hull (1k-10k trials)", len(medium), d_hull_m, 1e-12,
+              "exact")
     table.add("monotone-chain hull against Eq. 26 (max over priors)", len(small), d_minimax,
-              "both exact")
-    table.add("min_dcf against the brute-force sweep", len(small), d_dcf,
+              1e-12, "both exact")
+    table.add("min_dcf against the brute-force sweep", len(small), d_dcf, 1e-12,
               "8 cost settings each")
-    table.add("det_curve against the brute-force sweep", len(small), d_points,
+    table.add("det_curve against the brute-force sweep", len(small), d_points, 1e-12,
               "points and rates")
 
 
 def against_scorers(table: Table, lists):
-    from sklearn.metrics import det_curve as sklearn_det_curve
+    sklearn = roc_curve is not None
     d_vox, d_nist, d_sk, d_skdcf, d_kaldi, d_skdet = [], [], [], [], [], []
     nist_failed = 0
     ends = [0, 0]                         # sklearn's det_curve with each end
     for scores, labels in lists:
-        d_vox.append(eer(scores, labels) - voxsrc_eer(scores, labels))
+        if sklearn:
+            d_vox.append(eer(scores, labels) - voxsrc_eer(scores, labels))
         if not has_mixed_ties(scores, labels):
             try:
                 d_nist.append(eer(scores, labels) - nist_sre16_eer(scores, labels))
@@ -391,6 +418,8 @@ def against_scorers(table: Table, lists):
             if len(set(scores.tolist())) == scores.size:
                 d_kaldi.append(min_dcf(scores, labels, p_target=0.05)
                                - kaldi_min_dcf(list(scores), list(labels), 0.05))
+        if not sklearn:
+            continue
         fpr, tpr, thresholds = roc(scores, labels, drop_intermediate=False)
         curve = det_curve(scores, labels)
         d_sk.append(0.0 if np.array_equal(curve.thresholds[::-1], thresholds) else 1.0)
@@ -410,19 +439,28 @@ def against_scorers(table: Table, lists):
         d_skdet.extend(curve.p_miss[run] - fnr)
         ends[0] += start == 0
         ends[1] += start + thresholds.size == curve.thresholds.size
-    table.add("eer, default, against VoxSRC's brentq on roc_curve", len(lists), d_vox,
-              "brentq xtol 2e-12")
-    table.add("eer, default, against NIST's SRE 2016 script", len(d_nist), d_nist,
+    if sklearn:
+        table.add("eer, default, against VoxSRC's brentq on roc_curve", len(lists), d_vox,
+                  1e-11, "brentq xtol 2e-12")
+    else:
+        table.skip("eer, default, against VoxSRC's brentq on roc_curve")
+    table.add("eer, default, against NIST's SRE 2016 script", len(d_nist), d_nist, 1e-12,
               f"lists without mixed ties; the script fails on {nist_failed} more")
-    table.add("det_curve against roc_curve(drop_intermediate=False)", len(lists), d_sk,
-              "thresholds, P_fa, P_miss")
-    table.add("min_dcf against the lowest cost on roc_curve", len(lists), d_skdcf,
-              "p_target 0.05 and 0.01")
+    if sklearn:
+        table.add("det_curve against roc_curve(drop_intermediate=False)", len(lists), d_sk,
+                  1e-12, "thresholds, P_fa, P_miss")
+        table.add("min_dcf against the lowest cost on roc_curve", len(lists), d_skdcf,
+                  1e-12, "p_target 0.05 and 0.01")
+    else:
+        table.skip("det_curve and min_dcf against roc_curve")
     table.add("min_dcf against Kaldi's compute_min_dcf.py rule", len(d_kaldi), d_kaldi,
-              "lists without ties")
-    table.add("det_curve against sklearn's det_curve", len(lists), d_skdet,
-              f"a run of the same points; accept-all kept on {ends[0]}, "
-              f"reject-all on {ends[1]}")
+              1e-12, "lists without ties")
+    if sklearn:
+        table.add("det_curve against sklearn's det_curve", len(lists), d_skdet, 1e-12,
+                  f"a run of the same points; accept-all kept on {ends[0]}, "
+                  f"reject-all on {ends[1]}")
+    else:
+        table.skip("det_curve against sklearn's det_curve")
 
 
 def descriptions(table: Table, lists):
@@ -448,9 +486,9 @@ def descriptions(table: Table, lists):
         closest = 1 + np.flatnonzero(np.isclose(gap, gap.min(), rtol=1e-12, atol=0))
         means = (curve.p_miss[closest] + curve.p_fa[closest]) / 2
         d_sb.append(np.min(np.abs(speechbrain_eer(scores, labels) - means)))
-    table.add("Kaldi's compute-eer against its description", kaldi_cases, d_kaldi,
+    table.add("Kaldi's compute-eer against its description", kaldi_cases, d_kaldi, 1e-12,
               "lists without tied target scores")
-    table.add("SpeechBrain's EER against its description", len(lists), d_sb,
+    table.add("SpeechBrain's EER against its description", len(lists), d_sb, 1e-6,
               "its rates are float32")
 
 
@@ -458,22 +496,30 @@ def descriptions(table: Table, lists):
 
 def quoted():
     print("\nNumbers quoted in kudio.core.verification, measured again:")
+    if roc_curve is None:
+        print("  (no scikit-learn: VoxSRC's and voxceleb_trainer's figures and roc_curve's "
+              "points are skipped)")
     scores, labels = ELEVEN
-    print("  eleven trials: default %.4f, rocch %.4f, NIST SRE 2016 %.4f, VoxSRC %.4f,"
+    print("  eleven trials: default %.4f, rocch %.4f, NIST SRE 2016 %.4f, VoxSRC %s,"
           % (eer(scores, labels), eer(scores, labels, method='rocch'),
-             nist_sre16_eer(scores, labels), voxsrc_eer(scores, labels)))
-    print("                 Kaldi %.4f, SpeechBrain %.4f, voxceleb_trainer %.4f"
+             nist_sre16_eer(scores, labels), with_sklearn(voxsrc_eer, scores, labels)))
+    print("                 Kaldi %.4f, SpeechBrain %.4f, voxceleb_trainer %s"
           % (kaldi_eer(scores, labels), speechbrain_eer(scores, labels),
-             voxceleb_trainer_eer(scores, labels)))
-    fpr, tpr, _ = roc(scores, labels, drop_intermediate=False)
-    closest = int(np.argmin(np.abs((1 - tpr) - fpr)))
-    kept_fpr, kept_tpr, _ = roc(scores, labels)
-    kept = any(f == fpr[closest] and t == tpr[closest] for f, t in zip(kept_fpr, kept_tpr))
-    print("                 the point where the rates are closest, P_fa %.4f and P_miss %.4f, "
-          "is %s by roc_curve's default"
-          % (fpr[closest], 1 - tpr[closest], "kept" if kept else "dropped"))
+             with_sklearn(voxceleb_trainer_eer, scores, labels)))
+    if roc_curve is not None:
+        fpr, tpr, _ = roc(scores, labels, drop_intermediate=False)
+        closest = int(np.argmin(np.abs((1 - tpr) - fpr)))
+        kept_fpr, kept_tpr, _ = roc(scores, labels)
+        kept = any(f == fpr[closest] and t == tpr[closest]
+                   for f, t in zip(kept_fpr, kept_tpr))
+        print("                 the point where the rates are closest, P_fa %.4f and "
+              "P_miss %.4f, is %s by roc_curve's default"
+              % (fpr[closest], 1 - tpr[closest], "kept" if kept else "dropped"))
 
     worst = 0.0
+    rules = {'Kaldi': kaldi_eer, 'SpeechBrain': speechbrain_eer}
+    if roc_curve is not None:
+        rules['voxceleb_trainer'] = voxceleb_trainer_eer
     for seed in range(6):
         s, y = gaussian_40k(seed)
         default = eer(s, y)
@@ -484,10 +530,10 @@ def quoted():
                   "unit costs at the effective prior 0.1/1.09: %.3f"
                   % (min_dcf(s, y, p_target=0.01, c_miss=10), min_dcf(s, y, p_target=0.01),
                      min_dcf(s, y, p_target=0.1 / 1.09)))
-        for rule in (kaldi_eer, speechbrain_eer, voxceleb_trainer_eer):
+        for rule in rules.values():
             worst = max(worst, abs(rule(s, y) - default))
-    print("                 Kaldi, SpeechBrain, voxceleb_trainer: within %.4f points of the "
-          "default on six such lists" % (100 * worst))
+    print("                 %s: within %.4f points of the default on six such lists"
+          % (", ".join(rules), 100 * worst))
 
     rng = np.random.default_rng(0)
     y = np.r_[np.ones(2000, bool), np.zeros(20000, bool)]
@@ -547,23 +593,29 @@ def timing():
     print("  eer, rocch         %.3f s" % best_of(eer, scores, labels, method='rocch'))
     print("  min_dcf            %.3f s" % best_of(min_dcf, scores, labels, p_target=0.05))
     print("  det_curve          %.3f s" % best_of(det_curve, scores, labels))
-    print("  sklearn roc_curve  %.3f s" % best_of(roc, scores, labels))
+    if roc_curve is not None:
+        print("  sklearn roc_curve  %.3f s" % best_of(roc, scores, labels))
 
 
 def main():
     import scipy
-    import sklearn
+    sklearn = sys.modules.get('sklearn')
     print(f"numpy {np.__version__}, scipy {scipy.__version__}, "
-          f"scikit-learn {sklearn.__version__}, Python {sys.version.split()[0]}\n")
+          f"scikit-learn {getattr(sklearn, '__version__', 'none')}, "
+          f"Python {sys.version.split()[0]}\n")
     small, medium = small_lists(), medium_lists()
     table = Table()
     against_exact(table, small, medium)
     against_scorers(table, small + medium + [ELEVEN])
     descriptions(table, small + medium + [ELEVEN])
-    table.show()
+    failed = table.show()
     quoted()
     timing()
+    print("\n" + ("SOME DIFFERENCES ARE PAST TOLERANCE" if failed
+                  else "every difference within its tolerance"))
+    return 1 if failed else 0
 
 
 if __name__ == '__main__':
-    main()
+    from _exit import run
+    run(main)

@@ -140,10 +140,26 @@ def test_play_volume_clips_integer_audio_rather_than_wrapping(monkeypatch):
     assert played["wav"].tolist() == [32767, -32768, 2000]
 
 
+def test_a_volume_whose_samples_float32_cannot_hold_is_refused(monkeypatch):
+    """The volume was cast to float32 before it was applied, as gain's was:
+    1e40 was inf, and the clip went to be played as inf."""
+    played = {}
+    monkeypatch.setattr("kudio.core.manager.play_audio",
+                        lambda wav, rate: played.update(wav=wav, rate=rate))
+    m = AudioDataManager()
+    m.add_new_file("take", wave=[np.full(4, 0.5, np.float32)], sr=16000, ch=1)
+    with pytest.raises(ValueError) as caught:
+        m.play_audio("take", volume=1e40)
+    assert str(caught.value) == (
+        "AudioDataManager.play_audio(): the samples that come out go as high as 5e+39, and "
+        "float32, which it gives them back in, holds 3.4e+38 at most; audio runs from -1 to 1")
+    assert not played
+
+
 # -- override replaces a clip with a clip ----------------------------------------
 @pytest.mark.parametrize("wave, said", [
-    (np.zeros(1600, dtype=np.float32), r"^add_new_file\(\): wave has to be a list holding one "
-                                       r"waveform, got an array of shape \(1600,\)"),
+    (np.zeros(1600, dtype=np.float32), r"^AudioDataManager\.add_new_file\(\): wave has to be a "
+                                       r"list holding one waveform, got an array of shape \(1600,\)"),
     (np.zeros(1, dtype=np.float32), r"got an array of shape \(1,\)"),
     ([], r"got list \[\]"),
     ([np.zeros(8), np.zeros(8)], r"got list "),
@@ -196,3 +212,70 @@ def test_a_file_that_cannot_be_read_leaves_no_clip(tmp_path):
     kudio.save_wave(bad, 0.1 * np.ones(1600), 16000)
     mgr.add_local_file(bad)
     assert len(mgr.get_wave("take")[0]) == 1600
+
+
+def test_every_refusal_of_the_manager_is_said_in_the_classs_name(tmp_path):
+    """set_params said its rate as set_params(); add_sr, add_ch and add_dir
+    raised KeyError: 'nope'; add_local_file said File not found, and Could not
+    load audio file for one that does not read; save_ and save_all of a clip
+    with no rate said save_wave(); play_audio of volume 'x' was numpy's
+    UFuncTypeError, and an index past the clips list's own IndexError."""
+    mgr = AudioDataManager()
+    mgr.add_new_file(name="take", wave=[np.zeros(16, np.float32)])     # no rate
+    (tmp_path / "noise.wav").write_bytes(b"not audio at all" * 10)
+    calls = {
+        'set_params': [lambda: mgr.set_params(None, 1), lambda: mgr.set_params(-1, 1),
+                       lambda: mgr.set_params(16000, 3)],
+        'add_new_file': [lambda: mgr.add_new_file(name="x", wave=np.zeros(4)),
+                         lambda: mgr.add_new_file(name="x", override="yes"),
+                         lambda: mgr.add_new_file(name="x", sr=-1),
+                         lambda: mgr.add_new_file(dir=3),
+                         lambda: mgr.add_new_file(name="x", wave=[np.zeros((8, 2))], ch=3)],
+        'add_wave': [lambda: mgr.add_wave("nope", np.zeros(4)),
+                     lambda: mgr.add_wave("take", np.zeros((2, 2, 2))),
+                     lambda: mgr.add_wave("take", None)],
+        'add_sr': [lambda: mgr.add_sr("nope", 16000), lambda: mgr.add_sr("take", -1)],
+        'add_ch': [lambda: mgr.add_ch("nope", 1)],
+        'add_dir': [lambda: mgr.add_dir("nope", "x.wav"), lambda: mgr.add_dir("take", 3)],
+        'add_local_file': [lambda: mgr.add_local_file(tmp_path / "missing.wav"),
+                           lambda: mgr.add_local_file(tmp_path / "noise.wav"),
+                           lambda: mgr.add_local_file(3)],
+        'del_from_path': [lambda: mgr.del_from_path(3)],
+        'save_': [lambda: mgr.save_("take", down_sample=-1), lambda: mgr.save_("take", 3),
+                  lambda: mgr.save_("take", tmp_path)],
+        'save_all': [lambda: mgr.save_all(down_sample=-1), lambda: mgr.save_all(3),
+                     lambda: mgr.save_all(tmp_path)],
+        'play_audio': [lambda: mgr.play_audio("take", volume="x"),
+                       lambda: mgr.play_audio("take", volume=float("nan"))],
+        '__getitem__': [lambda: mgr[5]],
+    }
+    for method, refused in calls.items():
+        for call in refused:
+            with pytest.raises(Exception) as caught:
+                call()
+            said = caught.value.args[0]
+            assert said.startswith(f"AudioDataManager.{method}(): "), said
+    assert list(mgr.get_names()) == ["take"] and len(mgr.get_wave("take")) == 1
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["noise.wav"]
+
+
+@pytest.mark.parametrize("wave, said", [
+    (np.float64(0.5), r"takes \(frames,\) or \(frames, channels\), got shape \(\)"),
+    (np.zeros((2, 2, 2)), r"got shape \(2, 2, 2\)"),
+    (np.arange(8, dtype=np.int64), r"the samples are int64"),
+    ("text", r"not real numbers"),
+    (np.zeros((16, 2)), r"wave is one channel of the clip, got 2"),
+], ids=["a number", "3-D", "int64", "text", "two channels"])
+def test_add_wave_takes_one_channel_as_add_new_file_does(wave, said):
+    """It took anything, and save_all refused it later in save_wave's name,
+    after the clips before it had been written."""
+    mgr = AudioDataManager()
+    mgr.add_new_file(name="take", wave=[np.zeros(16, np.float32)])
+    with pytest.raises(ValueError, match=r"^AudioDataManager\.add_wave\(\): .*" + said):
+        mgr.add_wave("take", wave)
+    assert len(mgr.get_wave("take")) == 1
+    with pytest.raises(KeyError, match="no clip named 'nope'"):
+        mgr.add_wave("nope", np.zeros(16))
+    mgr.add_wave("take", np.zeros((16, 1), np.int16))
+    assert [w.shape for w in mgr.get_wave("take")] == [(16,), (16,)]
+    assert mgr.get_wave("take")[1].dtype == np.int16

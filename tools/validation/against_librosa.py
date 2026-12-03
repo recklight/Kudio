@@ -47,14 +47,21 @@ seeds, so the counts below are the tests' counts:
    leaves (SINAD). 10 s at 48 kHz; with --long 60 s and 300 s as well.
 
 Everything in 1 to 5 is the same arithmetic, so the limit there is 0, to the
-bit. The time stretch is not meant to be the same: kudio keeps the phases in
+bit, but for pYIN's voiced_prob below scipy 1.12. There scipy.special.betainc,
+which kudio takes the thresholds' weights from, and scipy.stats.beta, which
+librosa does, are two pieces of code: with scipy 1.10.1, 17 of the 100 weights
+differ, by up to 1e-15. voiced_prob then has a row of its own, with the tests'
+limit of 2e-15, and f0 and the voicing are still held to the bit.
+
+The time stretch is not meant to be the same: kudio keeps the phases in
 float64 where librosa 0.11 kept those of float32 audio in float32, and goes on
 past the last frame where both librosas do something else. Its limits are the
 tests': 0.7 % of the peak against 0.11 and 5 parts in a million against 1.0,
 away from the last frames; what I measured is 0.47 % and 4.3 in a million. The
 tones are held to what they should come out as.
 
-It prints a table and exits with 1 if a difference is past its limit. The run
+It prints a table and exits with 1 if a difference is past its limit, and
+with 2, having compared nothing, without librosa. The run
 takes about a minute with librosa 0.11 and a minute and a half with 1.0, whose
 default search is measured as well; --all adds about 3.5 minutes with 0.11 and
 1.5 with 1.0, and --long about 1.5.
@@ -101,6 +108,9 @@ except ImportError:
 RESULTS = []
 RNG = np.random.default_rng(0)
 
+#: scipy before 1.12, where pYIN's voiced_prob is kudio's but for its last bits
+OLD_BETAINC = tuple(int(n) for n in scipy.__version__.split('.')[:2]) < (1, 12)
+
 
 def report(check, cases, apart, diff, limit=0.0):
     RESULTS.append((check, cases, apart, diff, limit))
@@ -139,8 +149,8 @@ class Tally:
         self.diff = max(self.diff, diff)
         self.first = self.first or what
 
-    def report(self, check):
-        report(check, self.cases, self.apart, self.diff)
+    def report(self, check, limit=0.0):
+        report(check, self.cases, self.apart, self.diff, limit)
         if self.first:
             print(f"  {check}: first apart, {self.first}")
 
@@ -433,7 +443,8 @@ def check_silence():
                     got, cut = kudio.trim_silence(y, **how)
                     want, index = librosa.effects.trim(y.T, **how)
                     trimmed.begin()
-                    trimmed.same(np.array(cut, np.int64), np.array([int(i) for i in index]),
+                    trimmed.same(np.array(cut, np.int64),
+                                 np.array([int(i) for i in index], np.int64),
                                  f"where trim cuts {name} {how}")
                     trimmed.same(got, want.T, f"trim {name} {dtype} {how}")
                     pieces = kudio.split_on_silence(y, **how)
@@ -492,7 +503,11 @@ class Pitch:
 
     def __init__(self):
         self.tally = Tally()
+        self.prob = Tally()         # voiced_prob, on its own below scipy 1.12
         self.default = []           # (what, frames apart, frames) where 1.0's default differs
+
+    def same_prob(self, got, want, what):
+        (self.prob if OLD_BETAINC else self.tally).same(got, want, what)
 
     def compare(self, y, sr, what, fmin=65.0, fmax=400.0, frame=None, hop=None, center=True,
                 hard_signal=False):
@@ -504,8 +519,7 @@ class Pitch:
         self.tally.begin()
         self.tally.same(got.f0, want[0], f"f0 of {what}")
         self.tally.same(got.voiced, want[1], f"voiced of {what}")
-        if tuple(int(n) for n in scipy.__version__.split('.')[:2]) >= (1, 12):
-            self.tally.same(got.voiced_prob, want[2], f"voiced_prob of {what}")
+        self.same_prob(got.voiced_prob, want[2], f"voiced_prob of {what}")
         if hard_signal and whole_search():
             plain = librosa.pyin(np.asarray(y, np.float32), **how)
             frames = np.flatnonzero(plain[1] != got.voiced).tolist()
@@ -551,8 +565,9 @@ def check_pitch():
                                 **whole_search())
             got = _yin.track(y, sr, 65.0, 400.0, 2048, hop, True)
             p.tally.begin()
-            for a, b, part in zip(got, want, ('f0', 'voiced', 'voiced_prob')):
-                p.tally.same(a, b, f"{part} of {len(y)} samples, hop {hop}")
+            p.tally.same(got[0], want[0], f"f0 of {len(y)} samples, hop {hop}")
+            p.tally.same(got[1], want[1], f"voiced of {len(y)} samples, hop {hop}")
+            p.same_prob(got[2], want[2], f"voiced_prob of {len(y)} samples, hop {hop}")
     for frame in (494, 495, 511, 512, 600, 1023, 1500, 2047, 2048, 3001, 4096):
         rng = np.random.default_rng(2)
         cases = [(jumps(16000, 0.5, rng), "jumps", hop, center)
@@ -588,6 +603,8 @@ def check_pitch():
         p.tally.begin()
         p.tally.same(kudio.f0(samples, 16000).f0, want, what)
     p.tally.report(f"f0 against pyin{', the whole search' if whole_search() else ''}")
+    if OLD_BETAINC:
+        p.prob.report(f"  its voiced_prob on scipy {scipy.__version__}", limit=2e-15)
     print(f"  of {hard_cases} hard signals {shown} compared, and {p.tally.cases - shown} "
           f"more{'' if EVERY == 1 else '; --all compares every case'}")
     if whole_search():
@@ -735,7 +752,7 @@ def main():
     args = parser.parse_args()
     if librosa is None:
         print("librosa is not installed, and every check here needs it: pip install librosa")
-        return 1
+        return 2
     EVERY = 1 if args.all else 9
     start = time.perf_counter()
     print(f"kudio {kudio.__version__} from {Path(kudio.__file__).parent}; librosa "
@@ -757,4 +774,5 @@ def main():
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    from _exit import run
+    run(main)

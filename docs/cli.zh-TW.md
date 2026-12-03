@@ -34,12 +34,19 @@ python -m kudio.cli info take.wav   # when the kudio script is not on PATH
   `normalize` 保留聲道。
 - 單一輸入可以是 libsndfile 讀得了的任何格式，裝了 `compressed` 套件組還能讀
   [m4a、aac 和 webm](guide/audio-files.md#formats-soundfile-does-not-read)。資料夾模式和 `synth`
-  收集每個子資料夾裡的 `.wav` 檔。
-- 沒有 `--subtype` 的指令都寫 16 位元 PCM。單一輸出依檔名決定格式，已存在時直接取代；`convert
-  --recursive` 會替已存在的輸出換名字；`synth` 會先清空輸出資料夾。
+  收集每個子資料夾裡的 `.wav` 檔，檔名以「.」開頭的除外，例如 macOS 拷到隨身碟時在每個檔
+  旁邊留下的 `._take.wav`；直接指名或寫在清單裡的照收。
+- 沒有 `--subtype` 的指令都寫 16 位元 PCM；`.ogg` 和 `.mp3` 裝不了 PCM，各寫 Vorbis 和 MP3。
+  單一輸出依檔名決定格式，已存在時直接取代，`--labels`、`--per-item`、`--bib`、`--manifest`
+  指定的檔案也一樣。`convert --recursive` 和 `enhance --recursive` 不動已存在的輸出，新的寫到
+  下一個沒被用的名字 `take2.wav`。所以中途停掉再跑一次，已經寫好的檔會再寫一份，`take0.wav`
+  旁邊多一個 `take02.wav`（第三次是 `take03.wav`）；指令沒有跳過或取代它們的選項，重跑前請先
+  清空輸出資料夾。在 Python
+  裡給 `overwrite=True` 會取代它們。`--split-to` 和 `--write-to` 取代資料夾裡同名的檔，其他的
+  不動；`synth` 會先清空輸出資料夾。
 - 結果寫到標準輸出；錯誤、記錄、警告和進度條寫到標準錯誤。請檢查結束碼，不要檢查輸出。
-- `-v` 放在子指令之前（`kudio -v report take.wav`）：DEBUG 記錄，錯誤時印出 traceback 而不是
-  一行訊息。`kudio --version` 印出安裝的版本。
+- `-v` 放在子指令之前（`kudio -v report take.wav`）：DEBUG 記錄，錯誤時在那一行訊息之前先印出
+  traceback，結束碼照樣是 2。`kudio --version` 印出安裝的版本。
 
 ## 範例檔案 {#the-example-files}
 
@@ -202,12 +209,11 @@ kudio vad take.wav
     1     0.550 -    2.460  (1.910s)
     2     2.950 -    5.270  (2.320s)
     3     5.980 -    7.460  (1.480s)
-    4     8.150 -    9.560  (1.410s)
-4 span(s), 7.12s of 10.00s (71%)
+    4     8.160 -    9.560  (1.400s)
+4 span(s), 7.11s of 10.00s (71%)
 ```
 
-以秒為單位的語音區段；`--split-to DIR` 把每段寫成獨立檔案，`--labels FILE` 寫出 Audacity 標籤軌。
-沒有語音時結束碼為 1。
+以秒為單位的語音區段；`--split-to DIR` 把每段寫成獨立檔案。沒有語音時結束碼為 1。
 
 ### pitch {#pitch}
 
@@ -242,8 +248,8 @@ wrote mic_a.wav (16000 Hz, PCM_16)
 ```
 
 一個檔案，或加 `--recursive` 經由 [`convert_folder`][kudio.core.io.convert_folder] 處理整棵樹，
-在輸出資料夾底下照原結構放：`--rate`、`--subtype`、`--lufs` 或 `--peak`、`--trim-db`。有檔案失敗
-時結束碼為 1。
+在輸出資料夾底下照原結構放：`--rate`、`--subtype`、`--lufs`、`--trim-db`。有檔案失敗時結束碼
+為 1。
 
 ### normalize {#normalize}
 
@@ -255,11 +261,12 @@ kudio normalize take.wav loud.wav --lufs -6
 ```text
 wrote hot_r128.wav normalised to -23.0 LUFS
 wrote loud.wav normalised to -6.0 LUFS
-warning: normalize_lufs: -6.0 LUFS puts the peak at 2.09 (6.4 dBFS over); the signal will clip when written to an integer format
+warning: normalize_lufs(): -6.0 LUFS puts the peak at 2.09 (6.4 dBFS over); the signal will clip when written to an integer format
+warning: save_wave(): 12511 of the 160000 samples are past full scale, the highest at 2.09, and are clipped to it in loud.wav (PCM_16)
 ```
 
-`--lufs`（BS.1770 響度）或 `--peak`；保留聲道。增益讓樣本超過滿刻度時會回報，16 位元檔案會被
-削峰，所以請寫 `--subtype FLOAT` 或把目標調低。
+`--lufs`（BS.1770 響度）或 `--peak`；保留聲道。增益讓樣本超過滿刻度時會回報，寫成 16 位元檔案
+削峰時也會再回報一次，所以請寫 `--subtype FLOAT` 或把目標調低。
 
 ### trim {#trim}
 
@@ -339,8 +346,10 @@ INFO kudio.core.synth: 18 noisy files from 3 SNRs, 2 noises and 1 room(s)
 ```
 
 一次 [`Synthesizer`][kudio.core.synth.Synthesizer] 執行：`--mode`（預設 `inc`）、`--snr`、
-`--rt60`、`--drr`、`--targets`、`--channel`、`--subtype`、`--rate` 和 `--manifest FILE`。它照
-[建立含雜訊資料集](guide/synthesis.md)裡的保護規則清空 `--out`，並印出用的種子。
+`--seed`、`--rt60`、`--drr`、`--targets`、`--channel`、`--channel-loss`、`--channel-burst` 和
+`--manifest FILE`。寫出的是各乾淨檔自己取樣率的 16 位元 PCM；混音會超過滿刻度而要寫 float，或要
+別的取樣率，請在 Python 裡用 `Synthesizer(subtype="FLOAT")` 或 `syn(target_sr=)`。它照[建立含雜訊資料集](guide/synthesis.md)裡的保護規則清空
+`--out`，並印出用的種子。
 
 ## 降噪 {#denoising}
 
@@ -384,7 +393,7 @@ WARNING kudio.core.evaluator: PESQ unavailable: pip install "kudio[pesq]" (build
 
 [`compare_enhancers`][kudio.enhance.spectral.compare_enhancers]：所有方法，或 `--methods` 指定的，
 配預設的估計方法、`--noise`，或 `--noises all`；有參考訊號時最好的排第一。`--write-to DIR` 寫出
-每個輸出。
+每個輸出。有方法失敗時結束碼為 1。
 
 ## 對齊兩段錄音 {#lining-up-two-recordings}
 
@@ -430,8 +439,8 @@ kudio score testset/enhanced --reference testset/clean --baseline testset/noisy 
 | STOI | higher | 0.720 [0.694, 0.740] | 0.732 [0.700, 0.758] | +0.012 [+0.005, +0.022] | 0.0181 | 0.0181 | 24 | 0 |
 | SI-SDR (dB) | higher | 5.00 [4.99, 5.01] | 12.00 [11.90, 12.10] | +7.00 [+6.90, +7.10] | 0.0005 | 0.00098 | 24 | 0 |
 
-Signature for the means and the baselines: kudio:5.0.0|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|n:24|ci:kind=bootstrap_ci,method=bca,confidence=0.95,n_resamples=10000,seed=0,groups=12
-Signature for the differences: kudio:5.0.0|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|n:24|ci:kind=paired_ci,method=bca,confidence=0.95,n_resamples=10000,seed=0,groups=12
+Signature for the means and the baselines: kudio:5.0.1|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|n:24|ci:kind=bootstrap_ci,method=bca,confidence=0.95,n_resamples=10000,seed=0,groups=12
+Signature for the differences: kudio:5.0.1|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|n:24|ci:kind=paired_ci,method=bca,confidence=0.95,n_resamples=10000,seed=0,groups=12
 References: kudio, taal2011stoi, leroux2019sdr, luo2019convtasnet
 wrote 24 row(s) to scores.csv
 ```
@@ -465,10 +474,21 @@ kudio devices
 | `align` | 相關係數低於 0.5 |
 | `room FILE` | 衰減看起來不像脈衝響應 |
 | `convert --recursive`、`enhance --recursive` | 有檔案失敗 |
+| `compare` | 有方法失敗 |
 | `score` | 有語句在某一欄沒有分數 |
 
-結束碼 2 是錯誤，標準錯誤上一行訊息：用法錯誤、讀不了的檔案、函式庫拒絕的參數。其他情況結束碼
-是 0。一項檢查在 shell 腳本裡就是一行；`||` 遇到結束碼 2 也會觸發，所以必要時請分開檢查 1 和 2：
+結束碼 2 是錯誤，標準錯誤上一行訊息，命令列本身有誤時，前面還有這個指令的用法：用法錯誤、
+要資料夾的選項給了檔案或要檔案的給了資料夾、輸出路徑的上一層是檔案（`notes` 是檔案時的
+`notes/out.wav`）、給了 `''` 的路徑、讀不了的檔案、函式庫拒絕的參數；在 Python 裡記憶體不夠（讀檔時
+也算），那一行會寫出檔案的大小，和這個指令大約要多少記憶體，`convert` 算的是它寫出的樣本：單聲道、
+`--rate` 之後的長度，升取樣時比檔案本身大；讀檔和混成單聲道要得更多時（降取樣常是這樣），
+算的是讀檔那一段；以及其他沒預料到的錯誤，會寫出它的型別，例如
+`kudio info: RuntimeError: ...`。每一行錯誤都以 `kudio 指令: ` 開頭，命令列自己拒絕的也一樣，
+所以一份記錄裡跑了好幾個指令時，看得出每一行是誰說的。用 Ctrl+C 停下時結束碼是 130。
+其他情況結束碼是 0。記憶體在 OpenBLAS（numpy 底下的數學函式庫）裡用完，是 kudio 唯一回報
+不了的失敗：OpenBLAS 當場結束整個行程，結束碼是 1，標準錯誤上是 `OpenBLAS error: Memory allocation still failed
+after 10 retries, giving up.`。一項檢查在 shell 腳本裡就是一行；`||` 遇到結束碼 2 也會觸發，
+所以必要時請分開檢查 1 和 2；拿到 1 時，先看標準錯誤有沒有 `OpenBLAS error`，再把它當成發現：
 
 ```bash
 kudio report hot.wav > /dev/null || echo "needs another take"

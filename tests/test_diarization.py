@@ -202,7 +202,32 @@ def test_a_turn_that_cannot_be_is_refused_by_line(tmp_path, onset, duration, sai
         kudio.load_rttm(path)
 
 
+@pytest.mark.parametrize("count", [1, 7, 8, 9, 10, 12])
+def test_a_speaker_line_is_read_up_to_the_speaker(tmp_path, count):
+    """The refusal said a SPEAKER line has 10 fields, and a line of 8 was
+    read all the same: the speaker is the 8th, and what comes after it is
+    not read."""
+    fields = "SPEAKER rec 1 0.5 1.0 <NA> <NA> A <NA> <NA> x y".split()[:count]
+    path = tmp_path / "ref.rttm"
+    path.write_text(" ".join(fields) + "\n", encoding="utf-8")
+    if count >= 8:
+        assert kudio.load_rttm(path) == {"rec": [Turn(0.5, 1.5, "A")]}
+        return
+    with pytest.raises(ValueError) as caught:
+        kudio.load_rttm(path)
+    assert str(caught.value) == (f"load_rttm(): line 1 of {path} has {count} fields, and a "
+                                 f"SPEAKER line needs 8 or more, the speaker being the 8th")
+
+
 def test_a_turn_of_no_length_is_a_turn(tmp_path):
     path = tmp_path / "ref.rttm"
     path.write_text("SPEAKER rec 1 1.5 0.0 <NA> <NA> A <NA> <NA>\n", encoding="utf-8")
     assert kudio.load_rttm(path) == {"rec": [Turn(1.5, 1.5, "A")]}
+
+
+def test_a_file_with_no_speaker_line_says_so(tmp_path):
+    """A manifest given in place of an RTTM came back as {} without a word."""
+    path = tmp_path / "manifest.json"
+    path.write_text('[{"noisy": "n.wav", "clean": "c.wav"}]', encoding="utf-8")
+    with pytest.warns(UserWarning, match=r"^load_rttm\(\): .* holds no SPEAKER line"):
+        assert kudio.load_rttm(path) == {}

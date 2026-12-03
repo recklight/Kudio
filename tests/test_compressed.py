@@ -324,10 +324,39 @@ def test_an_mp3_with_no_mp3_in_it_is_not_said_to_be_missing(tmp_path, audioread,
                                                            reader):
     path = _mp3_with_no_mp3(tmp_path)
     audioread(NoBackendError())
-    said = _said(*READS[reader], path)
-    assert "could not be decoded either" in said and "does not exist" not in said
+    said = _said(*READS[reader], path, NATIVE["take.mp3"])
+    assert "does not exist" not in said
     monkeypatch.setitem(sys.modules, "audioread", None)
-    assert 'pip install "kudio[compressed]"' in _said(*READS[reader], path)
+    again = _said(*READS[reader], path, NATIVE["take.mp3"])
+    assert "does not exist" not in again and "pip install" not in again
+
+
+#: what a file that holds no audio is told, by the name it has
+NATIVE = {
+    "take.wav": "it is not a valid .wav file: Error opening {path!r}: Format not recognised.",
+    "take.flac": "it is not a valid .flac file: Error opening {path!r}: Format not recognised.",
+    "take.mp3": "it is not a valid .mp3 file: soundfile found no MP3 frame in it",
+}
+
+
+@pytest.mark.parametrize("name", NATIVE)
+@pytest.mark.parametrize("decoder", ["none", "ffmpeg", "ffmpeg that fails"])
+@pytest.mark.parametrize("reader", ['file_load', 'audio_info', 'Synthesizer'])
+def test_a_file_named_as_soundfile_s_own_format_is_not_sent_for_ffmpeg(tmp_path, audioread,
+                                                                     monkeypatch, name,
+                                                                     decoder, reader):
+    if Path(name).suffix not in dataset_score._audio_suffixes():
+        pytest.skip(f"this libsndfile reads no {Path(name).suffix}")
+    path = tmp_path / name
+    path.write_text("this is not a wave file")
+    if decoder == "none":
+        monkeypatch.setitem(sys.modules, "audioread", None)
+    elif decoder == "ffmpeg":
+        audioread(AssertionError("there is nothing to open it with"), ffmpeg=False)
+    else:
+        audioread(NoBackendError())
+    said = _said(*READS[reader], path, NATIVE[name].format(path=str(path)))
+    assert "ffmpeg" not in said and "pip install" not in said
 
 
 def test_the_header_of_such_a_file_is_not_taken_at_its_word(tmp_path, audioread):
@@ -355,17 +384,19 @@ READS = {
     'Synthesizer': (lambda p: synth._load(p, None, "clean"), kudio.SynthesisError),
     'save_spectrogram_as_wave': (
         # as many frames as 1.5 s at 8 kHz have
-        lambda p: kudio.save_spectrogram_as_wave(p.parent / "o.wav", p, np.zeros((47, 257))),
+        # 40 dB under a power of 1 a bin, so that what is written does not clip
+        lambda p: kudio.save_spectrogram_as_wave(p.parent / "o.wav", p,
+                                                 np.full((47, 257), -4.0)),
         AudioIOError),
 }
 
 
-def _said(call, error, path):
+def _said(call, error, path, reason="soundfile does not recognise the format"):
     with pytest.raises(error) as caught:
         call(path)
     assert type(caught.value) is error
     message = str(caught.value)
-    assert str(path) in message and "soundfile does not recognise the format" in message
+    assert str(path) in message and reason in message, message
     return message
 
 

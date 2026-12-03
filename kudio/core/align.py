@@ -29,12 +29,15 @@ all, and nothing in the number says "these are misaligned" rather than "your
 denoiser destroyed the signal" -- which is the wrong conclusion to hand
 somebody about work that may be fine.
 
->>> shift = kudio.find_delay(clean, processed, sr)
->>> print(shift)                                          # doctest: +SKIP
-lags by 128 samples (8.0 ms), correlation 0.998
->>> a, b = kudio.align(clean, processed, sr)
->>> kudio.si_sdr(a, b)                                    # doctest: +SKIP
-18.4
+>>> rng = np.random.default_rng(0)
+>>> clean = rng.standard_normal(4 * 16000)
+>>> processed = np.concatenate([np.zeros(128), clean]) + 0.1 * rng.standard_normal(64128)
+>>> shift = kudio.find_delay(clean, processed, 16000)
+>>> print(shift)
+lags by 128 samples (8.0 ms), correlation 0.995
+>>> a, b = kudio.align(clean, processed, 16000)
+>>> round(kudio.si_sdr(a, b), 1)
+20.0
 
 **The confidence is half of it.** Cross-correlation always has a maximum, so
 it always returns a delay -- including for two recordings that have nothing to
@@ -56,8 +59,8 @@ from typing import Optional, Tuple
 import numpy as np
 
 from kudio._numbers import within
-from kudio._samples import channels_last, finite, real_samples
-from kudio.core._policy import sample_rate
+from kudio._samples import channels_last, finite, fits, real_samples
+from kudio.core._policy import called_as, sample_rate, warn
 from kudio.exceptions import FeatureError
 
 __all__ = ['Alignment', 'find_delay', 'align', 'MIN_CORRELATION']
@@ -71,6 +74,12 @@ log = logging.getLogger(__name__)
 #: "somebody picked the wrong file", not to grade the processing.
 MIN_CORRELATION = 0.5
 
+#: Seconds under which the shorter of two signals of unequal length is
+#: warned about: on excerpts of recorded speech the raw peak put 2 s ones
+#: in the wrong place up to 2.3% of the time, and those of 3 s or more 2
+#: times in 1980.
+_SHORT_SECONDS = 3.0
+
 
 @dataclass(frozen=True)
 class Alignment:
@@ -81,6 +90,15 @@ class Alignment:
     :param correlation: normalised cross-correlation at that delay, in
         ``[-1, 1]``. Negative means one of them is polarity-inverted.
     :param overlap: samples the two share once the delay is taken out.
+    :param sr: the rate the delay was measured at, in Hz.
+
+    >>> clean = np.random.default_rng(0).standard_normal(4 * 16000)
+    >>> late = np.concatenate([np.zeros(128), clean])          # 8 ms late
+    >>> found = kudio.find_delay(clean, late, 16000)
+    >>> print(found)
+    lags by 128 samples (8.0 ms), correlation 1.000
+    >>> found.delay, found.milliseconds, found.overlap
+    (128, 8.0, 64000)
     """
 
     delay: int
@@ -90,26 +108,49 @@ class Alignment:
 
     @property
     def seconds(self) -> float:
+        """The delay in seconds, negative when *deg* starts first."""
         return self.delay / self.sr if self.sr else 0.0
 
     @property
     def milliseconds(self) -> float:
+        """The delay in milliseconds, negative when *deg* starts first."""
         return self.seconds * 1000.0
 
     @property
     def inverted(self) -> bool:
-        """Is one of the two polarity-flipped relative to the other?"""
+        """Is one of the two polarity-flipped relative to the other?
+
+        :returns: True when the correlation at the delay is negative.
+
+        >>> clean = np.random.default_rng(0).standard_normal(4 * 16000)
+        >>> late = np.concatenate([np.zeros(128), clean])          # 8 ms late
+        >>> kudio.find_delay(clean, -late, 16000).inverted
+        True
+        """
         return self.correlation < 0
 
     @property
     def strength(self) -> float:
-        """How alike they are, ignoring polarity: ``abs(correlation)``."""
+        """How alike they are, ignoring polarity: ``abs(correlation)``.
+
+        :returns: from 0 to 1.
+        """
         return abs(self.correlation)
 
     def confident(self, minimum: Optional[float] = None) -> bool:
         """Are these plausibly the same recording? *minimum* defaults to
         :data:`MIN_CORRELATION` as it is when called, so raising that raises
-        it everywhere."""
+        it everywhere.
+
+        :param minimum: the strength to reach, from 0 to 1.
+        :returns: True when :attr:`strength` reaches it.
+
+        >>> clean = np.random.default_rng(0).standard_normal(4 * 16000)
+        >>> late = np.concatenate([np.zeros(128), clean])          # 8 ms late
+        >>> found = kudio.find_delay(clean, late, 16000)
+        >>> found.confident(), found.confident(minimum=1.01)
+        (True, False)
+        """
         return self.strength >= (MIN_CORRELATION if minimum is None else minimum)
 
     def apply(self, ref: np.ndarray,
@@ -120,6 +161,17 @@ class Alignment:
         passage, say -- can be applied to a whole set of files that came
         through the same chain. What comes back are slices of what went in;
         copy one before writing into it.
+
+        :param ref: the reference, at the rate the delay was measured at.
+        :param deg: the signal that sits *delay* samples after it.
+        :returns: ``(ref, deg)``, both cut to the samples they share.
+
+        >>> clean = np.random.default_rng(0).standard_normal(4 * 16000)
+        >>> late = np.concatenate([np.zeros(128), clean])          # 8 ms late
+        >>> found = kudio.find_delay(clean, late, 16000)
+        >>> a, b = found.apply(clean, late)
+        >>> len(a), len(b), bool(np.array_equal(a, b))
+        (64000, 64000, True)
         """
         ref = channels_last(ref, 'Alignment.apply', FeatureError)
         deg = channels_last(deg, 'Alignment.apply', FeatureError)
@@ -148,7 +200,7 @@ def _mono(name: str, y: np.ndarray) -> np.ndarray:
     y = channels_last(real_samples(y, name, FeatureError), name, FeatureError)
     if y.ndim > 1 and y.shape[1:] != (1,):
         raise FeatureError(
-            f"{name}() takes mono audio, got shape {y.shape}. Mix down first "
+            f"{name}(): takes mono audio, got shape {y.shape}. Mix down first "
             f"(y.mean(axis=1)) -- which channel led is a question of its own.")
     return finite(y.astype(np.float64, copy=False).reshape(-1), name, FeatureError)
 
@@ -169,13 +221,48 @@ def find_delay(ref: np.ndarray, deg: np.ndarray, sr: int, *,
     Both signals must already be at *sr*; loudness and pitch survive a
     resample and a sample offset does not, so aligning two rates would be
     measuring a delay in units that do not exist yet.
+
+    The delay is the lag where the raw cross-correlation peaks; only the
+    correlation reported is normalised over the overlap. A signal much
+    shorter than the other is therefore pulled toward where the longer one
+    is loud, rather than to where it came from. Cut from recordings of
+    speech 1 to 16 s long, excerpts of 0.25 s were put in the wrong place
+    35 to 58% of the time, of 1 s 10 to 14%, of 2 s up to 2.3%, and of 3 s
+    or more 2 times in 1980; a deg as long as ref and late by up to 50 ms
+    was put wrong 1 to 3 times in 144 at 1 s and under. So two signals of
+    unequal length whose shorter one is under 3 s are warned about; check
+    :attr:`Alignment.correlation`, and bound the search with *max_seconds*
+    where the delay is known to be small.
+
+    :param ref: the reference, mono.
+    :param deg: the signal whose delay is measured, mono, at the same rate.
+    :param sr: the rate of both, in Hz.
+    :raises FeatureError: for a side with no samples or more than one
+        channel, an *sr* that is not a positive rate, and a *max_seconds* under
+        0.
+
+    >>> clean = np.random.default_rng(0).standard_normal(4 * 16000)
+    >>> kudio.find_delay(clean, np.concatenate([np.zeros(128), clean]), 16000).delay
+    128
     """
     a = _mono("find_delay", ref)
     b = _mono("find_delay", deg)
     sr = sample_rate(sr, 'find_delay', FeatureError)
+    # correlated through their spectra, each at most its length times its peak,
+    # and the product of the two has to be a float64
+    fits(a, 'find_delay', FeatureError, power=a.size, what="ref's samples")
+    fits(b, 'find_delay', FeatureError, power=b.size, what="deg's samples")
     if a.size == 0 or b.size == 0:
-        raise FeatureError("find_delay() needs audio on both sides, got "
+        raise FeatureError("find_delay(): needs audio on both sides, got "
                            f"{a.size} and {b.size} samples")
+    (short, shorter), (long, longer) = sorted([(a.size, 'ref'), (b.size, 'deg')])
+    if short < long and short < _SHORT_SECONDS * sr:
+        bound = "" if max_seconds is not None else \
+            ", and bound the search with max_seconds where the delay is known to be small"
+        warn(f"find_delay(): {shorter} is {short / sr:.3g} s against {long / sr:.3g} s of "
+             f"{longer}, and under {_SHORT_SECONDS:g} s the peak of the cross-correlation "
+             f"can fall where {longer} is loud rather than where {shorter} came from; "
+             f"check the correlation it gives{bound}")
 
     # A DC offset correlates with everything, including a step of silence, and
     # would drag the peak toward whichever lag overlaps most.
@@ -203,7 +290,11 @@ def find_delay(ref: np.ndarray, deg: np.ndarray, sr: int, *,
     left, right = (a[-delay:], b) if delay < 0 else (a, b[delay:])
     n = min(len(left), len(right))
     left, right = left[:n], right[:n]
-    energy = float(np.sqrt(np.dot(left, left) * np.dot(right, right)))
+    with np.errstate(over='ignore'):
+        energy = np.dot(left, left) * np.dot(right, right)
+    # each a float64 and their product not: from 1e75 or so at 19200 samples
+    energy = float(np.sqrt(energy) if np.isfinite(energy) else
+                   np.sqrt(np.dot(left, left)) * np.sqrt(np.dot(right, right)))
     correlation = float(np.dot(left, right) / energy) if energy > 0 else 0.0
     return Alignment(delay=delay, correlation=correlation, sr=sr,
                      overlap=int(n))
@@ -218,22 +309,30 @@ def align(ref: np.ndarray, deg: np.ndarray, sr: int, *,
     The pair comes back ready for :func:`kudio.si_sdr` and friends, as slices
     of what was passed in; copy one before writing into it.
 
+    :param sr: the rate of both signals, in Hz.
+    :param max_seconds: bound the search to this much delay either way, as in
+        :func:`find_delay`.
     :param min_correlation: refuse below this (:data:`MIN_CORRELATION` when
         not given), because two unrelated recordings still have a best lag
         and lining them up at it produces a confident-looking number about
         nothing. Pass ``0`` to align whatever you have anyway.
     :raises FeatureError: when the two do not look like the same recording.
 
-    >>> a, b = kudio.align(clean, processed, sr)           # doctest: +SKIP
-    >>> kudio.si_sdr(a, b)                                 # doctest: +SKIP
-    18.4
+    >>> clean = np.random.default_rng(0).standard_normal(4 * 16000)
+    >>> late = np.concatenate([np.zeros(128), clean])          # 8 ms late
+    >>> round(kudio.si_sdr(clean, late[:len(clean)]), 1)      # as the files sit
+    -48.5
+    >>> a, b = kudio.align(clean, late, 16000)
+    >>> round(kudio.si_sdr(a, b)) > 100                         # lined up
+    True
     """
     min_correlation = MIN_CORRELATION if min_correlation is None else within(
         min_correlation, 'min_correlation', 'align', FeatureError)
-    found = find_delay(ref, deg, sr, max_seconds=max_seconds)
+    with called_as('align', 'find_delay'):
+        found = find_delay(ref, deg, sr, max_seconds=max_seconds)
     if not found.confident(min_correlation):
         raise FeatureError(
-            f"these do not look like the same recording: best correlation "
+            f"align(): these do not look like the same recording: best correlation "
             f"{found.strength:.3f} at {found.delay} samples, below "
             f"{min_correlation:g}. Aligning them would put a number on two "
             f"unrelated signals; pass min_correlation=0 to do it anyway.")

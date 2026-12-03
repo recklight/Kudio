@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 import kudio
+from conftest import beside_a_thread_that_warns
 from kudio.cli import main
 from kudio.core.evaluator import _has_module
 
@@ -64,6 +65,29 @@ def _score(path_ref, path_deg, sr=SR, metrics=None):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         return kudio.score(ref, deg, sr, metrics)
+
+
+def test_another_threads_warnings_are_not_noted_against_an_item(tmp_path):
+    """Its notes were gathered with warnings.catch_warnings, which took the
+    warnings another thread gave meanwhile: 19 to 30 of 30 rows carried that
+    thread's snr warning about a pair they never scored, and the thread's
+    caller heard a quarter of its own."""
+    _, noisy, enhanced = _make_set(tmp_path, speakers=3, utterances=1)
+
+    def scored():
+        return kudio.score_dataset(deg=enhanced, reference=noisy, metrics=["snr", "si_sdr"],
+                                   n_resamples=200)
+
+    with warnings.catch_warnings(record=True) as said:
+        warnings.simplefilter("always")
+        alone = scored()
+    # three items and 200 resamples, which it says of its summary
+    assert said and all(str(w.message).startswith("score_dataset(): for the ") for w in said)
+    results, given, reached = beside_a_thread_that_warns(lambda: [scored() for _ in range(8)])
+    for result in results:
+        assert [row["notes"] for row in result.rows] == [row["notes"] for row in alone.rows]
+        assert [row["snr"] for row in result.rows] == [row["snr"] for row in alone.rows]
+    assert given > 0 and reached == given
 
 
 # --- pairing ----------------------------------------------------------------------

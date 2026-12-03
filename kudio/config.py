@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
 """YAML-backed configuration with attribute access.
 
->>> from kudio import KudioConfig
->>> cfg = KudioConfig.load_config('TrainConfig.yaml')
->>> cfg.train.clean
+>>> cfg = kudio.KudioConfig()
+>>> cfg.train.clean = 'data/train/clean'
+>>> cfg.write_config('TrainConfig.yaml')
+True
+>>> kudio.KudioConfig.load_config('TrainConfig.yaml').train.clean
 'data/train/clean'
 """
 from __future__ import annotations
@@ -17,6 +19,7 @@ from typing import Any, Optional
 import numpy as np
 import yaml
 
+from kudio._paths import given_path
 from kudio._numbers import flag
 from kudio import _textfile
 from kudio._textfile import plain
@@ -208,7 +211,22 @@ for _kind in (np.bool_, np.integer, np.floating, np.str_, np.ndarray, PurePath):
 
 
 class KudioConfig(Dict):
-    """Attribute-style config with YAML load/save and audio-centric defaults."""
+    """Attribute-style config with YAML load/save and audio-centric defaults.
+
+    Made like a dict, from a dict or keywords; a nested dict becomes a
+    section read by attribute. A key that is not there reads as an empty
+    section, so ``cfg.a.b = 1`` builds one; after :meth:`freeze` a missing key
+    raises ``KeyError`` instead. :data:`KC` is the same class.
+
+    >>> cfg = kudio.KudioConfig({'train': {'snr': [-5, 0, 5]}})
+    >>> cfg.train.snr
+    [-5, 0, 5]
+    >>> cfg.freeze()
+    >>> cfg.trian
+    Traceback (most recent call last):
+    ...
+    KeyError: 'trian'
+    """
 
     def write_config(self, file: str = 'cfg.yaml', exist_ok: bool = False) -> bool:
         """Dump the config to *file*; refuses to overwrite unless ``exist_ok``.
@@ -216,9 +234,20 @@ class KudioConfig(Dict):
         A ``Path`` goes in as its text, with forward slashes, and a numpy
         number as the number it is.
 
-        :raises ValueError: for a value YAML has no plain form for. A config
-            already at *file* is left as it was.
+        :param file: where to write it, ``cfg.yaml`` by default.
+        :param exist_ok: overwrite a file that is there.
+        :returns: True once written; False when *file* exists and *exist_ok*
+            is False, with a warning in the log.
+        :raises ValueError: for a value YAML has no plain form for, and an
+            *exist_ok* that is not True or False. A config already at *file*
+            is left as it was.
+        :raises OSError: for a *file* that cannot be written.
+
+        >>> cfg = kudio.KudioConfig(train={'clean': 'data/train/clean'})
+        >>> cfg.write_config('cfg.yaml'), cfg.write_config('cfg.yaml')
+        (True, False)
         """
+        file = given_path(file, 'file', 'KudioConfig.write_config')
         exist_ok = flag(exist_ok, 'exist_ok', 'KudioConfig.write_config', ValueError)
         if Path(file).exists() and not exist_ok:
             log.warning("Config exists, not overwritten: %s", file)
@@ -227,9 +256,9 @@ class KudioConfig(Dict):
             text = yaml.dump(self.to_dict(), Dumper=_Dumper, allow_unicode=True)
         except yaml.representer.RepresenterError as e:
             value = e.args[-1]
-            raise ValueError(f"write_config(): the config holds {value!r}, and YAML "
+            raise ValueError(f"KudioConfig.write_config(): the config holds {value!r}, and YAML "
                              f"has no plain form for a {type(value).__name__}") from None
-        _textfile.write(str(file), text)
+        _textfile.write(str(file), text, parents=True, what='config file')
         log.info("Config written to %s", file)
         return True
 
@@ -246,15 +275,26 @@ class KudioConfig(Dict):
         A key the file does not have reads as an empty section, which is what
         lets ``cfg.a.b = 1`` build a new one. Call :meth:`freeze` on the result
         to make a misspelt key raise ``KeyError`` instead.
+
+        :param cfg_dir: a file or a folder; ``''`` (the default) looks for one
+            ``cfg.yaml`` under the working folder.
+        :returns: a :class:`KudioConfig`; :meth:`default_config` when there is
+            no file to read, or the file is empty.
+        :raises yaml.YAMLError: for a file that is not YAML.
+
+        >>> cfg = kudio.KudioConfig.load_config('missing.yaml')   # warns, and
+        >>> cfg.waveform.default_rate                             # the defaults
+        16000
         """
 
+        cfg_dir = given_path(cfg_dir, 'cfg_dir', 'KudioConfig.load_config')
         def _load(f_: Path):
             log.info("Load config -> %s", f_.absolute())
             with open(str(f_.absolute()), encoding="utf-8") as f:
                 found = yaml.safe_load(f)
             if found is None:
-                warnings.warn(f"{str(f_)!r} is empty; using the defaults", UserWarning,
-                              stacklevel=3)
+                warnings.warn(f"KudioConfig.load_config(): {str(f_)!r} is empty; using the "
+                              f"defaults", UserWarning, stacklevel=3)
                 return cls.default_config()
             return found
 
@@ -266,20 +306,30 @@ class KudioConfig(Dict):
             if len(candidates) == 1:
                 return cls(_load(candidates[0]))
             if candidates or cfg_dir:
-                warnings.warn(f"{len(candidates)} cfg.yaml file(s) under "
-                              f"{str(cfg_dir) or '.'}, and load_config needs "
-                              f"exactly one; using the defaults",
+                warnings.warn(f"KudioConfig.load_config(): {len(candidates)} cfg.yaml "
+                              f"file(s) under {str(cfg_dir) or '.'}, and load_config "
+                              f"needs exactly one; using the defaults",
                               UserWarning, stacklevel=2)
         elif cfg_dir:
-            warnings.warn(f"no config at {str(cfg_dir)!r}; using the defaults",
-                          UserWarning, stacklevel=2)
+            warnings.warn(f"KudioConfig.load_config(): no config at {str(cfg_dir)!r}; using "
+                          f"the defaults", UserWarning, stacklevel=2)
         log.info("No config file found, using defaults")
         return cls(**cls.default_config())
 
     @staticmethod
     def default_config() -> dict:
         """Audio-only defaults. Training/model settings live in the
-        application layer, not in the audio library."""
+        application layer, not in the audio library.
+
+        Nothing in kudio reads these keys: they are a starting point for a
+        script's own settings.
+
+        :returns: a plain dict with the sections ``waveform``, ``device`` and
+            ``f_mfe``.
+
+        >>> sorted(kudio.KudioConfig.default_config())
+        ['device', 'f_mfe', 'waveform']
+        """
         return {
             'waveform': {
                 'type': '.wav',
@@ -299,7 +349,11 @@ class KudioConfig(Dict):
         }
 
     def show(self, key: Optional[str] = None) -> None:
-        """Print one key (or the whole config) to the log."""
+        """Print one key (or the whole config) to the log, at INFO.
+
+        :param key: the top-level key; ``None`` (the default) shows them all.
+            A key that is not there is a warning in the log.
+        """
         if key is None:
             for k, value in self.items():
                 log.info("%s: %s", k, value)

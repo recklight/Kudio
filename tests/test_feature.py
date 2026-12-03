@@ -1,4 +1,6 @@
 # -*- coding: utf-8 -*-
+import re
+
 import numpy as np
 import pytest
 
@@ -58,6 +60,17 @@ def test_mfcc_shape(sine):
     coeffs = mfcc(sine, 16000, n_mfcc=40)
     assert coeffs.ndim == 3
     assert coeffs.shape[0] == 1 and coeffs.shape[2] == 40
+
+
+def test_an_empty_clip_has_no_mfcc(wav_dir):
+    with pytest.raises(kudio.FeatureError, match=r"^mfcc\(\): the clip is empty, so it has "
+                                                 r"no frame to take coefficients of$"):
+        kudio.mfcc(np.zeros(0, np.float32), 16000)
+    first = sorted(wav_dir.glob("*.wav"))[0]
+    with pytest.raises(kudio.FeatureError, match=r"^mfcc_from_files\(\): .*tone_0\.wav has "
+                                                 r"no samples"):
+        kudio.mfcc_from_files([first], desired_length=1e-6)
+    assert kudio.mfcc(np.zeros(1, np.float32), 16000).shape == (1, 1, 40)
 
 
 def test_mfcc_left_to_its_defaults_is_2048_512_and_128_bands(sine):
@@ -315,6 +328,27 @@ def test_the_silence_floor_did_not_move():
     assert floor == pytest.approx(-31.307, abs=1e-3)
 
 
+def test_save_spectrogram_as_wave_says_what_it_takes_in_its_own_name(tmp_path, sine):
+    noisy, out = tmp_path / "noisy.wav", tmp_path / "out.wav"
+    kudio.save_wave(noisy, sine, 16000)
+    spec = kudio.waveform_to_spectrogram(sine)
+    with pytest.raises(kudio.AudioIOError) as caught:
+        kudio.save_spectrogram_as_wave(noisy, spec, out)
+    assert str(caught.value) == (
+        f"save_spectrogram_as_wave(): noisy_file is a path, got ndarray of shape "
+        f"{spec.shape}; the arguments are (wave_out_dir, noisy_file, enhanced_spec)")
+    with pytest.raises(kudio.AudioIOError, match=r"^save_spectrogram_as_wave\(\): "
+                                                 r"wave_out_dir is the path of the file "
+                                                 r"to write, and .* is a folder"):
+        kudio.save_spectrogram_as_wave(tmp_path, noisy, spec)
+    with pytest.raises(kudio.FeatureError, match=r"^save_spectrogram_as_wave\(\): the "
+                                                 r"spectrogram is"):
+        kudio.save_spectrogram_as_wave(out, noisy, spec[:-1])
+    assert not out.exists()
+    kudio.save_spectrogram_as_wave(out, noisy, spec)
+    assert kudio.audio_info(out).frames == len(sine)
+
+
 def test_save_spectrogram_as_wave_clips_rather_than_wrapping(tmp_path, sine):
     import kudio
     noisy = tmp_path / "noisy.wav"
@@ -324,7 +358,11 @@ def test_save_spectrogram_as_wave_clips_rather_than_wrapping(tmp_path, sine):
     exact = spectrogram_to_waveform(y, louder)
     assert np.abs(exact).max() > 2.0
     out = tmp_path / "out.wav"
-    kudio.save_spectrogram_as_wave(out, noisy, louder)
+    with pytest.warns(UserWarning) as caught:
+        kudio.save_spectrogram_as_wave(out, noisy, louder)
+    said, = [str(w.message) for w in caught]
+    assert said.startswith(f"save_spectrogram_as_wave(): {int(np.sum(np.abs(exact) > 1.0))} of "
+                           f"the {exact.size} samples are past full scale"), said
     written, _ = kudio.file_load(out)
     assert np.all(written[exact > 1.0] > 0.999)
     assert np.all(written[exact < -1.0] <= -0.999)
@@ -503,10 +541,10 @@ FRAMED = {
 #: and every one that takes a waveform at all, with what its name is in a message
 TRANSFORMS = {
     **{name: (call, name) for name, call in FRAMED.items()},
-    'STFT.forward': (lambda y: kudio.STFT().forward(y), 'waveform_to_spectrogram'),
+    'STFT.forward': (lambda y: kudio.STFT().forward(y), 'STFT.forward'),
     'STFT.analyse': (lambda y: kudio.STFT().analyse(y), 'STFT.analyse'),
     'STFT.inverse': (lambda y: kudio.STFT().inverse(
-        y, kudio.waveform_to_spectrogram(np.zeros(4000, np.float32))), 'spectrogram_to_waveform'),
+        y, kudio.waveform_to_spectrogram(np.zeros(4000, np.float32))), 'STFT.inverse'),
     'denoise_wav2spec': (lambda y: kudio.denoise_wav2spec(y), 'denoise_wav2spec'),
 }
 
@@ -523,7 +561,7 @@ def test_samples_that_are_not_finite_are_refused_by_name(name, bad):
         warnings.simplefilter("error")
         with pytest.raises(kudio.FeatureError) as caught:
             call(y)
-    assert str(caught.value) == (f"{who}() got 3 sample(s) that are not finite (NaN or inf); "
+    assert str(caught.value) == (f"{who}(): got 3 sample(s) that are not finite (NaN or inf); "
                                  f"repair the clip first")
 
 
@@ -601,11 +639,20 @@ def test_a_clip_shorter_than_a_frame_is_transformed_with_a_warning(n):
         kudio.waveform_to_spectrogram(np.full(512, 0.1, np.float32))
 
 
-def test_an_odd_frame_fits_no_empty_clip():
-    """There are n_fft // 2 zeros on each side, one fewer than an odd frame."""
-    with pytest.raises(kudio.FeatureError, match=r"^waveform_to_spectrogram\(\): the clip has no "
-                                                 r"samples, and an odd frame of 65"):
-        kudio.waveform_to_spectrogram(np.zeros(0, np.float32), n_fft=65)
+@pytest.mark.parametrize("name, call", [
+    ("waveform_to_spectrogram", lambda y: kudio.waveform_to_spectrogram(y)),
+    ("waveform_to_spectrogram", lambda y: kudio.waveform_to_spectrogram(y, n_fft=65)),
+    ("STFT.forward", lambda y: kudio.STFT().forward(y)),
+    ("STFT.analyse", lambda y: kudio.STFT().analyse(y)),
+    ("melspectrogram", lambda y: kudio.melspectrogram(y, sr=16000)),
+    ("mfcc", lambda y: kudio.mfcc(y, 16000)),
+], ids=["waveform_to_spectrogram", "an odd frame", "STFT.forward", "STFT.analyse",
+        "melspectrogram", "mfcc"])
+def test_every_feature_refuses_an_empty_clip_by_name(name, call):
+    """A frame of the zeros around nothing came back with a warning, a
+    spectrum of silence; melspectrogram gave (0, n) and mfcc refused."""
+    with pytest.raises(kudio.FeatureError, match=rf"^{re.escape(name)}\(\): the clip is empty"):
+        call(np.zeros(0, np.float32))
 
 
 def test_what_a_spectrogram_costs_is_its_size_not_the_frames():
@@ -695,3 +742,154 @@ def test_slices_are_the_frames_cut_by_hand(n, frame, hop):
 def test_what_cannot_be_sliced_is_refused(y, frame, hop, says):
     with pytest.raises(kudio.FeatureError, match=r"^wave_slicing\(\):? ?" + says):
         wave_slicing(y, frame, hop)
+
+
+_HUGE = (0.3e18 * np.sin(2 * np.pi * 220 * np.arange(32000) / 16000)).astype(np.float32)
+_NOISE = (0.01 * np.random.default_rng(0).standard_normal(32000)).astype(np.float32)
+
+
+@pytest.mark.parametrize("call, where, frame", [
+    (lambda: kudio.spectral_enhance(_HUGE, 16000), "spectral_enhance", 512),
+    (lambda: kudio.STFT(sr=16000).forward(_HUGE), "STFT.forward", 512),
+    (lambda: kudio.waveform_to_spectrogram(_HUGE), "waveform_to_spectrogram", 512),
+    (lambda: kudio.melspectrogram(_HUGE, sr=16000), "melspectrogram", 1024),
+    (lambda: kudio.mfcc(_HUGE, 16000), "mfcc", 2048),
+    (lambda: kudio.f0(_HUGE, 16000), "f0", 2048),
+], ids=["spectral_enhance", "STFT.forward", "waveform_to_spectrogram", "melspectrogram",
+        "mfcc", "f0"])
+def test_samples_whose_power_float32_cannot_hold_are_refused(call, where, frame):
+    """Finite samples of 3e17 gave inf and nan with numpy's overflow warning
+    alone, f0 no voiced frame, and spectral_enhance said the clip had samples
+    that are not finite."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(kudio.FeatureError) as caught:
+            call()
+    assert str(caught.value) == (f"{where}(): the samples go as high as 3e+17, and the power "
+                                 f"of a frame of {frame} of them is past what float32 holds; "
+                                 f"audio runs from -1 to 1")
+
+
+@pytest.mark.parametrize("dtype, want", [(np.float16, np.float32), (np.float32, np.float32),
+                                         (np.float64, np.float64), (np.int16, np.float64)])
+def test_the_types_that_come_back_are_those_the_docstrings_give(dtype, want):
+    """Seven docstrings said float32 of what comes back float64 for float64 and
+    integer samples, and add_noise_snr of what keeps the input's type."""
+    t = np.arange(16000) / 16000
+    y = 0.3 * np.sin(2 * np.pi * 440 * t)
+    y = (y * 32767).astype(dtype) if dtype == np.int16 else y.astype(dtype)
+    stft = kudio.STFT(sr=16000)
+    assert kudio.waveform_to_spectrogram(y).dtype == want
+    assert stft.forward(y).dtype == want
+    assert kudio.mfcc(y, 16000).dtype == want
+    assert kudio.add_noise_snr(y, _NOISE[:16000], 5, seed=0).dtype == dtype
+    spec = kudio.waveform_to_spectrogram(y.astype(np.float32))
+    for spec_type in (np.float32, np.float64):
+        assert kudio.spectrogram_to_waveform(y, spec.astype(spec_type)).dtype == spec_type
+        assert stft.inverse(y, spec.astype(spec_type)).dtype == spec_type
+    magnitude, phase = kudio.denoise_wav2spec(y.astype(np.float32))
+    assert kudio.denoise_spec2wav(magnitude, phase).dtype == np.float32
+    assert kudio.denoise_spec2wav(magnitude.astype(np.float64), phase).dtype == np.float64
+    assert kudio.denoise_spec2wav(magnitude, phase.astype(np.float64)).dtype == np.float64
+
+
+@pytest.mark.parametrize("shape", [(0, 257), (10, 0), (0, 0), (1, 0, 257)])
+def test_an_empty_spectrogram_is_given_back_with_no_numpy_warning(shape):
+    """Its mean, the default fill, was taken of nothing: Mean of empty slice."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        out = kudio.spec_augment(np.zeros(shape, np.float32), seed=0)
+    assert out.shape == shape
+
+
+def test_what_squares_nothing_takes_samples_whose_power_float32_cannot_hold():
+    """STFT.analyse, and the phase of STFT.inverse and spectrogram_to_waveform,
+    refused 3e17 for a frame's power, which they never compute; their complex64
+    holds a frame's spectrum up to 3.4e38."""
+    stft = kudio.STFT(sr=16000)
+    small = _HUGE / np.float32(1e18)
+    spec = kudio.waveform_to_spectrogram(small)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        big = stft.analyse(_HUGE)
+        assert np.isfinite(big).all()
+        assert np.allclose(big / 1e18, stft.analyse(small), rtol=1e-5, atol=1e-6)
+        assert np.isfinite(stft.inverse(_HUGE, spec)).all()
+        assert np.isfinite(kudio.spectrogram_to_waveform(_HUGE, spec)).all()
+    beyond = (_HUGE.astype(np.float64) * 1e19).astype(np.float32)
+    with pytest.raises(kudio.FeatureError) as caught:
+        stft.analyse(beyond)
+    assert str(caught.value) == ("STFT.analyse(): the samples go as high as 3e+36, and the "
+                                 "spectrum of a frame of 512 of them is past what float32 "
+                                 "holds; audio runs from -1 to 1")
+
+
+def test_add_noise_snr_refuses_a_power_float32_cannot_hold():
+    """All 32000 samples came back NaN."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(kudio.FeatureError) as caught:
+            kudio.add_noise_snr(_HUGE, _NOISE, 5, seed=0)
+    assert str(caught.value) == ("add_noise_snr(): the clip's samples go as high as 3e+17, and "
+                                 "its power is past what float32 holds; audio runs from -1 to 1")
+    assert np.isfinite(kudio.add_noise_snr(_HUGE / 1e18, _NOISE, 5, seed=0)).all()
+
+
+def test_standardizer_refuses_numbers_float32_cannot_hold_for_their_size():
+    """float64 features of 1e39 were cast to float32 first and then refused as
+    not finite (NaN or inf), though every one of them was finite."""
+    frames = np.random.default_rng(0).standard_normal((500, 3)) * 1e39
+    std = kudio.Standardizer()
+    with pytest.raises(kudio.FeatureError) as caught:
+        std.fit(frames)
+    assert re.match(r"^Standardizer\.fit\(\): the numbers go as high as \S+, and float32, "
+                    r"which it works in, holds 3\.4e\+38 at most$", str(caught.value))
+    assert not std.fitted
+
+
+def test_standardizer_of_float32_features_near_their_limit_is_finite():
+    """The squares of features near 3e38 were summed in float32: every std was
+    inf, with numpy's overflow warning alone."""
+    rng = np.random.default_rng(0)
+    frames = (np.clip(rng.standard_normal((500, 3)), -3, 3) * 1e38).astype(np.float32)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        std = kudio.Standardizer().fit(frames)
+        x = std.transform(frames)
+        back = std.inverse(x)
+    assert std.mean.dtype == std.std.dtype == np.float32
+    assert np.allclose(std.std, frames.astype(np.float64).std(axis=0), rtol=1e-5)
+    assert np.allclose(x.std(axis=0), 1, atol=1e-3)
+    assert np.allclose(back, frames, rtol=1e-4)
+
+
+def test_spec_augment_masks_a_float32_spectrogram_near_its_limit_with_its_mean():
+    """The mean it masks with was summed in float32 and came out inf: 964 of
+    4000 cells."""
+    rng = np.random.default_rng(0)
+    spec = (np.minimum(np.abs(rng.standard_normal((100, 40))), 1.0) * 3e38).astype(np.float32)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        masked = kudio.spec_augment(spec, n_freq_masks=0, time_mask_width=5, seed=0)
+    assert np.isfinite(masked).all()
+    hidden = masked[np.any(masked != spec, axis=1)]
+    assert hidden.size and np.allclose(hidden, spec.astype(np.float64).mean(), rtol=1e-6)
+
+
+@pytest.mark.parametrize("noise", [
+    (_NOISE / np.abs(_NOISE).max() * 3e38).astype(np.float32),
+    _NOISE.astype(np.float64) / np.abs(_NOISE).max() * 1e160,
+    _NOISE.astype(np.float64)[:3000] / np.abs(_NOISE[:3000]).max() * 1e300,
+], ids=["float32 at 3e38", "float64 at 1e160", "short float64 at 1e300"])
+def test_add_noise_snr_mixes_a_noise_of_any_finite_size_at_the_snr_asked_for(noise):
+    """Its level is set afresh, so its scale is no part of the mix. A float32
+    noise peaking at 3e38 was refused as going "as high as nan", after
+    numpy's overflow warnings, and one of 1e160 as past what float64 holds."""
+    y = (_HUGE / 1e18).astype(np.float32)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        mix = kudio.add_noise_snr(y, noise, 5, seed=1)
+    tame = (noise.astype(np.float64) / np.abs(noise).max()).astype(noise.dtype)
+    assert mix.dtype == y.dtype and np.isfinite(mix).all()
+    assert np.allclose(mix, kudio.add_noise_snr(y, tame, 5, seed=1), atol=1e-6)
+    assert round(kudio.snr(y, mix), 2) == 5.0

@@ -125,7 +125,7 @@ METRIC_MODULES = ['evaluator', 'quality', 'intelligibility', 'siib', 'melcepstru
                   'report', 'vad', 'align']
 
 #: the metrics the validation page has no section for
-NO_VALIDATION_SECTION = {'loudness', 'loudness_range', 'true_peak', 'rt60'}
+NO_VALIDATION_SECTION = {'loudness_range', 'true_peak', 'rt60'}
 
 
 def _checkout_file(*parts):

@@ -32,15 +32,16 @@ cut does not land on the first consonant. Pure numpy — no webrtcvad, no torch.
 """
 from __future__ import annotations
 
+import inspect
 import logging
 from typing import List, Optional, Tuple
 
 import numpy as np
 
 from kudio._numbers import count, flag, real, within
-from kudio._samples import channels_last, one_channel
+from kudio._samples import channels_last, fits, one_channel
 from kudio.core._framing import convolve_same, frame_view
-from kudio.core._policy import sample_rate
+from kudio.core._policy import sample_rate, warn
 from kudio.exceptions import FeatureError
 
 __all__ = ['vad', 'vad_split', 'vad_trim', 'vad_frames', 'speech_ratio']
@@ -69,6 +70,9 @@ ZCR_MIN = 0.25
 FRICATIVE_REACH = 0.20
 
 _NOISE_PERCENTILE = 15.0
+#: An empty answer from a clip whose loudest frame stands less than this, past
+#: the threshold, above the floor is one from a clip with no quiet part in it.
+_NO_FLOOR_DB = 6.0
 
 
 def _flatness(frames: np.ndarray, keep: Optional[np.ndarray] = None) -> np.ndarray:
@@ -93,6 +97,26 @@ def _band_bins(size: int, sr: int, low: float, high: float
 
 def _zcr(frames: np.ndarray) -> np.ndarray:
     return np.mean(np.diff(np.signbit(frames), axis=-1), axis=-1)
+
+
+def _no_floor(where: str, db: np.ndarray, harmonic: np.ndarray, floor: float,
+              loudest: float, threshold_db: float) -> None:
+    """Warn of an empty answer that a clip with nothing quieter in it to take
+    a floor from gave, most of it harmonic: a vowel held from end to end does
+    that, and so does a steady hum."""
+    if not np.isfinite(threshold_db) or loudest - floor >= threshold_db + _NO_FLOOR_DB:
+        return
+    heard = np.isfinite(db) & (db > loudest - FLOOR_REL_DB)
+    share = float(np.mean(harmonic[heard]))
+    if share < 0.5:
+        return
+    warn(f"{where}(): found no speech in a clip with no quiet part to take a floor from: "
+         f"its loudest frame is {loudest - floor:.1f} dB above its quietest 15%, and a "
+         f"frame has to stand {threshold_db:g} dB above them. {share:.0%} of its frames "
+         f"are harmonic. Speech with no pause in it, cut to the words or held as a vowel, "
+         f"comes out this way, and so does a steady hum or fan, which the flatness test "
+         f"takes for harmonic too. Leave the room tone around the speech in the clip, or "
+         f"pass threshold_db=-inf to judge each frame on the flatness test alone")
 
 
 def _merge(spans: List[Tuple[float, float]], gap: float
@@ -121,9 +145,14 @@ def vad(y: np.ndarray, sr: int, *,
     """Find the spans of *y* that contain speech, in **seconds**.
 
     ```
-    >>> spans = kudio.vad(y, sr)
-    >>> spans[:2]
-    [(0.31, 1.84), (2.42, 3.97)]
+    >>> sr = 16000
+    >>> t = np.arange(4 * sr) / sr
+    >>> voiced = sum(np.sin(2 * np.pi * 130 * k * t) / k for k in range(1, 12)) / 6
+    >>> words = np.sin(2 * np.pi * 0.5 * t) > 0.3                 # two words
+    >>> y = 0.3 * voiced * words + 0.003 * np.random.default_rng(0).standard_normal(t.size)
+    >>> [(round(start, 2), round(end, 2)) for start, end in kudio.vad(y, sr)]
+    [(0.02, 0.98), (2.02, 2.98)]
+
     ```
 
     A clip of any length is judged, and a short one by the same rules, which
@@ -133,6 +162,15 @@ def vad(y: np.ndarray, sr: int, *,
     empty. So does a clip shorter than *min_speech*, and one that holds a
     single frame (under 40 ms by default), which is its own floor.
 
+    Such a clip comes back empty with a warning when its loudest frame is
+    less than *threshold_db* plus 6 dB above that floor and at least half its
+    frames are harmonic. A vowel held from end to end and cut to it is one; so
+    is a steady hum or fan, which the flatness test takes for harmonic as
+    well. ``threshold_db=-inf`` judges each frame on the flatness test alone,
+    for a clip you know is speech.
+
+    :param sr: the rate of *y*, in Hz.
+    :param hop: seconds between frames, 10 ms by default.
     :param threshold_db: how far above the estimated noise floor a frame must
         sit. Lower it for a very quiet talker, raise it for a noisy room. ``-inf``
         lets every frame through on its level, and ``inf`` none.
@@ -149,7 +187,8 @@ def vad(y: np.ndarray, sr: int, *,
         it. In a recording made at 192 kHz a floor above the speech band can
         hold most of each frame's energy, and a quiet voice no longer stands
         the *threshold_db* above it a frame needs; ``(100, 4000)`` judges it
-        where speech is. ``None``, the default, takes the whole band.
+        where speech is. *high* goes up to half the rate. ``None``, the
+        default, takes the whole band.
     :returns: non-overlapping ``(start, end)`` pairs, in order. Empty when
         nothing in the clip looks like speech.
 
@@ -160,23 +199,43 @@ def vad(y: np.ndarray, sr: int, *,
         refused, as :func:`kudio.f0` and :func:`kudio.spectral_enhance` refuse
         it, rather than judged with those frames left out.
     """
-    sr = sample_rate(sr, 'vad', FeatureError)
-    threshold_db = within(threshold_db, 'threshold_db', 'vad', FeatureError, of=' of dB', inf=True)
-    flatness_max = within(flatness_max, 'flatness_max', 'vad', FeatureError, inf=True)
-    min_speech = within(min_speech, 'min_speech', 'vad', FeatureError, low=0, of=' of seconds')
-    min_silence = within(min_silence, 'min_silence', 'vad', FeatureError, low=0,
+    return _spans(y, sr, 'vad', threshold_db=threshold_db, flatness_max=flatness_max,
+                  min_speech=min_speech, min_silence=min_silence, pad=pad, frame=frame,
+                  hop=hop, band=band)
+
+
+def _settings(kwargs: dict, where: str) -> dict:
+    """The settings of :func:`vad`, its defaults and then *kwargs*, of which one
+    it does not have is refused in the name of *where*."""
+    settings = {name: p.default for name, p in inspect.signature(vad).parameters.items()
+                if p.kind is inspect.Parameter.KEYWORD_ONLY}
+    for name in kwargs:
+        if name not in settings:
+            raise TypeError(f"{where}(): got an unexpected keyword argument {name!r}")
+    settings.update(kwargs)
+    return settings
+
+
+def _spans(y, sr, where: str, *, threshold_db, flatness_max, min_speech, min_silence,
+           pad, frame, hop, band) -> List[Tuple[float, float]]:
+    """:func:`vad`, its refusals in the name of *where*, the function called."""
+    sr = sample_rate(sr, where, FeatureError)
+    threshold_db = within(threshold_db, 'threshold_db', where, FeatureError, of=' of dB', inf=True)
+    flatness_max = within(flatness_max, 'flatness_max', where, FeatureError, inf=True)
+    min_speech = within(min_speech, 'min_speech', where, FeatureError, low=0, of=' of seconds')
+    min_silence = within(min_silence, 'min_silence', where, FeatureError, low=0,
                          of=' of seconds', inf=True)
-    pad = within(pad, 'pad', 'vad', FeatureError, low=0, of=' of seconds')
-    frame = within(frame, 'frame', 'vad', FeatureError, above=0, of=' of seconds')
-    hop = within(hop, 'hop', 'vad', FeatureError, above=0, of=' of seconds')
-    y = one_channel(y, 'vad', FeatureError)
+    pad = within(pad, 'pad', where, FeatureError, low=0, of=' of seconds')
+    frame = within(frame, 'frame', where, FeatureError, above=0, of=' of seconds')
+    hop = within(hop, 'hop', where, FeatureError, above=0, of=' of seconds')
+    y = one_channel(y, where, FeatureError)
     y = np.ascontiguousarray(np.asarray(y, dtype=np.float64).squeeze())
     if y.ndim != 1:
-        raise FeatureError(f"vad() takes mono audio, got shape {y.shape}")
+        raise FeatureError(f"{where}(): takes mono audio, got shape {y.shape}")
     if y.size == 0:
         return []
     if not np.all(np.isfinite(y)):
-        raise FeatureError(f"vad() got {int(np.count_nonzero(~np.isfinite(y)))} "
+        raise FeatureError(f"{where}(): got {int(np.count_nonzero(~np.isfinite(y)))} "
                            f"sample(s) that are not finite (NaN or inf); repair "
                            f"the clip first")
     if y.size == 1:                            # DC alone: no spectrum to judge
@@ -188,9 +247,10 @@ def vad(y: np.ndarray, sr: int, *,
             low, high = (real(v) for v in band)
         except (TypeError, ValueError):                    # not two, or not any
             low = high = None
-        if low is None or high is None or not 0.0 <= low < high or low >= sr / 2.0:
-            raise FeatureError(f"vad() needs a band with 0 <= low < high and low under "
-                               f"{sr / 2.0:g} Hz, got {band}")
+        if low is None or high is None or not 0.0 <= low < high <= sr / 2.0:
+            # a high past Nyquist is a band the clip does not hold
+            raise FeatureError(f"{where}(): needs a band with 0 <= low < high <= {sr / 2.0:g} "
+                               f"Hz, half the rate, got {band}")
         from kudio.effects.filters import bandpass, highpass, lowpass
         if high >= sr / 2.0:
             y = highpass(y, sr, cutoff=low) if low > 0 else y
@@ -201,11 +261,12 @@ def vad(y: np.ndarray, sr: int, *,
 
     size = max(16, int(round(frame * sr)))
     step = max(1, int(round(hop * sr)))
+    fits(y, where, FeatureError, power=size)
     frames = frame_view(y, size, step)
     if band is not None:
         keep, apart = _band_bins(size, sr, low, high)
         if np.count_nonzero(keep) < 2:
-            raise FeatureError(f"vad() band {band} holds {np.count_nonzero(keep)} of the "
+            raise FeatureError(f"{where}(): band {band} holds {np.count_nonzero(keep)} of the "
                                f"bins of a {size}-sample frame, {apart:.1f} Hz apart; "
                                f"widen it")
         if frames.shape[1] < size:             # a clip under one frame has its own bins
@@ -215,7 +276,15 @@ def vad(y: np.ndarray, sr: int, *,
     n_frames = frames.shape[0]
     duration = len(y) / sr
 
+    # Each frame without its own mean: an offset is not level, and one that
+    # drifts is taken out frame by frame. Left in, an offset of 0.03 set the
+    # floor at -30 dBFS, under which a voice at -27 stood 3 dB, and held the
+    # waveform off zero so that no frame crossed it.
+    means = frames.mean(axis=-1)
+    frames = frames - means[:, None]
     rms = np.sqrt(np.mean(frames ** 2, axis=-1))
+    # what the subtraction leaves of a constant frame is rounding, not level
+    rms[rms <= 64 * np.finfo(np.float64).eps * np.abs(means)] = 0.0
     with np.errstate(divide='ignore'):
         db = 20.0 * np.log10(np.maximum(rms, 0.0))
     finite = db[np.isfinite(db)]
@@ -230,7 +299,8 @@ def vad(y: np.ndarray, sr: int, *,
     active = (db > noise_floor + threshold_db) & (db > loudest - FLOOR_REL_DB)
 
     # what is loud *and* harmonic is the only thing trusted on its own
-    core = active & (_flatness(frames, keep) < flatness_max)
+    harmonic = _flatness(frames, keep) < flatness_max
+    core = active & harmonic
     # a hissy frame joins only if it is next to one of those. Zero-crossing
     # rate cannot tell an /s/ from a burst of white noise -- position can.
     reach = int(min(max(1, round(FRICATIVE_REACH / hop)), n_frames))
@@ -238,6 +308,7 @@ def vad(y: np.ndarray, sr: int, *,
     speech = core | (active & (_zcr(frames) > ZCR_MIN) & near_core)
 
     if not speech.any():
+        _no_floor(where, db, harmonic, noise_floor, loudest, threshold_db)
         return []
 
     # frame index -> the seconds it covers
@@ -252,6 +323,8 @@ def vad(y: np.ndarray, sr: int, *,
 
     spans = _merge(spans, min_silence)
     spans = [s for s in spans if s[1] - s[0] >= min_speech]
+    if not spans:
+        _no_floor(where, db, harmonic, noise_floor, loudest, threshold_db)
     if pad > 0:
         spans = [(max(0.0, a - pad), min(duration, b + pad)) for a, b in spans]
         spans = _merge(spans, 0.0)
@@ -263,11 +336,25 @@ def vad_split(y: np.ndarray, sr: int, **kwargs) -> List[np.ndarray]:
 
     The noise-adaptive counterpart of :func:`kudio.split_on_silence`; takes the
     same keyword arguments as :func:`vad`. Each segment is a copy.
+
+    :param y: a mono waveform.
+    :param sr: its rate, in Hz.
+    :returns: one array per span :func:`vad` finds; an empty list without
+        speech.
+    :raises FeatureError: for what :func:`vad` refuses.
+
+    >>> sr = 16000
+    >>> t = np.arange(4 * sr) / sr
+    >>> voiced = sum(np.sin(2 * np.pi * 130 * k * t) / k for k in range(1, 12)) / 6
+    >>> words = np.sin(2 * np.pi * 0.5 * t) > 0.3                 # two words
+    >>> y = 0.3 * voiced * words + 0.003 * np.random.default_rng(0).standard_normal(t.size)
+    >>> [round(len(part) / sr, 2) for part in kudio.vad_split(y, sr)]
+    [0.96, 0.96]
     """
     sr = sample_rate(sr, 'vad_split', FeatureError)
     y = channels_last(y, 'vad_split', FeatureError)
     return [y[int(round(a * sr)):int(round(b * sr))].copy()
-            for a, b in vad(y, sr, **kwargs)]
+            for a, b in _spans(y, sr, 'vad_split', **_settings(kwargs, 'vad_split'))]
 
 
 def vad_trim(y: np.ndarray, sr: int, **kwargs
@@ -278,10 +365,23 @@ def vad_trim(y: np.ndarray, sr: int, **kwargs
     :func:`kudio.trim_silence` does. A clip with no detected speech comes back
     whole with its full span, rather than as an empty array — deleting the
     audio is never the safer reading of "nothing found".
+
+    :param y: a mono waveform.
+    :param sr: its rate, in Hz.
+    :raises FeatureError: for what :func:`vad` refuses.
+
+    >>> sr = 16000
+    >>> t = np.arange(4 * sr) / sr
+    >>> voiced = sum(np.sin(2 * np.pi * 130 * k * t) / k for k in range(1, 12)) / 6
+    >>> words = np.sin(2 * np.pi * 0.5 * t) > 0.3                 # two words
+    >>> y = 0.3 * voiced * words + 0.003 * np.random.default_rng(0).standard_normal(t.size)
+    >>> clip, (start, end) = kudio.vad_trim(y, sr)
+    >>> start, end, len(clip)
+    (320, 47680, 47360)
     """
     sr = sample_rate(sr, 'vad_trim', FeatureError)
     y = channels_last(y, 'vad_trim', FeatureError)
-    spans = vad(y, sr, **kwargs)
+    spans = _spans(y, sr, 'vad_trim', **_settings(kwargs, 'vad_trim'))
     if not spans:
         log.info("vad_trim: no speech detected, returning the clip unchanged")
         return y.copy(), (0, int(y.shape[0]))
@@ -301,8 +401,15 @@ def vad_frames(y: np.ndarray, sr: int, *, hop_length: int = 256,
     the same *hop_length* and *n_fft*, both of which centre their frames, so
     the mask indexes their rows directly::
 
+        >>> sr = 16000
+        >>> t = np.arange(4 * sr) / sr
+        >>> voiced = sum(np.sin(2 * np.pi * 130 * k * t) / k for k in range(1, 12)) / 6
+        >>> words = np.sin(2 * np.pi * 0.5 * t) > 0.3                 # two words
+        >>> y = 0.3 * voiced * words + 0.003 * np.random.default_rng(0).standard_normal(t.size)
         >>> spec = kudio.waveform_to_spectrogram(y)       # (frames, bins)
         >>> speech = kudio.vad_frames(y, sr)              # (frames,) bool
+        >>> spec.shape, speech.shape, int(speech.sum())
+        ((251, 257), (251,), 108)
         >>> noise_only = spec[~speech]
 
     :param pad: seconds added to each end of a span, as in :func:`vad` --
@@ -313,12 +420,19 @@ def vad_frames(y: np.ndarray, sr: int, *, hop_length: int = 256,
         on sample ``t * hop_length``; ``False`` starts it there.
 
     Other keyword arguments go to :func:`vad`.
+
+    :param y: a mono waveform.
+    :param sr: its rate, in Hz.
+    :param hop_length: samples between frames, 256 by default.
+    :param n_fft: FFT size, 512 by default.
+    :returns: one bool per frame.
+    :raises FeatureError: for what :func:`vad` refuses.
     """
     center = flag(center, 'center', 'vad_frames', FeatureError)
     hop_length = count(hop_length, 'hop_length', 'vad_frames', FeatureError, ' of samples')
     n_fft = count(n_fft, 'n_fft', 'vad_frames', FeatureError, ' of samples')
     sr = sample_rate(sr, 'vad_frames', FeatureError)
-    spans = vad(y, sr, pad=pad, **kwargs)
+    spans = _spans(y, sr, 'vad_frames', **_settings(dict(kwargs, pad=pad), 'vad_frames'))
     n = np.asarray(y).size                     # vad takes one channel, whichever way up
     if center:
         # the count librosa gives after padding n_fft // 2 each side, which is
@@ -341,11 +455,26 @@ def speech_ratio(y: np.ndarray, sr: int, **kwargs) -> float:
     Useful as a dataset filter: a "speech" file at 0.02 is usually a
     mislabelled recording of a room. The floor :func:`vad` measures against
     comes from the quietest 15% of the clip, though, so a clip cut tight
-    around speech, with no room tone left in it, reads near 0 as well.
+    around speech, with no room tone left in it, reads near 0 as well, with
+    the warning :func:`vad` gives for it.
+
+    :param y: a mono waveform.
+    :param sr: its rate, in Hz.
+    :returns: the share of the clip inside the spans of :func:`vad`.
+    :raises FeatureError: for what :func:`vad` refuses.
+
+    >>> sr = 16000
+    >>> t = np.arange(4 * sr) / sr
+    >>> voiced = sum(np.sin(2 * np.pi * 130 * k * t) / k for k in range(1, 12)) / 6
+    >>> words = np.sin(2 * np.pi * 0.5 * t) > 0.3                 # two words
+    >>> y = 0.3 * voiced * words + 0.003 * np.random.default_rng(0).standard_normal(t.size)
+    >>> round(kudio.speech_ratio(y, sr), 2)
+    0.48
     """
     sr = sample_rate(sr, 'speech_ratio', FeatureError)
     y = channels_last(y, 'speech_ratio', FeatureError)
     if y.size == 0:
         return 0.0
-    total = sum(b - a for a, b in vad(y, sr, **kwargs))
+    total = sum(b - a for a, b in _spans(y, sr, 'speech_ratio',
+                                         **_settings(kwargs, 'speech_ratio')))
     return float(min(1.0, total / (y.shape[0] / sr)))

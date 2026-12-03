@@ -220,28 +220,36 @@ class F0Errors(NamedTuple):
     The counts say how much each figure rests on: a GPE of 0.5 with
     ``voiced_both=2`` is one frame in two. To pool a test set, concatenate
     its tracks and score them once rather than averaging these.
+    :func:`f0_errors` makes one.
+
+    :ivar gpe: gross pitch error, ``gross / voiced_both``.
+    :ivar vde: voicing decision error,
+        ``(voiced_to_unvoiced + unvoiced_to_voiced) / frames``.
+    :ivar ffe: F0 frame error,
+        ``(gross + voiced_to_unvoiced + unvoiced_to_voiced) / frames``.
+    :ivar fpe: fine pitch error, the standard deviation of
+        ``(est - ref) / ref`` over the ``voiced_both - gross`` frames without
+        a gross error.
+    :ivar rmse_cents: RMS error over the frames voiced in both, in cents.
+    :ivar frames: frames compared, N.
+    :ivar voiced_both: frames voiced in both tracks, N_VV.
+    :ivar gross: frames voiced in both whose estimate is more than the
+        threshold off, N_GE.
+    :ivar voiced_to_unvoiced: frames voiced in the reference and not in the
+        estimate, N_VU.
+    :ivar unvoiced_to_voiced: frames voiced in the estimate and not in the
+        reference, N_UV.
     """
 
-    #: gross pitch error, ``gross / voiced_both``
     gpe: float
-    #: voicing decision error, ``(voiced_to_unvoiced + unvoiced_to_voiced) / frames``
     vde: float
-    #: F0 frame error, ``(gross + voiced_to_unvoiced + unvoiced_to_voiced) / frames``
     ffe: float
-    #: fine pitch error, the standard deviation of ``(est - ref) / ref`` over
-    #: the ``voiced_both - gross`` frames without a gross error
     fpe: float
-    #: RMS error over the frames voiced in both, in cents
     rmse_cents: float
-    #: frames compared, N
     frames: int
-    #: frames voiced in both tracks, N_VV
     voiced_both: int
-    #: frames voiced in both whose estimate is more than the threshold off, N_GE
     gross: int
-    #: frames voiced in the reference and not in the estimate, N_VU
     voiced_to_unvoiced: int
-    #: frames voiced in the estimate and not in the reference, N_UV
     unvoiced_to_voiced: int
 
 
@@ -482,6 +490,11 @@ def gross_pitch_error(ref, est, *, threshold: float = 0.2) -> float:
         a *threshold* outside 0 to 1.
     :returns: the fraction of the N_VV frames with a gross error, 0 to 1.
         nan, with a warning, when no frame is voiced in both.
+
+    >>> ref = [0, 100, 102, 104, 0, 0, 120, 121]      # Hz, 0 where unvoiced
+    >>> est = [0, 101, 204, 0, 0, 98, 119, 0]
+    >>> kudio.gross_pitch_error(ref, est)     # frame 2 an octave up, of 3
+    0.3333333333333333
     """
     fn = 'gross_pitch_error'
     threshold = _checked_threshold(threshold, fn)
@@ -509,6 +522,11 @@ def voicing_decision_error(ref, est) -> float:
     :raises ValueError: as :func:`gross_pitch_error`.
     :returns: the fraction of all N frames with a voicing error, 0 to 1.
         nan, with a warning, for two empty tracks.
+
+    >>> ref = [0, 100, 102, 104, 0, 0, 120, 121]      # Hz, 0 where unvoiced
+    >>> est = [0, 101, 204, 0, 0, 98, 119, 0]
+    >>> kudio.voicing_decision_error(ref, est)   # frames 3, 5 and 7, of 8
+    0.375
     """
     fn = 'voicing_decision_error'
     r, e = _pair(ref, est, fn)
@@ -534,6 +552,11 @@ def f0_frame_error(ref, est, *, threshold: float = 0.2) -> float:
     :raises ValueError: as :func:`gross_pitch_error`.
     :returns: the fraction of all N frames with an error, 0 to 1. nan, with
         a warning, for two empty tracks.
+
+    >>> ref = [0, 100, 102, 104, 0, 0, 120, 121]      # Hz, 0 where unvoiced
+    >>> est = [0, 101, 204, 0, 0, 98, 119, 0]
+    >>> kudio.f0_frame_error(ref, est)           # all four, of 8
+    0.5
     """
     fn = 'f0_frame_error'
     threshold = _checked_threshold(threshold, fn)
@@ -562,6 +585,11 @@ def fine_pitch_error(ref, est, *, threshold: float = 0.2) -> float:
     :raises ValueError: as :func:`gross_pitch_error`.
     :returns: the standard deviation, as a fraction. nan, with a warning,
         when fewer than 2 frames are voiced in both without a gross error.
+
+    >>> ref = [0, 100, 102, 104, 0, 0, 120, 121]      # Hz, 0 where unvoiced
+    >>> est = [0, 101, 204, 0, 0, 98, 119, 0]
+    >>> round(kudio.fine_pitch_error(ref, est), 4)   # 1% and -0.83%
+    0.0092
     """
     fn = 'fine_pitch_error'
     threshold = _checked_threshold(threshold, fn)
@@ -595,6 +623,11 @@ def f0_rmse(ref, est) -> float:
     :raises ValueError: as :func:`gross_pitch_error`, *threshold* aside.
     :returns: the RMSE in cents. nan, with a warning, when no frame is voiced
         in both.
+
+    >>> ref = [0, 100, 102, 104, 0, 0, 120, 121]      # Hz, 0 where unvoiced
+    >>> est = [0, 101, 204, 0, 0, 98, 119, 0]
+    >>> round(kudio.f0_rmse(ref, est), 1)        # the octave is 1200 of it
+    692.9
     """
     fn = 'f0_rmse'
     r, e = _pair(ref, est, fn)

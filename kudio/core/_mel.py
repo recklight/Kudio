@@ -93,6 +93,8 @@ def power(y: np.ndarray, sr: float, n_fft: int, hop: int, n_mels: int,
           who: str = 'power') -> np.ndarray:
     """``(n_mels, frames)``: the magnitude spectrogram under a Hann window, to the
     *exponent*, in mel bands."""
+    if exponent > 1:
+        _spectral.power_fits(y, n_fft, who)
     spectrum = np.abs(_spectral.stft(y, n_fft, hop, n_fft, 'hann', who))
     spectrum **= exponent
     # the product of two matrices, which einsum hands to BLAS the way round it

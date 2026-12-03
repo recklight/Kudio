@@ -160,7 +160,9 @@ Where I part from the code:
   and refused past :data:`kudio.core.evaluator.MAX_LENGTH_MISMATCH`.
 * Too little speech scores nan, with a warning. The 420 dimensions need 421
   stacks for their covariance to have full rank, which takes 436 frames of
-  speech, 5.45 s. With fewer, SIIB.m still gives a number from a handful of
+  speech: 5.45 s of frame steps, and a pair of 87401 samples at 16 kHz
+  (5.4626 s) at the least, every frame of it speech, since each frame is
+  400 samples long. With fewer, SIIB.m still gives a number from a handful of
   stacks up, but part of it comes from eigenvectors the eigen-solver picks
   at will in the covariance's null space, so it depends on the LAPACK it
   ran on.
@@ -713,9 +715,10 @@ def siib(ref: np.ndarray, deg: np.ndarray, sr: int) -> float:
     speech, counted once the silence is dropped, takes about 3 s, and two
     minutes take half a minute.
 
-    :param ref: the clean speech, mono. 5.45 s of speech at the least once
-        its silence is dropped, and 20 s or more as the authors advise.
-        Integer audio is read on its type's full scale.
+    :param ref: the clean speech, mono. 436 frames of speech at the least
+        once its silence is dropped, which takes a pair of 5.4626 s (87401
+        samples at 16 kHz) with no silence in it, and 20 s or more as the
+        authors advise. Integer audio is read on its type's full scale.
     :param deg: the processed or degraded speech, mono and lined up with
         *ref*.
     :param sr: the rate of both, a whole number of hertz from 4000 up; any
@@ -733,9 +736,9 @@ def siib(ref: np.ndarray, deg: np.ndarray, sr: int) -> float:
         of speech, more on a shorter pair: about 7.7 against the 12 s of the
         first pair of tools/validation/siib.py. nan, with a warning, for a
         reference that is digital silence or one value throughout, for a
-        pair with fewer than 436 frames of speech (5.45 s) once the
-        reference's silence is dropped, and for an output too loud against
-        the reference to square.
+        pair shorter than 5.4626 s (87401 samples at 16 kHz) or with fewer
+        than 436 frames of speech once the reference's silence is dropped,
+        and for an output too loud against the reference to square.
     """
     channels = _eigenchannels(ref, deg, sr, 'siib', floor_deviation=True)
     if channels is None:
@@ -762,9 +765,10 @@ def siib_gauss(ref: np.ndarray, deg: np.ndarray, sr: int) -> float:
     interchangeable: each has its own mapping to intelligibility. The module
     notes say what to watch for, which holds for both.
 
-    :param ref: the clean speech, mono. 5.45 s of speech at the least once
-        its silence is dropped, and 20 s or more as the authors advise.
-        Integer audio is read on its type's full scale.
+    :param ref: the clean speech, mono. 436 frames of speech at the least
+        once its silence is dropped, which takes a pair of 5.4626 s (87401
+        samples at 16 kHz) with no silence in it, and 20 s or more as the
+        authors advise. Integer audio is read on its type's full scale.
     :param deg: the processed or degraded speech, mono and lined up with
         *ref*.
     :param sr: the rate of both, a whole number of hertz from 4000 up; any

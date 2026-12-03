@@ -37,7 +37,6 @@ THE SOFTWARE.
 from __future__ import annotations
 
 import itertools
-import warnings
 from typing import Tuple
 
 import numpy as np
@@ -47,6 +46,9 @@ FLEN = 512
 #: more sources than this are refused, as mir_eval refuses them: their
 #: permutations alone are past counting
 MAX_SOURCES = 100
+#: what np.linalg.lstsq takes for rcond when it is not given: -1 in numpy 1,
+#: where leaving it out also warns, and None in numpy 2
+_RCOND = -1 if np.lib.NumpyVersion(np.__version__) < '2.0.0' else None
 
 
 def _silent(sources: np.ndarray) -> bool:
@@ -144,11 +146,10 @@ def _project(refs: np.ndarray, est: np.ndarray, flen: int) -> np.ndarray:
     try:
         C = np.linalg.solve(G, D).reshape(flen, nsrc, order="F")
     except np.linalg.LinAlgError:
-        # as mir_eval calls it, rcond left to numpy, whose default is not the same
-        # in numpy 1 (which warns of it) and 2
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", FutureWarning)
-            C = np.linalg.lstsq(G, D)[0].reshape(flen, nsrc, order="F")
+        # as mir_eval calls it, with numpy's own default rcond, which is not the
+        # same in numpy 1 and 2; numpy 1 warns unless it is given, so it is
+        # given, as the -1 that numpy 1 takes when it is not
+        C = np.linalg.lstsq(G, D, rcond=_RCOND)[0].reshape(flen, nsrc, order="F")
     sproj = np.zeros(nsampl + flen - 1)
     for i in range(nsrc):
         sproj += fftconvolve(C[:, i], refs[i])[:nsampl + flen - 1]

@@ -959,3 +959,15 @@ def test_a_pair_under_one_16_bit_step_is_called_faint_once_not_floored_too():
         wss(clean * 1e-5, noisy * 1e-5, 8000)
     said = [str(w.message) for w in caught]
     assert len(said) == 1 and "16-bit" in said[0], said
+
+
+def test_composite_checks_the_pair_before_it_asks_for_pesq(monkeypatch):
+    """Without pesq, a pair it would refuse asked for the package first."""
+    monkeypatch.setitem(sys.modules, "pesq", None)
+    ref = np.random.default_rng(0).standard_normal(16000)
+    deg = ref.copy()
+    deg[5] = np.nan
+    with pytest.raises(ValueError, match=r"^composite\(\): deg has 1 sample"):
+        kudio.composite(ref, deg, 16000)
+    with pytest.raises(kudio.DependencyError):
+        kudio.composite(ref, ref + 0.01, 16000)

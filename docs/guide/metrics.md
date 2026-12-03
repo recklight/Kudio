@@ -1,10 +1,27 @@
 # Measuring quality
 
 Every metric here scores a processed recording against the clean recording it
-came from; without one, use [Inspecting a recording](inspection.md). SNR, SI-SDR,
+came from. SNR, SI-SDR,
 segmental SNR and SDI compare sample *i* with sample *i*, so one sample of delay
 takes a perfect copy down to about +12 dB of SI-SDR, and nothing in the score
 says a delay is why. Line the pair up before choosing a metric.
+
+## When to use it
+
+| To | Use |
+|---|---|
+| score processed audio against the clean recording it came from | [`score`][kudio.core.evaluator.score], or the metric's own function |
+| line the pair up first | [`find_delay`][kudio.core.align.find_delay], [`align`][kudio.core.align.align] |
+| score sources separated from one mixture | [`si_sdr_improvement`][kudio.core.separation.si_sdr_improvement], [`pit_si_sdr`][kudio.core.separation.pit_si_sdr], [`bss_eval`][kudio.core.separation.bss_eval] |
+| report a whole test set with intervals, a test against a baseline and what to cite | [`score_dataset`][kudio.core.dataset_score.score_dataset] |
+| put an interval or a test on numbers of your own | [`paired_ci`][kudio.core.stats.paired_ci], [`permutation_test`][kudio.core.stats.permutation_test], [`bootstrap_ci`][kudio.core.stats.bootstrap_ci] |
+| say which metric and which settings a number came from | [`metric_info`][kudio.core.registry.metric_info], [`signature`][kudio.core.signature.signature], [`cite`][kudio.core.registry.cite] |
+
+A recording with no clean copy is judged on
+[Inspecting a recording](inspection.md), and a transcript, a list of
+verification trials or a pitch track on
+[Recognizers, verifiers and pitch trackers](task-metrics.md);
+[Pick a page by the job](index.md#pick-a-page-by-the-job) lists every page.
 
 ## A first score
 
@@ -51,7 +68,8 @@ sdr      13.325
 being judged second, and returns a dict. With no list it runs `snr`, `si_sdr`,
 `segsnr`, `sdi`, `stoi`, `estoi` and `sdr`, and `pesq` where `kudio[pesq]` is
 installed and the rate is 8 or 16 kHz; the measures further down run when they
-are named. Each is also a function of its own with the same argument order. An
+are named. All but `stoi`, `estoi` and `sdr` are also functions of their own,
+with the same argument order; those three are reached through `score`. An
 unknown name raises `ValueError`, a missing package a
 [`DependencyError`][kudio.exceptions.DependencyError] naming the extra.
 [`check_metrics_install`][kudio.core.evaluator.check_metrics_install] returns
@@ -86,9 +104,13 @@ lags by 128 samples (8.0 ms), correlation 0.968
 leads by 5873 samples (367.1 ms), correlation 0.016, polarity inverted
 ```
 
-[`find_delay`][kudio.core.align.find_delay] measures the delay to the nearest
-sample by cross-correlation, normalised over the overlap; a positive `delay`
-means the second signal starts later. [`align`][kudio.core.align.align] returns
+[`find_delay`][kudio.core.align.find_delay] takes the delay, to the nearest
+sample, where the cross-correlation peaks, and reports the correlation there
+normalised over the overlap; a positive `delay` means the second signal starts
+later. A signal much shorter than the other can be placed on a loud passage of
+the longer one, so a pair of unequal length whose shorter signal is under 3 s
+gets a warning; the [API reference][kudio.core.align.find_delay] gives how often
+that happened on recorded speech. [`align`][kudio.core.align.align] returns
 the pair trimmed to what they share, and
 [`Alignment.apply`][kudio.core.align.Alignment.apply] trims a later pair at a
 delay already found. Cross-correlation always has a maximum, so two unrelated
@@ -261,8 +283,9 @@ enhanced MCD 5.40 dB
 ```
 
 [`lsd`][kudio.core.evaluator.lsd] is the RMS over frequency of the log power
-ratio, averaged over frames, 0 for the same spectrum; it sees a missing band the
-SNR family averages away. The defaults give the URGENT 2025 challenge's
+ratio, averaged over frames, 0 for the same spectrum where it stands well
+above `eps`; a pure tone against itself reads about 0.2, from the near-empty
+bins around it. It sees a missing band the SNR family averages away. The defaults give the URGENT 2025 challenge's
 number:[^urgent] natural log, 32 ms frames every 16 ms, the output scaled by its
 least-squares gain; `scale="log10", n_fft=2048, hop_length=441,
 match_gain=False, eps=1e-12` at 44.1 kHz gives NVSR's `ssr_eval`.[^nvsr] The
@@ -304,8 +327,8 @@ DC offset on the reference credits a silent output.
 score the information clean speech and output share, in bits per
 second,[^vkh18a] with the Kraskov estimator[^ksg04] or, 25 times faster, a
 Gaussian channel,[^vkh18b] as SIIB.m and SIIB_Gauss.m do. A copy scores the
-ceiling, 1335.76 bit/s. They need 5.45 s of speech at the least (20 s by the
-authors' advice), hear level, need the pair lined up, and take other rates to
+ceiling, 1335.76 bit/s. They need 5.4626 s of speech at the least, 87401
+samples at 16 kHz (20 s by the authors' advice), hear level, need the pair lined up, and take other rates to
 16 kHz first, so give the rate with the score.
 
 ## Several sources: SI-SDRi, PIT and BSS Eval
@@ -357,13 +380,14 @@ positive number.
 
 | Metric | `ValueError` for | nan and a warning for |
 |---|---|---|
-| `snr`, `si_sdr`, `segmental_snr`, `sdi` | NaN or inf samples, two channels; bad frame settings | an empty pair, a silent reference (for `si_sdr`, any constant one), a pair too loud to square; for `segmental_snr`, a pair shorter than one frame |
+| `snr`, `si_sdr`, `segmental_snr`, `sdi` | NaN or inf samples, two channels; bad frame settings | an empty pair, a silent reference (for `si_sdr`, any constant reference or output), a pair too loud to square; for `segmental_snr`, a pair shorter than one frame |
 | `pesq` | NaN or inf, two channels, a rate other than 8 or 16 kHz, a mode and scale PESQ cannot give | an empty side, a silent reference, a side under 0.25 s, no utterance found, a silent output |
-| `lsd` | NaN or inf, two channels, a bad rate | an empty pair, a pair shorter than one frame, a silent reference |
-| `llr`, `itakura_saito`, `cepstral_distance`, `wss`, `fw_segmental_snr`, `composite` | NaN or inf, two channels, a rate other than 8 or 16 kHz | a pair under 37.5 ms, a silent reference |
-| `ncm`, `csii` | NaN or inf, two channels, a rate `ncm` or `csii` does not take | an empty or too short pair, a silent reference |
+| `lsd` | NaN or inf, two channels, a bad rate | an empty pair, a pair shorter than one frame, a silent reference, a pair too loud to square |
+| `mcd` | input that is not one channel, a rate with no settings when `order` and `alpha` are not given, settings out of range, a length mismatch past 50 % with `match_gain` | a smaller mismatch is cut, with a warning; a side shorter than one frame, a silent reference, a pair too loud to square |
+| `llr`, `itakura_saito`, `cepstral_distance`, `wss`, `fw_segmental_snr`, `composite` | NaN or inf, two channels, a rate other than 8 or 16 kHz | a pair under 37.5 ms, a silent reference; a pair too loud to square, which `fw_segmental_snr` scores as it scores the pair at full scale |
+| `ncm`, `csii` | NaN or inf, two channels, a rate `ncm` or `csii` does not take | an empty or too short pair, a silent reference; for `csii`, a side too loud to square, which `ncm` scores as it scores the pair at full scale |
 | `siib`, `siib_gauss` | NaN or inf, two channels, a rate under 4000 Hz or not whole | under 436 frames of speech, a silent or constant reference |
-| `stoi`, `estoi`, `sdr` | two channels | an empty pair, a silent side, too little speech (STOI) |
+| `stoi`, `estoi`, `sdr` | two channels | an empty pair, a silent side, too little speech (STOI), a pair too loud to square |
 | [`wer`, `cer`, `eer`, the F0 measures](task-metrics.md) | sides that do not pair up, bad labels or values | nothing to score |
 
 An output that is digital silence is scored, not refused, since dropping out is
@@ -377,7 +401,9 @@ has how the rule is tested.
 [`kudio score`](../cli.md#score) from a shell, pairs the files by id, runs any of
 `score`'s metrics and the ones that need no reference, and gives each mean with
 its confidence interval, the number of utterances, the
-[signature](#signing-a-result) and what to cite:
+[signature](#signing-a-result) and what to cite. `testset/` is the folder the
+[Command line](../cli.md#the-example-files) page makes, and `testset/enhanced`
+its `kudio enhance` output:
 
 ```python
 import re
@@ -401,7 +427,9 @@ with the noisy files as the Baseline row (`kudio[data]`), and
 [`per_file`][kudio.core.evaluator.AudioEvaluate.per_file] one row per method and
 file, with the `clean`, `noisy` and `file` paths, to join with a
 [`Synthesizer`](synthesis.md) manifest on `noisy`. A file a metric cannot score
-gets NaN there and is left out of the means on both sides, with a warning.
+gets NaN there and is left out of its own row's mean, with a warning. Each
+row's mean is over the files it scored, the Baseline's over every noisy file,
+and `get_df` warns when the rows were not scored on the same files.
 
 ## Confidence intervals and tests
 
@@ -456,8 +484,8 @@ print(kudio.parse_signature(text)["lsd"])
 
 ```text
 kudio.csii high higher (0.0, 1.0) validation.md#ncm-and-csii
-kudio:5.0.0|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|lsd:n_fft=512,hop_length=256,scale=ln,match_gain=yes,eps=1e-08
-kudio:5.0.0|eer:method=linear|min_dcf:p_target=0.01,c_miss=1.0,c_fa=1.0|n:4874
+kudio:5.0.1|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|lsd:n_fft=512,hop_length=256,scale=ln,match_gain=yes,eps=1e-08
+kudio:5.0.1|eer:method=linear|min_dcf:p_target=0.01,c_miss=1.0,c_fa=1.0|n:4874
 {'n_fft': '512', 'hop_length': '256', 'scale': 'ln', 'match_gain': 'yes', 'eps': '1e-08'}
 ```
 
@@ -477,8 +505,34 @@ settings gives one line. A metric called on its own takes its keyword arguments
 as a dict; `n=` and `ci=` record how many items were scored and how the interval
 was computed, and DNSMOS adds 8 hex digits of its model's SHA-256. Write the
 signature in the run that computed the numbers;
-[`parse_signature`][kudio.core.signature.parse_signature] reads one back. The
-parameters are under [Metrics and alignment](../reference/metrics.md).
+[`parse_signature`][kudio.core.signature.parse_signature] reads one back.
+
+## Limits and errors
+
+The rule every metric follows, and what each one refuses or scores nan, is the
+table under [Input a metric cannot score](#input-a-metric-cannot-score); a pair
+of two lengths is under [When the lengths differ](#when-the-lengths-differ). The
+rest:
+
+| Function | Refuses | Goes on |
+|---|---|---|
+| [`find_delay`][kudio.core.align.find_delay] | a side with no samples, a negative `max_seconds`, a side so large that the power of a frame is past what float64 holds ([`FeatureError`][kudio.exceptions.FeatureError]) | a pair of unequal length whose shorter signal is under 3 s is warned about; two of one length are not |
+| [`align`][kudio.core.align.align] | a side so large that the power of a frame is past what float64 holds; a pair whose best correlation is under [`MIN_CORRELATION`][kudio.core.align.MIN_CORRELATION] (0.5) unless `min_correlation=` says otherwise (`FeatureError`) | |
+| [`score`][kudio.core.evaluator.score], [`metric_info`][kudio.core.registry.metric_info], [`signature`][kudio.core.signature.signature], [`cite`][kudio.core.registry.cite] | a metric name it does not know, with the ones it does (`ValueError`); a package that is not installed, with a [`DependencyError`][kudio.exceptions.DependencyError] naming the extra | |
+| [`score_dataset`][kudio.core.dataset_score.score_dataset] | sides that do not pair up by id, and a metric that needs a reference when none was given (`ValueError`) | |
+| [`paired_ci`][kudio.core.stats.paired_ci], [`bootstrap_ci`][kudio.core.stats.bootstrap_ci], [`permutation_test`][kudio.core.stats.permutation_test] | NaN or infinite scores, lists that do not pair up (`ValueError`) | too few groups for the interval or the test to mean much are warned about ([Confidence intervals and tests](#confidence-intervals-and-tests)); no items at all give a nan interval, with a warning |
+| [`holm`][kudio.core.stats.holm] | a p-value outside 0 to 1 (`ValueError`) | |
+
+## Further reading
+
+- [How the metrics are checked](../validation.md): each metric's reference
+  implementation, and how closely kudio agrees with it.
+- [Recognizers, verifiers and pitch trackers](task-metrics.md): error rates of
+  what a system decided.
+- [`kudio align`](../cli.md#align) and [`kudio score`](../cli.md#score): the
+  same from a shell.
+- [Metrics and alignment](../reference/metrics.md) in the API reference: every
+  parameter.
 
 [^sisdr]: J. Le Roux, S. Wisdom, H. Erdogan and J. R. Hershey, "SDR – half-baked or well done?", Proc. ICASSP 2019, pp. 626-630, doi:10.1109/ICASSP.2019.8683855.
 [^sdi]: J. Chen, J. Benesty, Y. Huang and S. Doclo, "New insights into the noise reduction Wiener filter", IEEE Trans. Audio, Speech, Lang. Process. 14(4), pp. 1218-1234, 2006, doi:10.1109/TSA.2005.860851. The index is their Eq. 34.

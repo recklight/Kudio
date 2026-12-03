@@ -50,6 +50,46 @@ def test_a_unit_gain_round_trips_exactly(noisy_and_clean):
     assert out[middle] == pytest.approx(noisy[middle], abs=1e-5)
 
 
+@pytest.mark.parametrize("settings", [
+    {}, {'hop_length': 256}, {'hop_length': 256, 'window': 'hamming'},
+    {'hop_length': 256, 'window': 'blackman'}, {'n_fft': 1024, 'hop_length': 512},
+    {'hop_length': 170}, {'hop_length': 100, 'window': 'blackman'}])
+def test_a_unit_gain_round_trips_at_any_hop(noisy_and_clean, settings):
+    """One steady-state sum for every position left Hann at 50% overlap
+    swinging between 0.667 and 1 of the input, Blackman down to 0.384."""
+    noisy, _ = noisy_and_clean
+    out = stream(noisy, method='wiener', gain_floor_db=0.0, **settings)
+    n_fft = settings.get('n_fft', 512)
+    middle = slice(n_fft, len(noisy) - n_fft)
+    assert np.max(np.abs(out[middle] - noisy[middle])) < 1e-6
+
+
+def _follows(method, noise):
+    """Second by second, the offline output over what the stream differs from
+    it by, in dB, on a clip that opens with a second of noise."""
+    rng = np.random.default_rng(3)
+    t = np.arange(8 * SR) / SR
+    voice = sum(np.sin(2 * np.pi * 150 * k * t) / k for k in range(1, 12))
+    clean = np.where(t >= 1.0, 0.1 * voice * (0.5 + 0.5 * np.sin(2 * np.pi * 3 * t)), 0.0)
+    noisy = (clean + 0.02 * rng.standard_normal(len(t))).astype(np.float32)
+    offline = kudio.spectral_enhance(noisy, SR, method, noise=noise)
+    streamed = stream(noisy, method=method, noise=noise)
+    gap = offline - streamed
+    return [10 * np.log10(np.sum(offline[s * SR:(s + 1) * SR] ** 2)
+                          / np.sum(gap[s * SR:(s + 1) * SR] ** 2)) for s in range(8)]
+
+
+def test_the_stream_follows_the_offline_output_as_the_docstring_says():
+    """The frames are not centred, so the two start apart; mcra and minimum
+    catch up, initial keeps its opening average and the gap with it."""
+    initial = _follows('logmmse', 'initial')
+    assert initial[0] < 10 and all(20 < f < 35 for f in initial[1:])
+    mcra = _follows('logmmse', 'mcra')
+    assert mcra[0] < 10 and all(f > 30 for f in mcra[3:])
+    minimum = _follows('wiener', 'minimum')
+    assert minimum[0] < 10 and all(f > 100 for f in minimum[1:7])
+
+
 def test_the_output_is_not_shifted_in_time(noisy_and_clean):
     """Latency is how long you wait for the first sample, not a delay in the
     stream: output sample i still lines up with input sample i."""
@@ -226,6 +266,28 @@ def test_make_gain_rule_refuses_a_non_recursive_method():
         kudio.make_gain_rule('spectral_gate')
 
 
+@pytest.mark.parametrize("settings, said", [
+    ({'gain_floor': -40.0}, "'omlsa' does not take gain_floor. It takes: alpha, "
+                            "gain_floor_db, q"),
+    ({'q': -1.0}, "omlsa: q=-1 is outside 0.01 to 0.95"),
+    ({'gain_floor_db': 20.0}, "omlsa: gain_floor_db=20 is outside -80 to 0 dB")])
+def test_make_gain_rule_refuses_what_spectral_enhance_refuses(settings, said):
+    """A key spelled wrong was dropped, and q=-1 gave gains up to 2.1."""
+    with pytest.raises(FeatureError) as refused:
+        kudio.make_gain_rule('omlsa', settings)
+    assert str(refused.value) == f"make_gain_rule(): {said}"
+    rule = kudio.make_gain_rule('omlsa', {'q': 0.5, 'gain_floor_db': -30.0, 'alpha': 0.9})
+    assert np.max(rule(np.full(4, 10.0), np.full(4, 11.0))) <= 1.0
+
+
+@pytest.mark.parametrize("alpha", [1.5, -0.5, 0.2, float('nan'), 'high'])
+def test_decision_directed_refuses_an_alpha_out_of_range(alpha):
+    with pytest.raises(FeatureError, match=r"^DecisionDirected\(\): alpha=.* is outside "
+                                           r"0\.5 to 0\.999$"):
+        kudio.DecisionDirected(kudio.make_gain_rule('wiener'), alpha)
+    assert kudio.DecisionDirected(kudio.make_gain_rule('wiener'), 0.5).alpha == 0.5
+
+
 def test_a_stereo_block_is_refused():
     """reshape(-1) would read it as one interleaved signal."""
     enhancer = kudio.StreamEnhancer(16000)
@@ -247,7 +309,7 @@ def test_a_block_that_is_not_finite_is_refused_and_forgotten(noisy_and_clean, ba
     block[5:7] = bad
     with pytest.raises(kudio.FeatureError) as caught:
         stream.process(block)
-    assert str(caught.value) == ("StreamEnhancer.process() got 2 sample(s) that are not finite "
+    assert str(caught.value) == ("StreamEnhancer.process(): got 2 sample(s) that are not finite "
                                  "(NaN or inf); repair the block first, or feed zeros in its place")
     out += [stream.process(noisy[8000:]), stream.flush()]
     assert np.array_equal(np.concatenate(out), np.concatenate(plain))

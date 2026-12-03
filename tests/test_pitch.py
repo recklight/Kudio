@@ -134,6 +134,37 @@ def test_what_has_no_period_has_no_pitch(y):
     assert not track.voiced.any()
 
 
+def _tone_with_a_gap(ms):
+    t = np.arange(2 * SR) / SR
+    y = (0.5 * np.sin(2 * np.pi * 200 * t)).astype(np.float32)
+    start = SR - ms * SR // 2000
+    y[start:start + ms * SR // 1000] = 0.0
+    return y, start / SR, (start + ms * SR // 1000) / SR
+
+
+@pytest.mark.parametrize("ms, voiced", [(100, 10), (300, 11)])
+def test_a_silence_shorter_than_the_window_is_voiced_as_the_docstring_says(ms, voiced):
+    """A 128 ms window over 100 ms of digital silence still holds the tone."""
+    y, start, end = _tone_with_a_gap(ms)
+    track = kudio.f0(y, SR, hop_length=160)
+    centred = (track.times >= start) & (track.times < end)
+    assert int(np.count_nonzero(track.voiced[centred])) == voiced
+    whole = (track.times - 1024 / SR >= start) & (track.times + 1024 / SR <= end)
+    assert not np.any(track.voiced[whole])
+
+
+@pytest.mark.parametrize("ms", [100, 300])
+def test_a_silence_in_a_tone_is_voiced_as_librosa_voices_it(ms):
+    librosa = pytest.importorskip("librosa")
+    y, *_ = _tone_with_a_gap(ms)
+    track = kudio.f0(y, SR, hop_length=160)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        _, theirs, _ = librosa.pyin(y, fmin=65, fmax=400, sr=SR, frame_length=2048,
+                                    hop_length=160)
+    assert np.array_equal(track.voiced, theirs)
+
+
 def test_silence_is_not_voiced():
     track = kudio.f0(np.zeros(SR, dtype=np.float32), SR)
     assert track.voiced_ratio == 0.0
@@ -305,14 +336,16 @@ def test_the_default_frame_grows_with_the_rate():
 
 
 # -- corrupt clips -------------------------------------------------------------
-@pytest.mark.parametrize("bad", [np.nan, np.inf, 1e300])
-def test_f0_refuses_a_corrupt_clip(bad):
-    """1e300 is a number, and none in the float32 the work is done in."""
+@pytest.mark.parametrize("bad, said", [(np.nan, "not finite"), (np.inf, "not finite"),
+                                       (1e300, r"go as high as 1e\+300, and float32")])
+def test_f0_refuses_a_corrupt_clip(bad, said):
+    """1e300 is a number, and none in the float32 the work is done in: it is
+    refused for its size, where it was called not finite."""
     y = 0.1 * np.random.default_rng(0).standard_normal(16000)
     y[100] = bad
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        with pytest.raises(kudio.FeatureError, match="not finite"):
+        with pytest.raises(kudio.FeatureError, match=said):
             kudio.f0(y, 16000)
 
 
@@ -518,5 +551,5 @@ def test_a_length_may_be_a_whole_float():
                                         (True, 400), (0, 400), (-65, 400), (65, 65),
                                         (65, np.inf)])
 def test_a_range_is_two_numbers(fmin, fmax):
-    with pytest.raises(FeatureError, match="^need 0 < fmin < fmax, got fmin=.*, fmax="):
+    with pytest.raises(FeatureError, match=r"^f0\(\): need 0 < fmin < fmax, got fmin=.*, fmax="):
         kudio.f0(buzz(150.0), SR, fmin=fmin, fmax=fmax)

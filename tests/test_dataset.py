@@ -103,7 +103,9 @@ def test_splits_that_leave_nothing_are_rejected():
 
 
 def test_out_of_range_splits_are_rejected():
-    with pytest.raises(ValueError, match=r"\[0, 1\)"):
+    with pytest.raises(ValueError, match=r"^split_pairs\(\): val_split and test_split are "
+                                         r"each at least 0 and under 1, got "
+                                         r"val_split=-0\.1, test_split=0\.2$"):
         kudio.split_pairs(_pairs(10), -0.1, 0.2)
 
 
@@ -150,7 +152,7 @@ def test_rows_that_disagree_about_one_mixture_are_refused():
     with pytest.raises(ValueError, match="listed 2 times") as refused:
         kudio.split_pairs(pairs, 0.2, 0.2, seed=0)
     said = str(refused.value)
-    assert said.startswith("mix/2.wav is listed 2 times")
+    assert said.startswith("split_pairs(): mix/2.wav is listed 2 times")
     assert "disagree about clean, snr_db" in said
     said.encode("ascii")
 
@@ -509,7 +511,8 @@ def test_a_point_is_a_label(tmp_path):
 
 
 @pytest.mark.parametrize("load, name, what", [
-    (kudio.load_labels, "a.json", "label file"), (kudio.load_manifest, "m.json", "manifest")])
+    (kudio.load_labels, "a.json", "load_labels(): label file"),
+    (kudio.load_manifest, "m.json", "manifest")])
 def test_a_file_that_is_not_json_is_named(tmp_path, load, name, what):
     path = tmp_path / name
     path.write_text('[{"start": 1.0,}]', encoding="utf-8")
@@ -527,4 +530,4 @@ def test_a_text_track_that_is_not_utf_8_is_named(tmp_path):
     path.write_bytes("0.0\t1.0\t語音\n".encode("cp950"))
     with pytest.raises(ValueError) as refused:
         kudio.load_labels(path)
-    assert str(refused.value).startswith(f"label file {path} is not UTF-8 text: ")
+    assert str(refused.value).startswith(f"load_labels(): label file {path} is not UTF-8 text: ")

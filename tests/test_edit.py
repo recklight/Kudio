@@ -231,11 +231,46 @@ def test_an_empty_side_is_returned_untouched():
     assert kudio.splice([], SR).size == 0
 
 
-def test_a_crossfade_longer_than_a_side_is_clamped():
+def test_a_crossfade_longer_than_a_side_is_clamped_and_says_so():
     a = np.ones(20, dtype=np.float32)
     b = np.zeros(1000, dtype=np.float32)
-    out = kudio.crossfade(a, b, SR, 1.0)         # 16000 samples asked for
+    with pytest.warns(UserWarning) as caught:
+        out = kudio.crossfade(a, b, SR, 1.0)     # 16000 samples asked for
     assert len(out) == 1000                      # clamped to len(a)
+    assert [str(w.message) for w in caught] == [
+        "crossfade(): duration=1 s is 16000 samples, more than the shorter clip has, so "
+        "the overlap is 20 samples (0.00125 s) and the result that much shorter than the two"]
+
+
+@pytest.mark.parametrize("call, name", [
+    (lambda y, **k: kudio.crossfade(y[:0], y, SR, **k), "crossfade"),
+    (lambda y, **k: kudio.crossfade(y, y, SR, **{'duration': 0.0, **k}), "crossfade"),
+    (lambda y, **k: kudio.splice([y], SR, **k), "splice"),
+    (lambda y, **k: kudio.splice([y, y[:0]], SR, **k), "splice")],
+    ids=["an empty side", "no overlap", "one part", "an empty part"])
+def test_a_crossfade_with_nothing_to_blend_still_checks_its_settings(call, name):
+    """A side that was empty, or an overlap of 0, let a duration of -1 and
+    a shape of 'sine' through."""
+    y = np.ones(100, dtype=np.float32)
+    with pytest.raises(kudio.FeatureError, match=rf"^{name}\(\): shape must be"):
+        call(y, shape='sine')
+    if "duration" not in call.__code__.co_names:
+        with pytest.raises(kudio.FeatureError, match=rf"^{name}\(\): duration"):
+            call(y, duration=-1.0)
+
+
+def test_a_splice_says_once_which_seams_were_clamped():
+    a = np.linspace(-0.5, 0.5, 100).astype(np.float32)
+    with pytest.warns(UserWarning) as caught:
+        out = kudio.splice([a, -a, np.ones(2000, np.float32)], SR, 0.05)
+    assert len(out) == 100 + 2000 - 100
+    assert [str(w.message) for w in caught] == [
+        "splice(): duration=0.05 s is 800 samples, more than a part has at 2 of the 2 "
+        "seam(s), which overlap by 100, 100 samples instead"]
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        kudio.splice([np.ones(2000, np.float32)] * 3, SR, 0.05)
 
 
 def test_linear_holds_the_level_on_alike_material():
@@ -312,3 +347,16 @@ def test_an_integer_low_pass_does_not_wrap_round():
 
 def test_remove_dc_rounds_integer_audio():
     assert kudio.remove_dc(np.array([1, 2, 2], np.int16)).tolist() == [-1, 0, 0]
+
+
+@pytest.mark.parametrize("given", [np.arange(8.0)[::-1], np.arange(16.0).reshape(8, 2)[::-1],
+                                   np.arange(8.0)], ids=["backwards view", "2-D backwards", "array"])
+def test_reverse_gives_a_new_array_whatever_it_is_given(given):
+    """Of a view that ran backwards it handed back the caller's own samples, and
+    writing to the result wrote to them."""
+    before = given.copy()
+    out = kudio.reverse(given)
+    assert not np.shares_memory(out, given)
+    out[...] = 99
+    assert np.array_equal(given, before)
+    assert np.array_equal(kudio.reverse(given), before[::-1])

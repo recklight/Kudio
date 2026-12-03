@@ -106,7 +106,7 @@ CASES = {'map_waves': ('KudioError', 'map_waves(): a worker process died (exit c
                                      'item 4 of 40.'),
          'load_waves': ('AudioIOError', 'load_waves(): a worker process died (exit code 9) over '
                                         'item 1 of 301.'),
-         'synthesizer': ('SynthesisError', 'Synthesizer: a worker process died (exit code 9) '
+         'synthesizer': ('SynthesisError', 'Synthesizer(): a worker process died (exit code 9) '
                                            'over items '),
          'score_dataset': ('KudioError', 'score_dataset(): a worker process died (exit code 9) '
                                          'over item')}
@@ -234,6 +234,15 @@ def test_the_answers_come_in_the_order_of_the_items(team, chunk):
     assert list(team.imap(_double, [], chunk)) == []
 
 
+@pytest.mark.parametrize("workers", [1, 3])
+@pytest.mark.parametrize("chunk", [-1, 0, 2.5, True, '2'])
+def test_a_chunksize_that_is_not_one_is_refused(workers, chunk):
+    """With workers above 1, -1 handed every process nothing and came back as
+    an empty list."""
+    with pytest.raises(ValueError, match=r"^map_waves\(\): chunksize must be >= 1"):
+        kudio.map_waves(abs, range(-5, 0), workers=workers, chunksize=chunk)
+
+
 def test_arrays_larger_than_a_pipe_holds_go_there_and_back(team):
     items = [np.full(300_000, float(k)) for k in range(7)]
     for k, out in enumerate(team.imap(_double, items)):
@@ -265,7 +274,8 @@ def test_a_function_that_will_not_pickle_leaves_the_team_at_work():
 def test_a_worker_that_leaves_is_one_that_died():
     """SystemExit is no error of the function's. It ended the pool's worker too."""
     with pytest.raises(kudio.SynthesisError,
-                       match=r"^there: a worker process died \(exit code 4\) over item 1 of 1\."):
+                       match=r"^there\(\): a worker process died \(exit code 4\) over item 1 "
+                             r"of 1\."):
         with Workers(2, "there", kudio.SynthesisError) as workers:
             list(workers.imap(_end, [0]))
 

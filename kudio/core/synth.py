@@ -50,12 +50,15 @@ from typing import (Any, Dict, Iterable, Iterator, List, NamedTuple, Optional, S
 import numpy as np
 
 from kudio._numbers import flag, whole, within
+from kudio._paths import EMPTY, PATHS, empty, given_path
 from kudio._progress import tqdm
 from kudio._workers import Workers, chunk_of
+from kudio.core._policy import called_as, collecting
 from kudio.core.dataset import Pair
-from kudio.core.io import (PathLike, _abspath, _check_rate, _is_fixed_point, _read_mono,
-                           _reason, _relative, _resampled_length, _source_root, _soxr,
-                           audio_info, check_input, resample, save_wave)
+from kudio.core.io import (PathLike, _abspath, _check_rate, _clipping_said_by,
+                           _is_fixed_point, _read_mono, _reason, _relative,
+                           _holds, _resampled_length, _source_root, _soxr, _walked,
+                           _within, audio_info, check_input, resample, save_wave)
 from kudio.exceptions import AudioIOError, DependencyError, FeatureError, SynthesisError
 
 __all__ = ['Synthesizer']
@@ -65,6 +68,9 @@ log = logging.getLogger(__name__)
 #: keeps a file's noise crop out of step with its room, which is drawn from
 #: the same per-file seed
 _CROP_STREAM = 0x63726F70          # 'crop'
+#: Seconds over which a noise shorter than the clean file runs into its own
+#: start where it loops.
+_LOOP_FADE_S = 0.010
 
 #: The SNRs a mixture can be made at, in dB. Under the first the noise is 10^15
 #: times the speech and on its way out of what a 32-bit float holds; over the
@@ -129,7 +135,7 @@ def _load(path, sr: Optional[int], what: str) -> Tuple[np.ndarray, int]:
     try:
         y, rate = _read_mono(path)
         return (y, rate) if sr is None else (resample(y, rate, sr), sr)
-    except DependencyError:
+    except (DependencyError, MemoryError):
         raise
     except Exception as e:                              # noqa: BLE001
         raise SynthesisError(f"could not read {what} file {path}: "
@@ -153,7 +159,7 @@ def _header(path, what: str) -> _Header:
     """
     import soundfile as sf
     try:
-        with warnings.catch_warnings(record=True):
+        with collecting(errors=True):
             info = audio_info(path, peak=False)
             if info.format is None:                     # it is for ffmpeg
                 return _Header(info.sr, None)
@@ -163,7 +169,7 @@ def _header(path, what: str) -> _Header:
                 # GSM in a WAV, a FLAC written to a pipe: libsndfile opens them
                 # and soundfile does not read them to the end
                 _read_mono(path)
-    except DependencyError:
+    except (DependencyError, MemoryError):
         raise
     except Exception as e:                              # noqa: BLE001
         cause = e.__cause__ if isinstance(e, AudioIOError) and e.__cause__ else e
@@ -196,13 +202,20 @@ def _check_lengths(clean: _Header, noise: _Header, sr: int, cln, nos) -> None:
                                  f"{what} set.")
 
 
-def _check_snr(values: Sequence, name: str) -> None:
+def _check_snr(values: Sequence, name: str, where: str = 'Synthesizer') -> None:
     """Refuse an SNR that no mixture has."""
+    try:
+        for v in values:
+            float(v)
+    except (TypeError, ValueError):
+        raise ValueError(f"{where}(): {name} values must be finite numbers of dB, got "
+                         f"{list(values)!r}") from None
     if not all(np.isfinite(float(v)) for v in values):
-        raise ValueError(f"{name} values must be finite, got {list(values)}")
+        raise ValueError(f"{where}(): {name} values must be finite, got {list(values)}")
     low, high = _SNR_RANGE
     if not all(low <= float(v) <= high for v in values):
-        raise ValueError(f"{name} values must lie between {low:g} and {high:g} dB, got "
+        raise ValueError(f"{where}(): {name} values must lie between {low:g} and {high:g} dB, "
+                         f"got "
                          f"{list(values)}; past that the gain of the noise is no number "
                          f"its samples hold")
 
@@ -238,6 +251,23 @@ def _held(path: str, folder: bool) -> Optional[str]:
         except OSError:                           # it is gone, or has no such thing
             return None
     return None
+
+
+def _not_in_out(files: List[Path], given: Any, out: Path, what: str) -> List[Path]:
+    """*files* less those inside *out* when *out* lies in a folder of *given*:
+    what an earlier run wrote there would be read as clean speech or noise
+    and mixed into the next corpus, and the run after that would refuse to
+    empty *out* for holding an input. Files named one by one, with no folder
+    of *given* holding *out*, stay as they are, and one inside *out* is
+    refused when *out* is emptied."""
+    if not any(_holds(folder, out) for folder in _walked(given)):
+        return files
+    inside = _within(out)
+    kept = [f for f in files if not inside(f)]
+    if len(kept) < len(files):
+        log.info("left out %d %s file(s) under %s, which the run writes to",
+                 len(files) - len(kept), what, out)
+    return kept
 
 
 @contextlib.contextmanager
@@ -304,13 +334,9 @@ def _room_fits(sr: int, rt60: float, drr_db: float, seed: int) -> bool:
 class Synthesizer:
     """Mix clean audio with noise at the requested SNRs.
 
-    >>> syx = Synthesizer('data/train/clean', 'data/train/noise',
-    ...                   out_path='data/train/mixed', snr_ratio=(-5, 0, 5))
-    >>> syn_list = syx.syn(mode='inc')     # every clean x noise x SNR
-    >>> syn_list = syx.syn(mode='reg')     # one output per clean file
-    >>> syn_list = syx.syn_extra_mode('data/backgroundnoise', background_snr=(5,))
-
-    ``syn`` returns ``[(out_path, clean, noise, snr), ...]``.
+    :meth:`syn` writes the files and returns ``[(out_path, clean, noise,
+    snr), ...]``; :meth:`manifest` gives the same run as :class:`kudio.Pair`
+    records, with the room and the link of each file.
 
     :param clean: any input :func:`kudio.check_input` accepts -- a directory,
         a ``.wav`` file, a ``.txt`` list with one path per line, or a list of
@@ -350,6 +376,27 @@ class Synthesizer:
         rounded to its nearest step), and :meth:`syn` warns with the count --
         the files are in :attr:`clipped`. ``'FLOAT'`` keeps the samples as
         they are.
+    :raises FileNotFoundError: for a *clean* or *noise* path that does not
+        exist.
+    :raises ValueError: for an input with no ``.wav`` file in it, an empty
+        path, an empty *snr_ratio* or one outside -300 to 3000 dB, an *rt60*
+        that is not above 0, a *drr_db* that is not finite, a *subtype* a
+        ``.wav`` file cannot hold, a *write_targets* that is not True or
+        False, and a *root* the clean files are not under.
+    :raises TypeError: for an *snr_ratio* or *rt60* given as a string.
+    :raises FeatureError: for a *channel* that :func:`kudio.channel_spec`
+        refuses.
+
+    >>> import os
+    >>> os.makedirs('clean'); os.makedirs('noise')
+    >>> kudio.save_wave('clean/a.wav', 0.1 * np.sin(np.arange(16000) / 8), 16000)
+    >>> hum = 0.02 * np.random.default_rng(0).standard_normal(16000)
+    >>> kudio.save_wave('noise/hum.wav', hum, 16000)
+    >>> syx = kudio.Synthesizer('clean', 'noise', out_path='mixed', snr_ratio=(-5, 0, 5))
+    >>> [out.name for out, clean, noise, snr in syx.syn(mode='inc', seed=0)]
+    ['a_hum_n5.wav', 'a_hum_0dB.wav', 'a_hum_5dB.wav']
+    >>> [out.name for out, clean, noise, snr in syx.syn(mode='reg', seed=0)]
+    ['a_hum_n5.wav']
     """
 
     def __init__(self, clean: Any, noise: Any, out_path: str = '',
@@ -360,12 +407,25 @@ class Synthesizer:
                  write_targets: bool = False,
                  root: Optional[PathLike] = None,
                  subtype: str = 'PCM_16'):
+        clean = given_path(clean, 'clean', 'Synthesizer', PATHS)
+        noise = given_path(noise, 'noise', 'Synthesizer', PATHS)
+        out_path = given_path(out_path, 'out_path', 'Synthesizer')
+        root = given_path(root, 'root', 'Synthesizer')
         write_targets = flag(write_targets, 'write_targets', 'Synthesizer', ValueError)
+        if empty(root):
+            raise ValueError(f"Synthesizer(): root={EMPTY}")
         for what, given in (('clean', clean), ('noise', noise)):
+            if empty(given):
+                # said as for a folder with no .wav file in it, which is what '' collects
+                raise ValueError(f"No wave files found in {what} path: {EMPTY}")
             if isinstance(given, (str, PurePath)) and not Path(given).exists():
                 raise FileNotFoundError(f"{what} input not found: {str(given)!r}")
-        self.cleanWaves, bad_clean = check_input(clean)
-        self.noiseWaves, bad_noise = check_input(noise)
+        self.noisyDir = Path('mixed' if out_path == '' else out_path)
+        with called_as('Synthesizer', 'check_input'):
+            self.cleanWaves, bad_clean = check_input(clean)
+            self.noiseWaves, bad_noise = check_input(noise)
+        self.cleanWaves = _not_in_out(self.cleanWaves, clean, self.noisyDir, 'clean')
+        self.noiseWaves = _not_in_out(self.noiseWaves, noise, self.noisyDir, 'noise')
         if not self.cleanWaves:
             raise ValueError(f"No wave files found in clean path: {clean}")
         if not self.noiseWaves:
@@ -379,23 +439,21 @@ class Synthesizer:
                 f"existing .wav files, e.g. {str(skipped[0])!r}",
                 UserWarning, stacklevel=2)
 
-        self.noisyDir = Path('mixed' if out_path == '' else out_path)
-
         if isinstance(snr_ratio, str):
-            raise TypeError("snr_ratio can't be str")
+            raise TypeError("Synthesizer(): snr_ratio can't be str")
         self.snrRatio = list(snr_ratio) if hasattr(snr_ratio, '__iter__') else [snr_ratio]
         if not self.snrRatio:
-            raise ValueError("snr_ratio is empty")
+            raise ValueError("Synthesizer(): snr_ratio is empty")
         _check_snr(self.snrRatio, 'snr_ratio')
 
         if isinstance(rt60, str):
-            raise TypeError("rt60 can't be str")
+            raise TypeError("Synthesizer(): rt60 can't be str")
         times = [] if rt60 is None else list(rt60) if hasattr(rt60, '__iter__') else [rt60]
         if any(isinstance(v, (bool, np.bool_)) for v in times):
-            raise ValueError(f"rt60 is a time in seconds, got {rt60!r}")
+            raise ValueError(f"Synthesizer(): rt60 is a time in seconds, got {rt60!r}")
         self.rt60Ratio: List[float] = [float(v) for v in times]
         self.drr_db = float(drr_db)
-        self._check_room()
+        self._check_room('Synthesizer')
         #: room per output file, keyed by the output path rather than held in a
         #: list beside `synWavesList`. Two lists that have to stay in step is
         #: the failure this codebase keeps meeting; a mapping cannot drift.
@@ -404,7 +462,8 @@ class Synthesizer:
         from kudio.effects.channel import channel_spec, channel_tag
         #: the link, normalised once. Empty dict means no channel, and is
         #: falsy, so every downstream check is `if self.channel:`.
-        self.channel: dict = channel_spec(channel)
+        with called_as('Synthesizer', 'channel_spec'):
+            self.channel: dict = channel_spec(channel)
         self.channel_tag: str = channel_tag(self.channel)
         #: (spec, seed) per output file, for the same reason `rooms` is a
         #: mapping: the seed has to reach the worker that writes that file.
@@ -413,7 +472,7 @@ class Synthesizer:
         self.write_targets = bool(write_targets)
         if self.write_targets and not self.rt60Ratio:
             warnings.warn(
-                "Synthesizer(write_targets=True) without rt60= writes nothing: "
+                "Synthesizer(): write_targets=True without rt60= writes nothing: "
                 "with no room the clean file already is the reverberant-clean "
                 "signal. Pass rt60=, or drop write_targets.",
                 UserWarning, stacklevel=2)
@@ -422,8 +481,8 @@ class Synthesizer:
 
         import soundfile as sf
         if not sf.check_format('WAV', str(subtype).upper()):
-            raise ValueError(f"subtype {subtype!r} cannot be written to a .wav "
-                             f"file; see soundfile.available_subtypes('WAV')")
+            raise ValueError(f"Synthesizer(): subtype {subtype!r} cannot be written to a "
+                             f".wav file; see soundfile.available_subtypes('WAV')")
         self.subtype = str(subtype).upper()
         #: output file -> its peak, for every file of the last run that went
         #: past full scale and was clipped there when written
@@ -436,19 +495,50 @@ class Synthesizer:
         self.clean_dir_ = clean
         #: where the output layout is measured from; ``None`` puts every
         #: output directly in `noisyDir`
-        self.clean_root: Optional[Path] = _source_root(clean, self.cleanWaves, root)
+        self.clean_root: Optional[Path] = _source_root(clean, self.cleanWaves, root,
+                                                       where='Synthesizer')
         #: target output rate; ``None`` keeps each clean file's own rate
         self.target_sr: Optional[int] = None
 
     def wave_input(self) -> Tuple[List[Path], List[Path]]:
+        """The clean and the noise files this Synthesizer found, in the order
+        :func:`kudio.check_input` gives them.
+
+        :returns: ``(clean_files, noise_files)``, two lists of paths.
+        """
         return self.cleanWaves, self.noiseWaves
 
     def wave_syn(self) -> Optional[list]:
+        """What the last :meth:`syn` or :meth:`syn_extra_mode` returned.
+
+        :returns: the list of ``(out_path, clean, noise, snr)``, or ``None``
+            before the first run and after a run that wrote nothing.
+        """
         return self.synWavesList
 
     def waveform(self, is_pool: bool = False
                  ) -> Tuple[List[Tuple[np.ndarray, int]], List[Tuple[np.ndarray, int]]]:
-        """Load the clean and noise file lists into waveform data."""
+        """Load the clean and noise file lists into waveform data.
+
+        :param is_pool: load through a process pool, as
+            :func:`kudio.load_waves` does with ``use_pool=True``.
+        :returns: ``(clean, noise)``, each a list of ``(waveform, sr)``, mono
+            float32 at each file's own rate, in the order of :meth:`wave_input`.
+        :raises ValueError: for an *is_pool* that is not True or False.
+        :raises AudioIOError: for a file it cannot read, and when a process of
+            the pool dies.
+
+        >>> import os
+        >>> os.makedirs('clean'); os.makedirs('noise')
+        >>> kudio.save_wave('clean/a.wav', 0.1 * np.sin(np.arange(16000) / 8), 16000)
+        >>> hum = 0.02 * np.random.default_rng(0).standard_normal(16000)
+        >>> kudio.save_wave('noise/hum.wav', hum, 16000)
+        >>> syx = kudio.Synthesizer('clean', 'noise', out_path='mixed', snr_ratio=(-5, 0, 5))
+        >>> clean, noise = syx.waveform()
+        >>> y, sr = clean[0]
+        >>> y.dtype, len(y), sr
+        (dtype('float32'), 16000, 16000)
+        """
         is_pool = flag(is_pool, 'is_pool', 'Synthesizer.waveform', ValueError)
         from kudio.core.io import load_waves
         return (load_waves(self.cleanWaves, use_pool=is_pool),
@@ -487,21 +577,66 @@ class Synthesizer:
         interrupted run. So does a warning that the caller's filters make an
         error of, unless it is about a header.
 
+        :param mode: ``'reg'`` or ``'inc'``, as above; ``'regular'`` and
+            ``'increment'`` say the same.
+        :param mkdir_parents: mirror the folders the clean files sit in under
+            the output folder (the default). False writes every output
+            straight into it.
+        :param is_add_clean: also copy each clean file used into a
+            ``RAW_DATA`` folder inside the output, as ``{stem}_raw.wav``.
         :param rdn_choice_num: synthesise this many clean files, drawn at
             random without replacement, instead of all of them.
+        :param overwrite: empty an output folder that already holds files, as
+            described above. False leaves such a folder alone, warns and
+            returns ``None``.
+        :param is_pool: write through a process pool once there are more than
+            200 outputs. A pool needs the calling script's top level behind
+            ``if __name__ == '__main__':`` on Windows and macOS.
         :param is_silence: also write a *p_silence* share of the outputs again
             as noise alone, named ``..._n00.wav``. Only that share: the
             mixtures keep their speech.
+        :param p_silence: that share, from 0 to 1; 0.02 by default.
         :param target_sr: resample the mixture to this rate. ``None`` (the
             default) keeps each clean file's own rate; the noise is always
             resampled to match its clean partner.
         :param seed: the base of everything random in the run. Each output
-            file draws its noise crop, its room and its packet loss from the
-            base and its own path, so a rerun rebuilds the same files whether
-            or not they went through a process pool. ``None`` draws a base
-            from numpy's global RNG -- so seeding that reproduces the run too
-            -- and records it in :attr:`seed`. The global RNG is never
-            reseeded.
+            file draws its noise crop or loop start, its room and its packet
+            loss from the base and its own path, so a rerun rebuilds the same
+            files whether or not they went through a process pool. ``None``
+            draws a base from numpy's global RNG -- so seeding that
+            reproduces the run too -- and records it in :attr:`seed`. The
+            global RNG is never reseeded.
+        :returns: ``[(out_path, clean, noise, snr), ...]``, one row per file
+            written, the noise-only files included; ``None`` when *overwrite*
+            is False and the output folder holds files.
+        :raises ValueError: for a *mode* it does not know, a switch that is not
+            True or False, an *rdn_choice_num* that is not a whole number of 0
+            or more, a *target_sr* that is not a positive whole rate, a
+            *p_silence* outside 0 to 1 and a *seed* that is not a whole number
+            of 0 or more.
+        :raises SynthesisError: for nothing to synthesise, an output folder it
+            refuses to empty, two outputs where one would be the folder of the
+            other, and an input it cannot use: one it cannot read, a clean file
+            of digital silence, a noise file that is empty or without
+            variation, a file one sample long.
+        :raises FeatureError: for a room or a link that does not work at the
+            rate or the length of an output.
+        :raises AudioIOError: when a sample written beside the output folder,
+            at every rate and under the longest names, cannot be written, and
+            when a file of the run cannot be.
+
+        >>> import os
+        >>> os.makedirs('clean'); os.makedirs('noise')
+        >>> kudio.save_wave('clean/a.wav', 0.1 * np.sin(np.arange(16000) / 8), 16000)
+        >>> hum = 0.02 * np.random.default_rng(0).standard_normal(16000)
+        >>> kudio.save_wave('noise/hum.wav', hum, 16000)
+        >>> syx = kudio.Synthesizer('clean', 'noise', out_path='mixed', snr_ratio=(-5, 0, 5))
+        >>> rows = syx.syn(mode='inc', seed=0)
+        >>> out, clean, noise, snr = rows[0]
+        >>> out.as_posix(), clean.as_posix(), noise.as_posix(), snr
+        ('mixed/a_hum_n5.wav', 'clean/a.wav', 'noise/hum.wav', -5)
+        >>> syx.syn(mode='inc', seed=0) == rows
+        True
         """
         mkdir_parents = flag(mkdir_parents, 'mkdir_parents', 'Synthesizer.syn', ValueError)
         is_add_clean = flag(is_add_clean, 'is_add_clean', 'Synthesizer.syn', ValueError)
@@ -509,15 +644,18 @@ class Synthesizer:
         is_pool = flag(is_pool, 'is_pool', 'Synthesizer.syn', ValueError)
         is_silence = flag(is_silence, 'is_silence', 'Synthesizer.syn', ValueError)
         if mode in ('max', 'extra'):
-            raise ValueError("Use 'syn_extra_mode' to run extra mode.")
+            raise ValueError(f"Synthesizer.syn(): mode={mode!r} is run with "
+                             f"Synthesizer.syn_extra_mode()")
         if mode not in ('reg', 'regular', 'inc', 'increment'):
-            raise ValueError(f"Unknown mode: {mode!r}")
+            raise ValueError(f"Synthesizer.syn(): mode is 'reg' ('regular') or 'inc' "
+                             f"('increment'), got {mode!r}")
         # checked before the output folder is emptied, not on the first file
-        target_sr = _check_rate(target_sr, 'target_sr', optional=True)
-        self._check_room()
-        _check_snr(self.snrRatio, 'snr_ratio')
-        self._check_any(self.cleanWaves, self.noiseWaves, self.snrRatio)
+        target_sr = _check_rate(target_sr, 'target_sr', optional=True, where='Synthesizer.syn')
+        self._check_room('Synthesizer.syn')
+        _check_snr(self.snrRatio, 'snr_ratio', 'Synthesizer.syn')
+        self._check_any(self.cleanWaves, self.noiseWaves, self.snrRatio, where='Synthesizer.syn')
         log.info("==== Audio synthesizing ====")
+        self._check_folder('Synthesizer.syn')
         occupied = self.noisyDir.is_dir() and any(self.noisyDir.iterdir())
         if occupied and not overwrite:
             # a warning rather than a log line: returning None from a
@@ -534,7 +672,7 @@ class Synthesizer:
         # the disk nor to `self`: `seed`, `target_sr` and the rooms name the
         # corpus that is in the folder, and a call refused on the way has to
         # leave all of it as it is.
-        base = self._base_seed(seed)
+        base = self._base_seed(seed, 'Synthesizer.syn')
         rng = np.random.default_rng(base)
 
         if is_silence:
@@ -546,7 +684,7 @@ class Synthesizer:
         rdn_choice_num = wanted
         # optionally sample N clean files at random
         if rdn_choice_num > len(self.cleanWaves):
-            warnings.warn(f"rdn_choice_num={rdn_choice_num} asks for more clean "
+            warnings.warn(f"Synthesizer.syn(): rdn_choice_num={rdn_choice_num} asks for more clean "
                           f"files than there are ({len(self.cleanWaves)}), so "
                           f"all of them are used.", UserWarning, stacklevel=2)
         if len(self.cleanWaves) >= rdn_choice_num > 0:
@@ -646,7 +784,9 @@ class Synthesizer:
                 (_relative(cln, self.clean_root).parent if mkdir_parents else Path()) /
                 f"{cln.stem}_raw.wav") for cln in (chosen if is_add_clean else ())]
 
-        rates = self._try_settings(entries, rooms_of, channels_of, target_sr)
+        with called_as('Synthesizer.syn', 'rir', 'apply_channel'):
+            rates = self._try_settings(entries, rooms_of, channels_of, target_sr,
+                                       'Synthesizer.syn')
         with self._workers(is_pool and len(entries) > _POOL_FROM) as pool:
             if occupied:
                 self._try_writing([*seeds, *targets_of.values(), *(to for _, to in raw)],
@@ -663,10 +803,12 @@ class Synthesizer:
 
             self.synWavesList = entries
             self._noise_only = silent
-            peaks = self.__syn_pool(entries, pool=pool, sr=target_sr, subtype=self.subtype,
-                                    seeds=seeds, silent=silent, rooms=self.rooms,
-                                    channels=self.channels, targets=self.targets)
-        message = self._clipping(entries, peaks)
+            with called_as('Synthesizer.syn', 'Synthesizer.syn_waves'):
+                peaks = self.__syn_pool(entries, pool=pool, sr=target_sr,
+                                        subtype=self.subtype, seeds=seeds, silent=silent,
+                                        rooms=self.rooms, channels=self.channels,
+                                        targets=self.targets)
+        message = self._clipping(entries, peaks, 'Synthesizer.syn')
         if message:
             warnings.warn(message, UserWarning, stacklevel=2)
         return self.synWavesList
@@ -674,11 +816,9 @@ class Synthesizer:
     def manifest(self) -> List[Pair]:
         """The last run as :class:`kudio.Pair` records, rooms included.
 
-        :meth:`syn` returns four-tuples and always has; a fifth element that
-        appeared only when ``rt60=`` was passed would be a return shape that
-        depends on a keyword, which is the bug this codebase has met most
-        often. The room is carried here instead, where it travels with the
-        output path it belongs to.
+        :meth:`syn` returns four-tuples whatever the keywords, so that its
+        return shape never depends on one. The room is carried here instead,
+        where it travels with the output path it belongs to.
 
         Each row is a file this run wrote and the clean signal it was built
         from. A clean file that lost its output name to another one is not
@@ -687,8 +827,22 @@ class Synthesizer:
         adds: there is no speech in them, so the clean file is not their
         reference, and they are in what :meth:`syn` returns instead.
 
-        >>> pairs = syx.manifest()                           # doctest: +SKIP
-        >>> kudio.save_manifest("runs/exp/manifest.json", pairs)  # doctest: +SKIP
+        :returns: a list of :class:`kudio.Pair`, paths with forward slashes;
+            empty before the first run.
+
+        >>> import os
+        >>> os.makedirs('clean'); os.makedirs('noise')
+        >>> kudio.save_wave('clean/a.wav', 0.1 * np.sin(np.arange(16000) / 8), 16000)
+        >>> hum = 0.02 * np.random.default_rng(0).standard_normal(16000)
+        >>> kudio.save_wave('noise/hum.wav', hum, 16000)
+        >>> syx = kudio.Synthesizer('clean', 'noise', out_path='mixed', snr_ratio=(-5, 0, 5))
+        >>> _ = syx.syn(mode='reg', seed=0)
+        >>> pair = syx.manifest()[0]
+        >>> pair.noisy, pair.clean, pair.noise, pair.snr_db, pair.rt60
+        ('mixed/a_hum_n5.wav', 'clean/a.wav', 'hum', -5, None)
+        >>> path = kudio.save_manifest('manifest.json', syx.manifest())
+        >>> kudio.load_manifest(path) == syx.manifest()
+        True
         """
         if not self.synWavesList:
             return []
@@ -720,28 +874,71 @@ class Synthesizer:
         are not applied in this mode, and the output is written flat, one
         folder for everything.
 
+        Each clean file is also copied in unchanged as ``{stem}_n0.wav``, the
+        speech alone where ``_n00`` is the noise alone. Those copies are in
+        neither what this returns nor :meth:`manifest`.
+
         Names carry ``dB`` on both signs, ``n5dB`` and ``5dB``, where
         :meth:`syn` writes ``n5``. Corpora on disk already use both spellings,
         so neither changes; match on the manifest, which holds each SNR as a
         number, rather than on the name.
 
+        Stage one's mixtures are kept in ``out_path/NOISE_MIX``, and the noise
+        of a stage-two row made from one is the file there. They go with the
+        rest of the folder, which the next run into it empties; collecting
+        ``.wav`` files from *out_path* by folder collects these too.
+        :meth:`manifest` names each noise by its stem.
+
+        :param background_path: the backgrounds, any input
+            :func:`kudio.check_input` accepts.
+        :param background_snr: one or more SNRs in dB for stage one, the
+            noise against the background; 5 by default.
+        :param seed: the base of everything random in the run, as in
+            :meth:`syn`.
         :param is_pool: write stage two through a process pool once it holds
             more than 200 files. A pool needs the calling script's top level
             behind ``if __name__ == '__main__':`` on Windows and macOS.
+        :returns: ``[(out_path, clean, noise, snr), ...]``, the noise-only
+            files included.
+        :raises ValueError: for a *background_path* with no ``.wav`` file in
+            it, an SNR outside -300 to 3000 dB, an *is_pool* that is not True
+            or False, and a *seed* that is not a whole number of 0 or more.
+        :raises TypeError: for a *background_snr* given as a string.
+        :raises SynthesisError: as :meth:`syn` does, for the output folder and
+            the inputs.
+        :raises AudioIOError: as :meth:`syn` does, for the writing.
+
+        >>> import os
+        >>> os.makedirs('clean'); os.makedirs('noise')
+        >>> kudio.save_wave('clean/a.wav', 0.1 * np.sin(np.arange(16000) / 8), 16000)
+        >>> hum = 0.02 * np.random.default_rng(0).standard_normal(16000)
+        >>> kudio.save_wave('noise/hum.wav', hum, 16000)
+        >>> syx = kudio.Synthesizer('clean', 'noise', out_path='mixed', snr_ratio=(-5, 0, 5))
+        >>> os.makedirs('bg')
+        >>> street = 0.02 * np.random.default_rng(1).standard_normal(16000)
+        >>> kudio.save_wave('bg/street.wav', street, 16000)
+        >>> rows = syx.syn_extra_mode('bg', background_snr=5, seed=0, is_pool=False)
+        >>> sorted(out.name for out, *_ in rows)[:4]
+        ['a_hum_0dB.wav', 'a_hum_5dB.wav', 'a_hum_n5dB.wav', 'a_hum_street_5dB_0dB.wav']
         """
+        background_path = given_path(background_path, 'background_path',
+                                     'Synthesizer.syn_extra_mode', PATHS)
         is_pool = flag(is_pool, 'is_pool', 'Synthesizer.syn_extra_mode', ValueError)
         if isinstance(background_snr, str):
-            raise TypeError("background_snr can't be str")
+            raise TypeError("Synthesizer.syn_extra_mode(): background_snr can't be str")
         bgSNR = list(background_snr) if hasattr(background_snr, '__iter__') else [background_snr]
-        _check_snr(bgSNR, 'background_snr')
-        _check_snr(self.snrRatio, 'snr_ratio')
-        bgNoiseWaves, _ = check_input(background_path)
+        _check_snr(bgSNR, 'background_snr', 'Synthesizer.syn_extra_mode')
+        _check_snr(self.snrRatio, 'snr_ratio', 'Synthesizer.syn_extra_mode')
+        with called_as('Synthesizer.syn_extra_mode', 'check_input'):
+            bgNoiseWaves, _ = check_input(background_path)
         if not bgNoiseWaves:
-            raise ValueError(f"No wave files found in: {background_path}")
+            raise ValueError(f"Synthesizer.syn_extra_mode(): no wave files found in "
+                             f"background_path={str(background_path)!r}")
+        self._check_folder('Synthesizer.syn_extra_mode')
         occupied = self.noisyDir.is_dir() and any(self.noisyDir.iterdir())
         if occupied:
             self._check_clearable(bgNoiseWaves)
-        base = self._base_seed(seed)
+        base = self._base_seed(seed, 'Synthesizer.syn_extra_mode')
         rng = np.random.default_rng(base)
         cleanWaves = self.cleanWaves
         copies = [(cln, self.noisyDir / f"{cln.stem}_n0{cln.suffix}") for cln in cleanWaves]
@@ -770,10 +967,11 @@ class Synthesizer:
                             in zip(fullCleanWaves, fullNoiseWaves, fullSnrSequence)]
             stage1 = list(zip(fullOutPaths, fullCleanWaves, fullNoiseWaves,
                               fullSnrSequence))
-            self._try_settings(stage1, {}, {}, None)
+            self._try_settings(stage1, {}, {}, None, 'Synthesizer.syn_extra_mode')
             # no resampling in this mode, whatever an earlier syn() asked for
-            self.__syn_pool(stage1, pool=None, sr=None, subtype='FLOAT',
-                            seeds=self._seeds(stage1, base, temporaryPath))
+            with called_as('Synthesizer.syn_extra_mode', 'Synthesizer.syn_waves'):
+                self.__syn_pool(stage1, pool=None, sr=None, subtype='FLOAT',
+                                seeds=self._seeds(stage1, base, temporaryPath))
 
             # stage 2: clean x (stage-1 output + noise + background noise)
             noiseWaves = fullOutPaths + list(self.noiseWaves) + list(bgNoiseWaves)
@@ -786,17 +984,26 @@ class Synthesizer:
                             in zip(fullCleanWaves, fullNoiseWaves, fullSnrSequence)]
             entries = list(zip(fullOutPaths, fullCleanWaves, fullNoiseWaves,
                                fullSnrSequence))
-            self._check_any(entries)
+            self._check_any(entries, where='Synthesizer.syn_extra_mode')
             self._warn_collisions([out for out, *_ in entries], False)
             extra = self._silence_share(entries, rng, 0.02, flat=True)
             entries += extra
             seeds = self._seeds(entries, base, self.noisyDir)
-            rates = self._try_settings(entries, {}, {}, None)
+            rates = self._try_settings(entries, {}, {}, None, 'Synthesizer.syn_extra_mode')
+            # stage one's mixtures move into the output folder once it is
+            # emptied, so the noise a row names is a file that is there
+            kept = {mixed: self.noisyDir / "NOISE_MIX" / mixed.name for mixed, *_ in stage1}
             with self._workers(is_pool and len(entries) > _POOL_FROM) as pool:
                 if occupied:
-                    self._try_writing([*seeds, *(to for _, to in copies)], rates, cleanWaves)
+                    self._try_writing([*seeds, *(to for _, to in copies), *kept.values()],
+                                      rates, cleanWaves)
                     shutil.rmtree(self.noisyDir)
                 self.noisyDir.mkdir(parents=True, exist_ok=True)
+                (self.noisyDir / "NOISE_MIX").mkdir()
+                for mixed, to in kept.items():
+                    shutil.move(str(mixed), str(to))
+                entries = [(out, cln, kept.get(nos, nos), *rest)
+                           for out, cln, nos, *rest in entries]
                 # after the guards, like `syn`: a run that refuses to clear the
                 # folder must not take the seed that names the corpus in it
                 self.seed, self.target_sr = base, None
@@ -805,9 +1012,10 @@ class Synthesizer:
                     shutil.copy(cln, to)
                 self.synWavesList = entries
                 self._noise_only = {out for out, *_ in extra}
-                peaks = self.__syn_pool(entries, pool=pool, sr=None, subtype=self.subtype,
-                                        seeds=seeds, silent=self._noise_only)
-        message = self._clipping(entries, peaks)
+                with called_as('Synthesizer.syn_extra_mode', 'Synthesizer.syn_waves'):
+                    peaks = self.__syn_pool(entries, pool=pool, sr=None, subtype=self.subtype,
+                                            seeds=seeds, silent=self._noise_only)
+        message = self._clipping(entries, peaks, 'Synthesizer.syn_extra_mode')
         if message:
             warnings.warn(message, UserWarning, stacklevel=2)
         return self.synWavesList
@@ -815,7 +1023,7 @@ class Synthesizer:
     # ----------------------------------------------------------- internals
 
     @staticmethod
-    def _base_seed(seed: Optional[int]) -> int:
+    def _base_seed(seed: Optional[int], where: str) -> int:
         # drawn from, never written to: a caller's own np.random.seed() still
         # decides it, and nothing the caller draws afterwards moves
         if seed is None:
@@ -825,26 +1033,39 @@ class Synthesizer:
         except TypeError:
             base = whole(seed)
         if base is None or base < 0:
-            raise ValueError(f"seed must be >= 0, a whole number, got {seed!r}")
+            raise ValueError(f"{where}(): seed must be >= 0, a whole number, got {seed!r}")
         return base
 
     @staticmethod
-    def _check_any(*lists: Sequence) -> None:
+    def _check_any(*lists: Sequence, where: str) -> None:
         """Refuse a run that would empty the folder and write nothing. Nothing
         was empty when it was passed in, and an attribute can be since."""
         if not all(len(given) for given in lists):
-            raise SynthesisError("there is nothing to synthesise: cleanWaves, noiseWaves "
-                                 "or snrRatio is empty")
+            raise SynthesisError(f"{where}(): there is nothing to synthesise: cleanWaves, "
+                                 f"noiseWaves or snrRatio is empty")
 
-    def _check_room(self) -> None:
+    def _check_folder(self, where: str) -> None:
+        """Refuse an out_path that is a file, which no folder can be made at."""
+        if self.noisyDir.exists() and not self.noisyDir.is_dir():
+            raise ValueError(f"{where}(): out_path={str(self.noisyDir)!r} is a file; the "
+                             f"mixtures are written into a folder")
+        from kudio._paths import file_in_the_way
+        blocker = file_in_the_way(self.noisyDir)
+        if blocker is not None:
+            raise ValueError(f"{where}(): out_path={str(self.noisyDir)!r} cannot be made: "
+                             f"{blocker} is a file, not a folder")
+
+    def _check_room(self, where: str) -> None:
         """Refuse a room that is none at any rate."""
         if not all(0 < float(v) < math.inf for v in self.rt60Ratio):
-            raise ValueError(f"rt60 values must be positive and finite, got {self.rt60Ratio}")
+            raise ValueError(f"{where}(): rt60 values must be positive and finite, got "
+                             f"{self.rt60Ratio}")
         if not math.isfinite(float(self.drr_db)):
-            raise ValueError(f"drr_db must be a finite number, got {self.drr_db}")
+            raise ValueError(f"{where}(): drr_db must be a finite number, got {self.drr_db}")
 
     def _try_settings(self, entries: list, rooms: Dict[Path, tuple],
-                      channels: Dict[Path, tuple], target_sr: Optional[int]) -> Set[int]:
+                      channels: Dict[Path, tuple], target_sr: Optional[int],
+                      where: str) -> Set[int]:
         """Go through a plan before its folder is emptied, as far as that is
         possible without the samples; returns the rates it writes.
 
@@ -892,7 +1113,7 @@ class Synthesizer:
             def frames(cln: str) -> int:
                 own = headers[cln]
                 if own.frames is None:
-                    with warnings.catch_warnings(record=True):
+                    with collecting(errors=True):
                         return len(_load(cln, target_sr, 'clean')[0])
                 return _resampled_length(own.frames, own.sr, target_sr or own.sr)
 
@@ -901,7 +1122,9 @@ class Synthesizer:
                     _check_loss(frames(str(cln)), target_sr or headers[str(cln)].sr,
                                 spec, channels[Path(out)][1])
                 except FeatureError as e:
-                    raise FeatureError(f"{out}: {e}") from e
+                    # said for the one output it is about, under the call made
+                    said = str(e).split('dropouts(): ', 1)[-1]
+                    raise FeatureError(f"{where}(): {out}: {said}") from e
         return mixed
 
     def _try_writing(self, files: Sequence[Path], rates: Iterable[int],
@@ -989,16 +1212,19 @@ class Synthesizer:
                       "everything into one folder." if flat else
                       "Keep mkdir_parents on so the folder layout separates "
                       "them, or give the inputs distinct stems.")
+            where = 'Synthesizer.syn_extra_mode' if flat else 'Synthesizer.syn'
             warnings.warn(
-                f"{sum(len(v) - 1 for v in clashes.values())} noise-only "
+                f"{where}(): {sum(len(v) - 1 for v in clashes.values())} noise-only "
                 f"file(s) share a name with another and only one of each is "
                 f"written, e.g. {first}. {advice}",
                 UserWarning, stacklevel=3)
         return [found[0] for found in by_path.values()]
 
     def _check_clearable(self, *more: Sequence) -> None:
-        """Refuse to empty the output folder when that would delete more than
-        an earlier run of this class put there."""
+        """Refuse to empty the output folder when it is the root of a
+        filesystem or a link, or holds the working directory, the home
+        directory or an input, *more* included. Anything else in it goes,
+        whoever put it there, as *out_path* in the class docstring says."""
         @lru_cache(maxsize=None)
         def real(folder: str) -> Path:
             return Path(os.path.realpath(folder))
@@ -1070,7 +1296,7 @@ class Synthesizer:
                     " -- with mkdir_parents=False, clean files of the same name "
                     "in different folders land on one output name")
             warnings.warn(
-                f"{len(lost)} clean file(s) are not synthesised: another clean "
+                f"Synthesizer.syn(): {len(lost)} clean file(s) are not synthesised: another clean "
                 f"file asked for the same output name first, and only one "
                 f"mixture can be written there, so these are left out of the "
                 f"run and out of manifest(). {cln} wanted {out}, which belongs "
@@ -1097,8 +1323,9 @@ class Synthesizer:
                 f"{len(dupes)} output(s) share a name with another and will "
                 f"overwrite it, e.g. {dupes[0]}{hint}", UserWarning, stacklevel=3)
 
-    def _clipping(self, entries: list, peaks: Sequence[float]) -> Optional[str]:
-        """Record the files that went past full scale; the warning, if any."""
+    def _clipping(self, entries: list, peaks: Sequence[float], where: str) -> Optional[str]:
+        """Record the files that went past full scale; the warning, if any, in
+        the name of *where*."""
         self.clipped = {}
         if _is_fixed_point(self.subtype):
             self.clipped = {Path(out): float(peak)
@@ -1106,7 +1333,7 @@ class Synthesizer:
         if not self.clipped:
             return None
         worst = max(self.clipped.values())
-        return (f"{len(self.clipped)} of {len(entries)} file(s) went past full "
+        return (f"{where}(): {len(self.clipped)} of {len(entries)} file(s) went past full "
                 f"scale and were clipped when written as {self.subtype} (worst "
                 f"peak {worst:.2f}, {20 * math.log10(worst):+.1f} dBFS). Lower "
                 f"the clean level or write subtype='FLOAT'; they are listed in "
@@ -1173,11 +1400,37 @@ class Synthesizer:
 
         *seeds* maps an output path to the seed its noise crop is drawn from,
         so the crop does not depend on which worker wrote the file; a path
-        missing from it draws from numpy's global RNG. Outputs in *silent* are
-        written as the noise alone; ``isSilence=True`` does that to all.
+        missing from it draws from numpy's global RNG. A noise shorter than the
+        clean file loops instead, from a sample drawn the same way, each seam
+        an equal-power crossfade over 10 ms (a quarter sine in, its cosine
+        out) with the noise's mean taken out first; the SNR is set on the
+        noise as it comes out of the loop. Outputs in *silent* are written as
+        the noise alone; ``isSilence=True`` does that to all.
 
         Returns the largest absolute sample written, mixture or target. Past
         1.0, a fixed-point *subtype* clipped it.
+
+        :param isSilence: write the noise alone, for this entry or all of
+            them.
+        :param target_sr: resample the mixture to this rate, ``None`` for the
+            clean file's own.
+        :param num: the index into *synWavesList*, for the process-pool form.
+        :param subtype: how the file is written, as for :class:`Synthesizer`.
+        :raises SynthesisError: for an input it cannot use, as :meth:`syn`
+            describes, and a scaling that comes out not finite.
+        :raises AudioIOError: for a file it cannot write.
+
+        >>> import os
+        >>> os.makedirs('clean'); os.makedirs('noise')
+        >>> kudio.save_wave('clean/a.wav', 0.1 * np.sin(np.arange(16000) / 8), 16000)
+        >>> hum = 0.02 * np.random.default_rng(0).standard_normal(16000)
+        >>> kudio.save_wave('noise/hum.wav', hum, 16000)
+        >>> from pathlib import Path
+        >>> out = Path('mixed/a_hum_5dB.wav')
+        >>> peak = kudio.Synthesizer.syn_waves((out, Path('clean/a.wav'), Path('noise/hum.wav'), 5),
+        ...                                    isSilence=False, target_sr=None, seeds={out: 0})
+        >>> round(float(peak), 2), out.exists()
+        (0.25, True)
         """
         save_dir, clean_file, noise_file, snr = \
             synWavesList if num is None else synWavesList[num]
@@ -1205,19 +1458,28 @@ class Synthesizer:
         target_path = (targets or {}).get(out)
         if target_path is not None:
             peak = float(np.max(np.abs(y_clean))) if y_clean.size else 0.0
-            save_wave(target_path, y_clean, int(sr_clean), subtype=subtype)
+            with _clipping_said_by(None):
+                save_wave(target_path, y_clean, int(sr_clean), subtype=subtype)
 
         clean_pwr = np.sum(np.abs(y_clean) ** 2) / len(y_clean) if len(y_clean) else 0.0
         if not clean_pwr > 0.0:
             # the noise is scaled against the speech, so silent speech made a
             # silent mixture: a file of zeros labelled with an SNR
             raise _silent_clean(clean_file)
+        crop_seed = (seeds or {}).get(out)
         if len(y_noise) < len(y_clean):
-            repeats = len(y_clean) // len(y_noise) + 1
-            y_noise = np.tile(y_noise, repeats)[:len(y_clean)]
+            # looped from a start drawn as a crop is, the seams crossfaded
+            from kudio.effects.augment import _looped, _loop_starts
+            fade = int(round(_LOOP_FADE_S * sr_clean))
+            starts = _loop_starts(len(y_noise), fade)
+            if crop_seed is None:
+                ind = np.random.randint(0, starts)
+            else:
+                ind = int(np.random.default_rng([crop_seed, _CROP_STREAM])
+                          .integers(0, starts))
+            y_noise = _looped(y_noise, len(y_clean), ind, fade)
         else:  # random crop (no-op when both are the same length)
             span = len(y_noise) - len(y_clean) + 1
-            crop_seed = (seeds or {}).get(out)
             if crop_seed is None:
                 ind = np.random.randint(0, span)
             else:
@@ -1234,7 +1496,7 @@ class Synthesizer:
             # in it and nothing said. One truncated download in a noise corpus
             # is enough.
             raise SynthesisError(
-                f"noise file has no variation and cannot be scaled to "
+                f"Synthesizer.syn_waves(): noise file has no variation and cannot be scaled to "
                 f"{_snr_value(snr)} dB: {noise_file}. It is digital silence or "
                 f"a constant level (std 0 after removing the mean), so there "
                 f"is no gain that makes it a noise floor. Drop the file from "
@@ -1245,7 +1507,7 @@ class Synthesizer:
             # belt and braces: a near-silent file scales by a vast factor, and
             # a mixture of inf or NaN must never reach the disk as zeros
             raise SynthesisError(
-                f"scaling {noise_file} to {_snr_value(snr)} dB against "
+                f"Synthesizer.syn_waves(): scaling {noise_file} to {_snr_value(snr)} dB against "
                 f"{clean_file} produced values that are not finite. The noise "
                 f"file is almost certainly degenerate -- check its level.")
 
@@ -1262,5 +1524,7 @@ class Synthesizer:
 
         if y_noisy.size:
             peak = max(peak, float(np.max(np.abs(y_noisy))))
-        save_wave(out, y_noisy, int(sr_clean), subtype=subtype)
+        # the files that clip are listed together once they are all written
+        with _clipping_said_by(None):
+            save_wave(out, y_noisy, int(sr_clean), subtype=subtype)
         return peak

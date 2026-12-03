@@ -12,9 +12,23 @@ sr = 16000
 y = (0.1 * np.random.default_rng(0).standard_normal(2 * sr)).astype(np.float32)
 ```
 
-For audio still arriving there is
+## When to use it
+
+| To | Use |
+|---|---|
+| get a log-power spectrogram, one row per frame | [`waveform_to_spectrogram`][kudio.core.feature.waveform_to_spectrogram] |
+| keep the STFT settings in one object, with the way back to a waveform | [`STFT`][kudio.core.stft.STFT] |
+| get mel spectrograms or MFCC | [`melspectrogram`][kudio.core.feature.melspectrogram], [`mfcc`][kudio.core.feature.mfcc] |
+| join each frame with its neighbours | [`stack_context`][kudio.core.feature.stack_context], [`ContextFrames`][kudio.core.feature.ContextFrames] |
+| cut a matrix into windows of a fixed number of frames | [`frame_windows`][kudio.core.feature.frame_windows] |
+| standardise with the training set's mean and deviation | [`Standardizer`][kudio.core.feature.Standardizer] |
+| turn a spectrogram a model changed back into audio | [`STFT.inverse`][kudio.core.stft.STFT.inverse], [`spectrogram_to_waveform`][kudio.core.feature.spectrogram_to_waveform] |
+| get the features of a list of files | [`logspec_from_files`][kudio.core.feature.logspec_from_files], [`mfcc_from_files`][kudio.core.feature.mfcc_from_files] |
+
+Audio still arriving goes to
 [`SpectrogramStream`][kudio.core.spectrogram.SpectrogramStream]
 ([Recording and live views](live-audio.md)), framed differently and in dB.
+[Pick a page by the job](index.md#pick-a-page-by-the-job) lists every page.
 
 ## Rows are frames
 
@@ -56,8 +70,8 @@ print(stft.frame_times(3), spec.shape, spec.dtype)
 
 The window is Hamming and `win_length` is `n_fft` unless you choose
 otherwise. The transform is centred: frame *t* is centred on sample
-`t * hop_length`. It takes one channel; a `(frames, channels)` array is refused
-with [`FeatureError`][kudio.exceptions.FeatureError]. The object is frozen.
+`t * hop_length`. It takes one channel, and the object is frozen; what it
+refuses is under [Limits and errors](#limits-and-errors).
 
 ## Log power, and what `norm=True` does
 
@@ -163,7 +177,7 @@ print(windows.shape, np.array_equal(windows.reshape(-1, 257)[:len(spec)], spec))
 ```
 
 Keep `len(spec)`: the loss should skip the padded frames, and the way back to
-audio cuts them off again. A matrix with no frames raises `FeatureError`.
+audio cuts them off again.
 
 ## Standardising with the training set's statistics
 
@@ -213,15 +227,24 @@ print(out.shape, out.dtype, round(float(change[:, stft.n_bins // 2:].mean()), 3)
 ```
 
 The rows have to be plain log10 power from the same geometry, one per frame of
-the reference; context-stacked rows or padded windows raise a `FeatureError`
-that gives both shapes. The output has exactly `len(y)` samples, and the round
-trip of an unmodified spectrogram is off by at most 6e-8.
+the reference, with no context stacked and no window padding. The output has
+exactly `len(y)` samples. The inverse is
+done in float32, so an unmodified spectrogram comes back off by float32
+rounding: over 2,096 clips of noise, 256 to 48,000 samples long, a median of
+1.8e-7 and at most 2.1e-6 of the amplitude, sample for sample what librosa
+gives for the same float32 clip.
 [`save_spectrogram_as_wave`][kudio.core.feature.save_spectrogram_as_wave] does
 the same from a file and writes 16-bit PCM.
 
 For the phase itself, [`analyse`][kudio.core.stft.STFT.analyse] gives the
 complex spectrum and [`synthesise`][kudio.core.stft.STFT.synthesise] takes it
-back; pass `length=len(y)`, or it stops at the last whole hop.
+back; pass `length=len(y)`, or it stops at the last whole hop. Both work in
+float32, whatever the input, and match librosa on a float32 copy bit for bit.
+Where the last samples are covered by the tail of one window alone, Hann or
+Blackman at 50% overlap, the rounding is divided by a window near 0 there: up
+to 1.6e-4 for Hann and 3.1e-4 for Blackman at 512/256 on noise with a standard
+deviation of 0.3, against
+2.4e-7 for Hann at a hop of 128 and 9.5e-7 for Hamming at 256.
 
 ## Many files at once
 
@@ -245,5 +268,28 @@ print(rows.shape, seqs.shape, coeffs.shape)
 [`logspec_from_files`][kudio.core.feature.logspec_from_files] and
 [`mfcc_from_files`][kudio.core.feature.mfcc_from_files] stack per-file results;
 a 3-D result needs the same number of frames from every file, which
-`desired_samples` gives when no file is shorter. Each file is read at its own
-rate. The signatures are under [STFT and features](../reference/features.md).
+`desired_samples` gives when no file is shorter. The files have to share one
+rate: one at another rate is refused, since a bin is another frequency at
+another rate. Bring them to one first, with
+`kudio.convert_folder(src, dst, sr=16000)`.
+
+## Limits and errors
+
+| Function | Refuses | Goes on |
+|---|---|---|
+| [`waveform_to_spectrogram`][kudio.core.feature.waveform_to_spectrogram], [`STFT.forward`][kudio.core.stft.STFT.forward], [`melspectrogram`][kudio.core.feature.melspectrogram], [`mfcc`][kudio.core.feature.mfcc] | two channels, NaN or inf samples, samples so large that the power of a frame is past what their type, float32 or float64, holds, an empty clip ([`FeatureError`][kudio.exceptions.FeatureError]); for `melspectrogram`, an array without `sr=`, and samples past 3.4e38, which float32, the type it works in, cannot hold; for `mfcc`, more `n_mfcc` than `n_mels` | a clip shorter than one frame is transformed, mostly the zeros around it, with a warning |
+| [`STFT`][kudio.core.stft.STFT] | a setting out of range, such as `n_fft=0`, and in `from_dict` a key it does not know or one missing (`ValueError`); assigning to a field, as the object is frozen | |
+| [`stack_context`][kudio.core.feature.stack_context], [`frame_windows`][kudio.core.feature.frame_windows], [`ContextFrames`][kudio.core.feature.ContextFrames] | a matrix that is not 2-D, a negative `context`, a `pad` other than `"edge"` or `"zero"`; for `frame_windows`, a matrix with no frames or `n_frames` under 1 (`FeatureError`) | |
+| [`Standardizer`][kudio.core.feature.Standardizer] | `fit` on anything but a 2-D matrix, `transform` before `fit`, frames of another width (`FeatureError`) | |
+| [`STFT.inverse`][kudio.core.stft.STFT.inverse], [`spectrogram_to_waveform`][kudio.core.feature.spectrogram_to_waveform] | rows that are not one per frame of the reference: context-stacked rows, padded windows, another geometry (`FeatureError`, giving both shapes); a reference past 3.4e38, which float32, the type they work in, cannot hold (`FeatureError`) | |
+| [`STFT.analyse`][kudio.core.stft.STFT.analyse] | samples past 3.4e38, which float32, the type it works in, cannot hold, and samples whose frame spectrum float32 cannot hold, from about 6.6e35 at `n_fft=512` (`FeatureError`) | |
+| [`logspec_from_files`][kudio.core.feature.logspec_from_files], [`mfcc_from_files`][kudio.core.feature.mfcc_from_files] | files that give different numbers of frames, when the result is 3-D, and a file at another rate than the first ([`FeatureError`][kudio.exceptions.FeatureError], naming the file and both counts or rates) | |
+
+## Further reading
+
+- [Recording and live views](live-audio.md): the spectrogram of audio still
+  arriving.
+- [Building a noisy dataset](synthesis.md): the noisy and clean pairs a model
+  trains on.
+- [STFT and features](../reference/features.md) in the API reference: every
+  parameter.

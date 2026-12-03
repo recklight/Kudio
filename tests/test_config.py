@@ -94,7 +94,7 @@ def test_one_number_used_twice_is_written_twice(tmp_path):
 
 
 @pytest.mark.parametrize("value, said", [
-    (object, r"^write_config\(\): the config holds <class 'object'>, and YAML has no plain "
+    (object, r"^KudioConfig\.write_config\(\): the config holds <class 'object'>, and YAML has no plain "
              r"form for a type$"),
     (1 + 2j, r"the config holds \(1\+2j\), .* a complex$"),
 ])

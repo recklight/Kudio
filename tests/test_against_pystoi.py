@@ -2,7 +2,9 @@
 """kudio's STOI and ESTOI held to pystoi's. With pystoi's noise put to zeros,
 ``np.random.standard_normal`` replaced, they agree to the bit, at every rate,
 float32 and float64, short and long; against pystoi as it is, STOI is the same to
-the bit and ESTOI differs by that noise alone, under 1e-15.
+the bit and ESTOI differs by that noise alone: under 1e-15 where the pauses carry a
+noise floor, as the pair here does, and up to 1.7e-13 where they are digital
+silence, as far as pystoi differs from itself from one call to the next.
 
 kudio does not need pystoi and a plain install does not bring it, so on most
 machines every test here skips. ``KUDIO_REQUIRE_PYSTOI=1`` is how a run says that it
@@ -73,6 +75,8 @@ def test_the_edges_are_pystois():
 
 
 def test_against_pystoi_as_it_is_estoi_moves_by_its_noise_alone():
+    """Under 1e-15 for this pair, whose pauses carry a noise floor: 5.6e-17 at
+    most over 20 calls. Pauses of digital silence move it by up to 1.7e-13."""
     x, y = _pair(16000, 3.0, 1)
     assert _stoi.stoi(x, y, 16000) == _theirs(x, y, 16000, False, noise=True)
     assert abs(_stoi.stoi(x, y, 16000, True) - _theirs(x, y, 16000, True, noise=True)) < 1e-15

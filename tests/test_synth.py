@@ -2,6 +2,7 @@
 import pathlib
 import re
 import sys
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -505,7 +506,6 @@ def test_the_link_does_not_reach_the_target(dry_corpus, tmp_path):
     Said by running the same request twice: the mixtures differ because one
     went down a phone line, and the targets are byte for byte the same file.
     """
-    import kudio
     clean, noise, _ = dry_corpus
 
     def build(link, name):
@@ -544,6 +544,50 @@ def loud_corpus(tmp_path):
     return clean, noise
 
 
+def test_a_shorter_noise_loops_from_where_the_file_seed_says(tmp_path):
+    """Half a second of noise under two seconds of speech was looped from
+    sample 0 whatever the seed: every file and every half second the same.
+    The seed of the file draws where the loop starts, and the SNR is set on
+    the noise as it comes out of the loop."""
+    import soundfile as sf
+    sr = 16000
+    (tmp_path / "c").mkdir()
+    (tmp_path / "n").mkdir()
+    clean = (0.3 * np.sin(2 * np.pi * 220 * np.arange(2 * sr) / sr)).astype(np.float32)
+    kudio.save_wave(tmp_path / "c" / "a.wav", clean, sr, subtype="FLOAT")
+    kudio.save_wave(tmp_path / "n" / "w.wav", (0.1 * np.random.default_rng(0).standard_normal(
+        sr // 2)).astype(np.float32), sr, subtype="FLOAT")
+    noises = []
+    for seed in (0, 1):
+        out = tmp_path / f"m{seed}.wav"
+        Synthesizer.syn_waves((out, tmp_path / "c" / "a.wav", tmp_path / "n" / "w.wav", 5),
+                              isSilence=False, target_sr=None, seeds={out: seed},
+                              subtype="FLOAT")
+        noise = sf.read(out, dtype="float32")[0] - clean
+        assert kudio.snr(clean, clean + noise) == pytest.approx(5.0, abs=1e-3)
+        noises.append(noise)
+    assert not np.allclose(noises[0], noises[1], atol=1e-4)
+    half = sr // 2
+    assert not np.allclose(noises[0][:half], noises[0][half:2 * half], atol=1e-4)
+
+
+@pytest.mark.parametrize("inside", ["clean", "noise"])
+def test_an_out_path_inside_an_input_folder_is_no_input(tmp_path, inside):
+    """With --out clean/mixed the first run wrote the mixes there, the second
+    refused to empty clean/mixed for holding an input, and check_input('clean')
+    took the mixes as clean speech."""
+    rng = np.random.default_rng(0)
+    for name in ("clean/s0.wav", "clean/s1.wav", "noise/n.wav"):
+        kudio.save_wave(tmp_path / name, 0.1 * rng.standard_normal(1600), 16000)
+    out = tmp_path / inside / "mixed"
+    for _ in range(2):
+        syn = kudio.Synthesizer(tmp_path / "clean", tmp_path / "noise", out, snr_ratio=0)
+        assert syn.wave_input() == ([tmp_path / "clean" / "s0.wav", tmp_path / "clean" / "s1.wav"],
+                                    [tmp_path / "noise" / "n.wav"])
+        assert len(syn.syn(seed=0)) == 2
+    assert sorted(p.name for p in out.iterdir()) == ["s0_n_0dB.wav", "s1_n_0dB.wav"]
+
+
 def test_past_full_scale_is_clipped_and_rounded_never_wrapped(loud_corpus,
                                                               tmp_path):
     """`astype(int16)` turned 1.2 into -0.8 without a word. The float run is
@@ -554,10 +598,13 @@ def test_past_full_scale_is_clipped_and_rounded_never_wrapped(loud_corpus,
     exact = Synthesizer(clean, noise, out_path=str(tmp_path / "f"),
                         snr_ratio=[-5], subtype="FLOAT")
     exact.syn(mode="reg", seed=1)
-    with pytest.warns(UserWarning, match="past full scale"):
+    with pytest.warns(UserWarning, match="past full scale") as caught:
         pcm = Synthesizer(clean, noise, out_path=str(tmp_path / "p"),
                           snr_ratio=[-5])
         pcm.syn(mode="reg", seed=1)
+    # the list once all are written, and nothing from save_wave per file
+    said = [str(w.message) for w in caught]
+    assert len(said) == 1 and said[0].startswith("Synthesizer.syn(): 1 of 1 file(s) went past full scale"), said
 
     y = sf.read(next((tmp_path / "f").rglob("*.wav")))[0]
     q = sf.read(next((tmp_path / "p").rglob("*.wav")))[0]
@@ -1093,7 +1140,8 @@ def test_a_rate_no_file_can_be_at_is_refused(tmp_path, value):
     (tmp_path / "o" / "keep.txt").write_text("from an earlier run")
     with pytest.raises(ValueError) as caught:
         syx.syn(seed=0, target_sr=value)
-    assert str(caught.value) == f"target_sr must be a positive whole rate or None, got {value!r}"
+    assert str(caught.value) == (f"Synthesizer.syn(): target_sr must be a positive whole rate "
+                                 f"or None, got {value!r}")
     assert [p.name for p in (tmp_path / "o").iterdir()] == ["keep.txt"]
 
 
@@ -1281,6 +1329,43 @@ def test_a_run_that_resamples_nothing_needs_no_soxr(tmp_path, no_soxr, built, ca
     syx = Synthesizer(*_inputs(tmp_path), out_path=str(tmp_path / "out"), snr_ratio=0, **built)
     out, *_ = syx.syn(seed=0, **called)[0]
     assert kudio.audio_info(out).sr == 16000
+
+
+def test_extra_mode_returns_a_noise_that_is_there(tmp_path):
+    """The noise of a row made from a stage-one mixture was a file in a
+    temporary folder, removed before syn_extra_mode returned."""
+    clean, noise = _inputs(tmp_path)
+    out = tmp_path / "out"
+    background = tmp_path / "background"
+    background.mkdir()
+    kudio.save_wave(background / "hum.wav",
+                    0.05 * np.sin(2 * np.pi * 50 * np.arange(16000) / 16000), 16000)
+    syx = Synthesizer(clean, noise, out_path=str(out), snr_ratio=0)
+    result = syx.syn_extra_mode(str(background), (5,), seed=0, is_pool=False)
+    assert all(Path(nos).is_file() for _, _, nos, _ in result)
+    mixed = out / "NOISE_MIX" / "a_hum_5dB.wav"
+    assert sorted(p.name for p in mixed.parent.iterdir()) == [mixed.name]
+    assert mixed in {Path(nos) for _, _, nos, _ in result}
+    assert kudio.audio_info(mixed).subtype == "FLOAT"
+    assert "a_hum_5dB" in {p.noise for p in syx.manifest()}
+
+
+def test_extra_mode_copies_each_clean_file_as_n0_and_lists_the_copy_nowhere(tmp_path):
+    clean, noise = _inputs(tmp_path)
+    out = tmp_path / "out"
+    background = tmp_path / "background"
+    background.mkdir()
+    kudio.save_wave(background / "hum.wav",
+                    0.05 * np.sin(2 * np.pi * 50 * np.arange(16000) / 16000), 16000)
+    syx = Synthesizer(clean, noise, out_path=str(out), snr_ratio=0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        result = syx.syn_extra_mode(str(background), (5,), seed=0, is_pool=False)
+    copy = out / "a_n0.wav"
+    assert copy.read_bytes() == (tmp_path / "clean" / "a.wav").read_bytes()
+    assert copy not in {Path(r[0]) for r in result}
+    assert copy.as_posix() not in {p.noisy for p in syx.manifest()}
+    assert all(Path(r[0]).name != "a_n0.wav" for r in result)
 
 
 def test_extra_mode_asks_for_soxr_first_too(tmp_path, no_soxr):

@@ -238,47 +238,61 @@ _ALTERNATIVES = ('two-sided', 'greater', 'less')
 
 
 class ConfidenceInterval(NamedTuple):
-    """A bootstrap confidence interval and what it was computed from."""
+    """A bootstrap confidence interval and what it was computed from.
 
-    #: the mean, rate or difference over all the items
+    :ivar estimate: the mean, rate or difference over all the items.
+    :ivar low: lower end of the interval.
+    :ivar high: upper end of the interval.
+    :ivar confidence: the level asked for, 0.95 for a 95% interval.
+    :ivar n: items scored.
+    :ivar n_groups: groups the items were resampled in, None when they were
+        resampled one by one.
+    :ivar n_resamples: resamples drawn.
+    :ivar method: ``'bca'`` or ``'percentile'``: the method that gave the
+        ends, which is ``'percentile'`` where BCa had no interval to give.
+
+    >>> ci = kudio.bootstrap_ci([2.9, 3.1, 3.4, 2.7, 3.0, 3.3, 2.8, 3.2, 3.5, 3.0, 2.6, 3.1])
+    >>> round(ci.estimate, 2), round(ci.low, 2), round(ci.high, 2), ci.method
+    (3.05, 2.9, 3.2, 'bca')
+    """
+
     estimate: float
-    #: lower end of the interval
     low: float
-    #: upper end of the interval
     high: float
-    #: the level asked for, 0.95 for a 95% interval
     confidence: float
-    #: items scored
     n: int
-    #: groups the items were resampled in, None when they were resampled one
-    #: by one
     n_groups: Optional[int]
-    #: resamples drawn
     n_resamples: int
-    #: ``'bca'`` or ``'percentile'``: the method that gave the ends, which is
-    #: ``'percentile'`` where BCa had no interval to give
     method: str
 
 
 class PermutationResult(NamedTuple):
-    """A paired sign-flip test and what it was computed from."""
+    """A paired sign-flip test and what it was computed from.
 
-    #: the mean difference, system minus baseline; the difference of the two
-    #: pooled rates when totals were given
+    :ivar statistic: the mean difference, system minus baseline; the
+        difference of the two pooled rates when totals were given.
+    :ivar pvalue: the p-value.
+    :ivar n: items scored.
+    :ivar n_groups: groups whose items flipped together, None when every item
+        flipped on its own.
+    :ivar n_resamples: sign patterns the p-value counts over: all ``2**units``
+        of them when *exact*, else the number drawn.
+    :ivar exact: whether every sign pattern was run through.
+    :ivar alternative: ``'two-sided'``, ``'greater'`` or ``'less'``.
+
+    >>> system = [2.9, 3.1, 3.4, 2.7, 3.0, 3.3, 2.8, 3.2, 3.5, 3.0, 2.6, 3.1]
+    >>> baseline = [2.5, 2.9, 3.0, 2.6, 2.7, 3.1, 2.5, 2.9, 3.2, 2.8, 2.4, 2.8]
+    >>> test = kudio.permutation_test(system, baseline)
+    >>> round(test.statistic, 3), test.pvalue, test.exact, test.n_resamples
+    (0.267, 0.00048828125, True, 4096)
+    """
+
     statistic: float
-    #: the p-value
     pvalue: float
-    #: items scored
     n: int
-    #: groups whose items flipped together, None when every item flipped on
-    #: its own
     n_groups: Optional[int]
-    #: sign patterns the p-value counts over: all ``2**units`` of them when
-    #: *exact*, else the number drawn
     n_resamples: int
-    #: whether every sign pattern was run through
     exact: bool
-    #: ``'two-sided'``, ``'greater'`` or ``'less'``
     alternative: str
 
 

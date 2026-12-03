@@ -22,18 +22,19 @@ scripts, since their recordings are not committed.
 | `mcd` | URGENT 2025's MCD on pysptk 1.0.1 and fastdtw 0.3.4 | 7.1e-15 dB |
 | `srmr` | the four ratios SRMRToolbox stores for its test recording | 4.5e-13 relative |
 | `wada_snr` | the model computed another way | 2.3e-11 in the curve it reads the SNR from |
+| `loudness` | BS.1770-4 worked out from its tables at 48 kHz; pyloudnorm 0.2.0 | 0 from the tables; pyloudnorm, through its filters, from 0.043 LU lower to 0.021 LU higher by the spectrum and the rate |
 | `pesq` | ITU-T P.862 Annex A, conformance test 2(b) | 5.0e-4, the table's rounding |
 | `dnsmos`, `dnsmos_p808` | DNS-Challenge's `dnsmos_local.py` under the packages it pins; torchmetrics 1.9.0 | 6.8e-7; 0 against torchmetrics |
 | `ncm` | pysepm_evo 0.1.1; two copies of ANSI S3.5-1997's tables | 2.2e-6 at 16 kHz, 8.3e-9 at 8 kHz; none in the tables |
-| `csii` | pysepm_evo 0.1.1; two copies of ANSI S3.5-1997's tables | 4.4e-16; none in the tables |
+| `csii` | pysepm_evo 0.1.1; two copies of ANSI S3.5-1997's tables | 4.4e-16 with float64 eps added for pysepm as CSII.m adds it, 7.4e-15 without; none in the tables |
 | `siib`, `siib_gauss` | both measures worked out a second way; pySIIB at commit 226c2f3; the points pySIIB's demo figures plot | at 16 kHz, SIIB^Gauss under 1e-12 relative from both, SIIB 1.4e-5 relative, the noise that breaks ties; elsewhere pySIIB's resampler, a few bit/s; all 15 points within the figures' reading, SIIB's with the pair taken to 16 kHz by pySIIB's filter |
 | `wer`, `cer` | every alignment enumerated; full edit-distance tables | 0 |
-| `eer`, `min_dcf`, `det_curve` | an exact sweep in fractions; scikit-learn; the VoxSRC and NIST scorers | 0 for the EER; 2.2e-16 for min DCF |
+| `eer`, `min_dcf`, `det_curve` | an exact sweep in fractions; scikit-learn; the VoxSRC and NIST scorers | EER: 0 against the sweep, 1.1e-16 against NIST's script, 1.9e-12 against VoxSRC's, its `brentq` tolerance; min DCF: 2.2e-16 against the sweep and scikit-learn, 1.0e-15 against VoxSRC's; the DET points 1.1e-16 |
 | `cllr`, `min_cllr`, `act_dcf`, `c_primary` | 40-digit arithmetic; PYLLR's rules; scikit-learn's isotonic regression; exact fractions | 3.3e-16 bits; 2.8e-14 in the cost |
-| F0 measures | mir_eval 0.8.2; a frame-by-frame count | 0 in the counts; 1.1e-16 in the rates |
-| `der`, `jer`, `detection_error_rate` | pyannote.metrics 4.2.0; dscore's JER; a count on 1 ms frames | 8.9e-16 |
+| F0 measures | mir_eval 0.8.2; a frame-by-frame count | 0 in the counts; 1.1e-16 in the rates; 6.9e-18 in FPE; 4.5e-13 cents in the RMSE |
+| `der`, `jer`, `detection_error_rate` | pyannote.metrics 4.2.0; dscore's JER; a count on 1 ms frames | DER 8.9e-16 against pyannote.metrics, 5.3e-15 against the 1 ms count; JER 6.7e-16; the detection error rate 4.4e-16 |
 | `pit_si_sdr`, `si_sdr_improvement`, `bss_eval`, `sdr_improvement` | torchmetrics 1.9.0; every permutation; mir_eval 0.8.2 | 8.9e-11 dB in SI-SDR; 0 for BSS Eval |
-| `bootstrap_ci`, `paired_ci`, `rate_ci`, `paired_rate_ci`, `permutation_test`, `holm` | scipy's `bootstrap` and `permutation_test` (1.13.1 and 1.18.1) on the same resamples and patterns; exact fractions; the definitions restated | 0 for percentile ends read off scipy's resamples and for exact p-values; 2.4e-14 of the width for BCa |
+| `bootstrap_ci`, `paired_ci`, `rate_ci`, `paired_rate_ci`, `permutation_test`, `holm` | scipy's `bootstrap` and `permutation_test` (1.13.1 and 1.18.1) on the same resamples and patterns; exact fractions; the definitions restated | 0 for percentile ends read off scipy's resamples and for exact p-values, 1.0e-15 of the width against scipy 1.18.1's own ends; 2.4e-14 of the width for BCa, but where some resamples hold each item once, which kudio counts as ties with the estimate, 7.7e-2 at 5 items |
 | `audio_report`'s `band_limited`, `source_rates`, `mirrored` | no implementation; 720 upsampled files, 10 codec cuts and 470 recordings of known history | at 0 and -20 dB 468 of 480 flagged, the 12 left linear interpolation by a ratio that is not a whole number; none named wrong; none of the 470 flagged |
 | `tonal_lines` | no implementation; 720 sines, 90 noise clips, 40 pairs of combs | 0.162 Hz and 0.52 dB on the sines; no line in noise; 40 of 40 combs grouped right |
 | `audio_report`'s `clipped_samples`, `full_scale_samples` | no implementation; 1000 smooth peaks, 409 cut sines, an overdriven voice | no smooth peak counted; every plateau of a sine driven 1.01 times or more counted in full |
@@ -79,6 +80,36 @@ Defined by
 Defined by
 :   Kim and Stern,[^wada] Eqs. 1, 6, 8 and 17, with speech gamma-distributed
     of shape 0.4 and the noise Gaussian.
+
+## Loudness
+
+Defined by
+:   ITU-R BS.1770-4,[^bs1770] Annex 1. At 48 kHz its Tables 1 and 2 give the
+    two filters of the K-weighting as coefficients, so the measurement can be
+    worked out with nothing designed: those two biquads, 400 ms blocks every
+    100 ms, the gate at -70 LKFS and the one 10 LU under the gated mean. On
+    speech, noise, a 1 kHz tone at -20 dBFS and a stereo pair, `loudness` gives
+    the same number to the last bit.
+
+pyloudnorm 0.2.0 reads otherwise, through its filters, and by how much follows
+the spectrum and the rate. On 175 clips at seven rates from 8 to 48 kHz (noise,
+chirps, tones from 60 Hz to 3 kHz, an impulse train, a harmonic tone and a
+stereo pair) it read from 0.043 LU lower to 0.021 LU higher. At 48 kHz it reads
+0.041 to 0.043 LU lower on all but the low tones, 0.038 on one at 100 Hz and
+0.030 at 60 Hz. At 8 kHz the gap goes both ways: 0.038 LU lower on a 3 kHz
+tone, 0.005 to 0.009 lower on noise and the impulse train, and higher on the
+chirps, by up to 0.005 LU, and on a 1 kHz tone, by 0.021. Put its filters in the
+computation above, and cut the blocks as it cuts them, and it gives pyloudnorm's
+numbers to 2.7e-15 at every rate from 8 to 96 kHz. How the blocks are cut
+matters only at 11.025 kHz, where 100 ms is 1102.5 samples: pyloudnorm starts
+block j at 1102.5 j rounded down and kudio every 1102 samples, which
+alone moves the reading by up to 0.0015 LU. pyloudnorm's blocks, with the
+tables' filters, give the tables' number to 3.6e-15 at 48 kHz. pyloudnorm
+designs its high-pass from a corner frequency and a Q, at 0 dB at the top of
+the band; the high-pass of Table 2 stands 0.043 dB above that there, the size
+of the gap on broadband clips at 48 kHz. Why the gap moves as it does at the
+lower rates I have not traced. `tools/validation/loudness.py` makes the clips
+and works out every number in this section.
 
 ## DNSMOS
 
@@ -241,7 +272,10 @@ Defined by
 defined on [Measuring quality](guide/metrics.md#what-each-metric-sees).
 `stoi` and `estoi` are pystoi, and `sdr` is BSS Eval as mir_eval has it. kudio cuts
 the pair to the length it shares and passes it on, so their numbers are those
-packages' numbers.
+packages' numbers but for two things, both under
+[kudio and pystoi](#kudio-and-pystoi): ESTOI's last digits, which pystoi itself
+moves from call to call, and a pair with too little speech, which pystoi scores
+1e-5 and kudio nan.
 
 ## kudio and librosa
 
@@ -287,6 +321,15 @@ minute of a voice with pauses (16 kHz, 65-400 Hz) over white noise:
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | floor 60 dB down | 0/12001 | 0/6001 | 0/4001 | 0/3001 | 0/2401 | 0/2001 | 1/1501 | 5/1334 | 267/1201 | 63/1001 | 21/858 |
 | floor 40 dB down | 0/12001 | 0/6001 | 0/4001 | 0/3001 | 0/2401 | 0/2001 | 1/1501 | 5/1334 | 267/1201 | 63/1001 | 20/858 |
+
+Below scipy 1.12, `voiced_prob` is librosa's but for its last bits; the pitch
+and the voicing are still the same to the bit. There `scipy.special.betainc`,
+which kudio takes the weights of the 100 thresholds from, and
+`scipy.stats.beta`, which librosa does, are two pieces of code: with scipy
+1.10.1, 17 of the weights differ, by up to 1e-15. With numpy 1.24.4 and scipy
+1.10.1, `voiced_prob` parts in 361 of the 1769 tracks compared, by up to
+7.8e-16; the script gives it a row of its own there, held to the tests' 2e-15,
+and every other row of the table is as above.
 
 The time stretch is not meant to be librosa's. kudio keeps the phases in float64
 and past the last frame holds the magnitudes and turns the phases on, so at the
@@ -365,8 +408,20 @@ zeros, and against pystoi as it is; the comparison job on CI sets
 | STOI and ESTOI, its noise put to zeros: 8 to 48 kHz, 0.5 to 4 s, float32 and float64 | 72 | 0 |
 | the same at the edges: exactly 30 frames left, pauses 42 dB under the peak | 4 | 0 |
 | STOI, pystoi as it is | 1 | 0 |
-| ESTOI, pystoi as it is | 1 | under 1e-15 |
+| ESTOI, pystoi as it is, 20 calls on each pair: 8 to 48 kHz, 2 to 4 s, pauses on a noise floor | 24 | 8.3e-17 |
+| the same with digitally silent pauses, float32 and float64 | 24 | 1.6e-13 |
 | `score(['stoi', 'estoi'])` | 2 | 0 |
+
+The ESTOI differences are pystoi's noise alone: over those 20 calls pystoi's
+own ESTOI parts by up to 1.4e-16 with the noise floor and 2.8e-13 with silent
+pauses, while kudio, which leaves the noise out, gives one value each time.
+
+With fewer than 30 frames left once the silent ones are out, about 0.4 s of
+speech, pystoi warns and returns 1e-5; `score` warns and gives nan, since a real
+score can be 1e-5 or less and so 1e-5 cannot say that the pair was too short.
+`tools/validation/stoi.py` checks it on half-silent 0.5 s pairs at 8, 16, 22.05
+and 48 kHz, for STOI and ESTOI, and makes the pairs of the two rows of 20 calls;
+it seeds numpy's global random state, so a run gives these numbers again.
 
 ## Running the scripts
 
@@ -376,10 +431,22 @@ From the top of a checkout:
 python tools/validation/quality.py
 ```
 
-Each script imports the kudio of its checkout, prints every comparison with its
-largest difference and tolerance, and exits with 1 when one is past it; rows
-whose reference package is missing are skipped and named. pysepm and pySIIB
-are GPL-3.0 and only run beside kudio; none of either is in kudio.
+Each script imports the kudio of its checkout and prints every comparison with
+its largest difference and tolerance. It exits with 0 when every difference is
+within its tolerance, with 1 when one is past it, and with 2 when it has nothing
+to compare: a file or folder named on its command line is not there, the
+reference interpreter of `dnsmos.py` fails, or every comparison it makes needs
+a package that is missing, as for `against_librosa.py` without librosa,
+`melcepstrum.py` without pysptk, `dnsmos.py` without onnxruntime and `srmr.py`
+without SRMRpy or a `--toolbox-test` folder; it says which in one line, under
+argparse's usage where the command line itself is wrong. Where
+only some rows need a missing package, those rows are skipped and named and
+the rest are compared. An error it did not see coming, a ZIP that is not the
+one it asks for say, also ends it with 2, on one line that names the script,
+the exception and its message; `-v`, or `KUDIO_TRACEBACK=1` in the
+environment, prints the traceback above that line. Ctrl+C ends it with 130.
+pysepm and pySIIB are GPL-3.0 and only run beside kudio; none of either is in
+kudio.
 
 | Script | Checks | Needs besides kudio | Time |
 |---|---|---|---|
@@ -388,6 +455,8 @@ are GPL-3.0 and only run beside kudio; none of either is in kudio.
 | `melcepstrum.py` | `mcd` | pysptk, fastdtw | 2 minutes |
 | `srmr.py [--toolbox-test DIR]` | `srmr` | SRMRpy; DIR is the `test` folder of an SRMRToolbox checkout | 53 s with DIR, 49 s without; 1 s without SRMRpy |
 | `wada.py [--table FILE]` | `wada_snr` | nothing; FILE is snreval's `Alpha0.400000.txt` | 14 s |
+| `loudness.py` | `loudness` | nothing; pyloudnorm if installed | 15 s |
+| `stoi.py` | `stoi`, `estoi` against pystoi with its noise | pystoi | 16 s |
 | `pesq_conformance.py --annex-a ZIP [--corrigendum-2 ZIP]` | `pesq` | pesq; ZIP, ITU's P.862 Amendment 2 software file and Corrigendum 2 file, as ITU gives them out | 5 s |
 | `dnsmos.py --reference-python PY [--models DIR]` | `dnsmos`, `dnsmos_p808` | onnxruntime; PY, an interpreter with the packages `dnsmos_local.py` pins; DIR, a DNS-Challenge checkout's `DNSMOS` folder; torchmetrics and a librosa of 0.9 or later, if installed | 2 minutes; 5 s without DIR |
 | `intelligibility.py [--loizou-examples DIR]` | `ncm`, `csii` | pysepm_evo; DIR holds NCM.m's example pair | about 4 minutes |
@@ -402,9 +471,10 @@ are GPL-3.0 and only run beside kudio; none of either is in kudio.
 | `stats.py [--repetitions N]` | `bootstrap_ci`, `paired_ci`, `rate_ci`, `paired_rate_ci`, `permutation_test`, `holm` | scipy | 85 s; 30 s with `--repetitions 500` |
 | `band_limit.py` | the band limit of `audio_report` | nothing | 2 minutes |
 | `report_checks.py` | `tonal_lines`, and the clipping count and sample grid of `audio_report` | nothing | 2 minutes |
+| `enhancement_gains.py` | the table and figures under [Where it does not help](guide/enhancement.md#where-it-does-not-help) on the Denoising page | nothing | 5 s |
 | `against_librosa.py [--all] [--long]` | resampling, the transform and its inverse, mel bands and MFCC, cutting at silence, `f0`, `time_stretch` | librosa | 1 minute with librosa 0.11, 1.5 with 1.0; 6 and 4.5 with `--all --long` |
 
-The numbers on this page come from five environments:
+The numbers on this page come from six environments:
 
 - Python 3.9.13, numpy 2.0.2, scipy 1.13.1, librosa 0.11.0, soxr 1.1.0 and
   scikit-learn 1.6.1: `lsd.py`, `wada.py`, `wer.py`, `verification.py`,
@@ -425,9 +495,15 @@ The numbers on this page come from five environments:
 - Python 3.9.13 with the pins of DNS-Challenge's `requirements.txt`, numpy
   1.22.4, librosa 0.8.1 and onnxruntime 1.13.1, and scipy 1.9.3: the
   reference half of `dnsmos.py`.
+- Python 3.9.13, numpy 1.24.4, scipy 1.10.1, pyloudnorm 0.2.0 and pystoi
+  0.4.1: `loudness.py`, whose output is the same on Python 3.13.9 with numpy
+  2.5.4 and scipy 1.18.1, and `stoi.py`, whose output on Python 3.13.9 with
+  numpy 2.5.5 differs only in the spread of pystoi's own calls on a noise floor,
+  1.1e-16 there.
 
 `against_librosa.py` ran with librosa 0.11.0 on Python 3.9.13 and librosa 1.0.1
-on Python 3.13.9. The times are from a desktop CPU.
+on Python 3.13.9, and with librosa 0.11.0 on numpy 1.24.4 and scipy 1.10.1 for
+the paragraph on scipy before 1.12. The times are from a desktop CPU.
 
 ## The input rule and the import without optional packages
 
@@ -455,6 +531,7 @@ on a pair that has something to score.
 [^nvsr]: H. Liu, W. Choi, X. Liu, Q. Kong, Q. Tian and D. Wang, "Neural vocoder is all you need for speech super-resolution", Proc. Interspeech 2022, pp. 4227-4231, doi:10.21437/Interspeech.2022-11017, Eq. 7. Code: <https://github.com/haoheliu/ssr_eval>.
 [^srmr]: T. H. Falk, C. Zheng and W.-Y. Chan, "A non-intrusive quality and intelligibility measure of reverberant and dereverberated speech", IEEE Trans. Audio, Speech, Lang. Process. 18(7), pp. 1766-1774, 2010, doi:10.1109/TASL.2010.2052247.
 [^srmrnorm]: J. F. Santos, M. Senoussaoui and T. H. Falk, "An improved non-intrusive intelligibility metric for noisy and reverberant speech", Proc. IWAENC 2014, pp. 55-59, doi:10.1109/IWAENC.2014.6953337.
+[^bs1770]: Recommendation ITU-R BS.1770-4 (10/2015), "Algorithms to measure audio programme loudness and true-peak audio level". Annex 1 is the loudness measurement and Annex 2 the true-peak meter.
 [^wada]: C. Kim and R. M. Stern, "Robust signal-to-noise ratio estimation based on waveform amplitude distribution analysis", Proc. Interspeech 2008, pp. 2598-2601, doi:10.21437/Interspeech.2008-644.
 [^mhl09]: J. Ma, Y. Hu and P. C. Loizou, "Objective measures for predicting speech intelligibility in noisy conditions based on new band-importance functions", J. Acoust. Soc. Am. 125(5), pp. 3387-3405, 2009, doi:10.1121/1.3097493.
 [^ka05]: J. M. Kates and K. H. Arehart, "Coherence and the speech intelligibility index", J. Acoust. Soc. Am. 117(4), pp. 2224-2237, 2005, doi:10.1121/1.1862575.

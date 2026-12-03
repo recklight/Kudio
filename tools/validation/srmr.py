@@ -73,7 +73,8 @@ What it checks:
    the rest. In the fast mode most of it is the short-time spectrum.
 
 It prints the largest differences and exits with 1 if one is past its
-tolerance. The run takes under a minute.
+tolerance, and with 2, having compared nothing, without SRMRpy and without
+--toolbox-test. The run takes under a minute.
 
 References:
 
@@ -343,6 +344,12 @@ def main():
     parser.add_argument('--toolbox-test', metavar='DIR',
                         help="the test folder of SRMRToolbox, holding test.wav and test.mat")
     args = parser.parse_args()
+    if args.toolbox_test and not Path(args.toolbox_test).is_dir():
+        parser.error(f"--toolbox-test: {args.toolbox_test} is not a folder")
+    if srmrpy is None and not args.toolbox_test:
+        print("SRMRpy is not installed and no --toolbox-test DIR was given: there is "
+              "nothing to compare with")
+        return 2
     start = time.perf_counter()
     import scipy
     versions = f"numpy {np.__version__}, scipy {scipy.__version__}, Python {sys.version.split()[0]}"
@@ -379,4 +386,5 @@ def print_table():
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    from _exit import run
+    run(main)

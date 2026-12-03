@@ -87,7 +87,7 @@ from typing import Optional, Tuple
 
 import numpy as np
 
-from kudio._numbers import flag
+from kudio._numbers import flag, real
 from kudio.core._policy import faint, sample_rate, scored_nan, signal
 
 __all__ = ['srmr']
@@ -257,6 +257,11 @@ def srmr(y: np.ndarray, sr: int, *, fast: bool = False, norm: bool = False,
     rate = _FAST_RATE if fast else float(sr)
     if max_cf is None:
         max_cf = _MAX_CF_NORM if norm else _MAX_CF
+    # nan and inf are left to _modulation_bands, which says what they do to the bands
+    if any(real(cf) is None and not isinstance(cf, (float, np.floating))
+           for cf in (min_cf, max_cf)):
+        raise ValueError(f"srmr(): min_cf and max_cf are modulation frequencies in hertz, "
+                         f"got min_cf={min_cf!r} and max_cf={max_cf!r}")
     centres, lower = _modulation_bands(float(min_cf), float(max_cf), rate, sr)
 
     if y.size == 0:

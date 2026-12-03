@@ -6,6 +6,7 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterable, List, Optional, Union
 
+from kudio._paths import given_path
 from kudio.exceptions import DependencyError
 
 if TYPE_CHECKING:
@@ -36,6 +37,7 @@ def data2xlsx(data: Union[dict, pd.DataFrame], xlsx_dir: Union[str, Path],
     If the file already exists, the sheet is replaced; other sheets are kept.
     With ``fit_column=True``, column widths are auto-sized to the content.
     """
+    xlsx_dir = given_path(xlsx_dir, 'xlsx_dir', 'data2xlsx')
     pd = _pandas()
     if isinstance(data, dict):
         try:
@@ -68,11 +70,25 @@ def data2xlsx(data: Union[dict, pd.DataFrame], xlsx_dir: Union[str, Path],
 
 def lowercase(lst: Iterable) -> List[str]:
     """The strings in *lst*, lower-cased. Anything that is not a string is
-    left out."""
+    left out.
+
+    :param lst: any iterable.
+    :returns: a new list.
+
+    >>> kudio.lowercase(['A.WAV', 3, 'Clean'])
+    ['a.wav', 'clean']
+    """
     return [_.lower() for _ in lst if isinstance(_, str)]
 
 
 def uppercase(lst: Iterable) -> List[str]:
     """The strings in *lst*, upper-cased. Anything that is not a string is
-    left out."""
+    left out.
+
+    :param lst: any iterable.
+    :returns: a new list.
+
+    >>> kudio.uppercase(['wav', None])
+    ['WAV']
+    """
     return [_.upper() for _ in lst if isinstance(_, str)]

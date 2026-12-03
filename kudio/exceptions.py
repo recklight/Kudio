@@ -30,27 +30,37 @@ __all__ = [
 
 
 class KudioError(Exception):
-    """Base class for every error raised by kudio."""
+    """Base class for every error raised by kudio.
+
+    >>> try:
+    ...     kudio.file_load('missing.wav')
+    ... except kudio.KudioError as e:
+    ...     print(type(e).__name__)
+    AudioIOError
+    """
 
 
 class AudioIOError(KudioError):
-    """Reading or writing an audio file failed."""
+    """Reading or writing an audio file failed. The message names the file
+    and the reason; the example under :class:`KudioError` catches one."""
 
 
 class UnsupportedFormatError(AudioIOError):
     """The file type / dtype is not supported.
 
-    Not raised by kudio itself at present: a file that cannot be read or
-    decoded comes back as a plain :class:`AudioIOError`. Catch that one.
+    kudio itself does not raise it: a file that cannot be read or decoded
+    comes back as a plain :class:`AudioIOError`. Catch that one.
     """
 
 
 class DeviceError(KudioError, RuntimeError):
     """An audio input/output device could not be opened or configured.
 
-    Also a ``RuntimeError``: :meth:`kudio.CheckDevice.input_device` raised
-    plain ``RuntimeError`` for the same failures, and code written against
-    that still catches them.
+    Also a ``RuntimeError``, so a handler around device code that catches
+    ``RuntimeError`` catches it too.
+
+    >>> issubclass(kudio.DeviceError, RuntimeError)
+    True
     """
 
 
@@ -62,15 +72,35 @@ class FeatureError(KudioError, ValueError):
     Also a ``ValueError``, the one a metric raises for input it refuses: which
     of the two a function raises depends on the module it lives in, and a
     caller should not have to know that.
+
+    >>> try:
+    ...     kudio.rir(16000, rt60=0)
+    ... except ValueError as e:
+    ...     print(type(e).__name__)
+    FeatureError
     """
 
 
 class SynthesisError(KudioError):
-    """Noisy-data synthesis failed."""
+    """Noisy-data synthesis failed: :class:`kudio.Synthesizer` met an input
+    it cannot use, or refused to empty its output folder. The message names
+    the file or the folder."""
 
 
 class DependencyError(KudioError, ImportError):
-    """An optional dependency is required for this operation but not installed."""
+    """An optional dependency is required for this operation but not installed.
+
+    Also an ``ImportError``. It pickles with its arguments, so one raised in a
+    worker process reaches the parent as it was raised.
+
+    :param package: the package's name, as pip installs it.
+    :param extra: kudio's extra that brings it, for the install hint.
+    :param failed: why an installed package would not import; the message
+        then says that instead of how to install it.
+
+    >>> print(kudio.DependencyError('pesq', extra='pesq'))
+    'pesq' is required for this feature. Install it with: pip install "kudio[pesq]"
+    """
 
     def __init__(self, package: str, extra: str | None = None,
                  failed: str | None = None):

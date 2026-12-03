@@ -86,7 +86,8 @@ def turns(rng, speakers, count, prefix, duration=60.0):
     for _ in range(count):
         start = round(rng.uniform(0, duration - 1) * 100) / 100
         end = start + round(rng.uniform(0.2, 6.0) * 100) / 100
-        raw.append(module.Turn(round(start, 2), round(end, 2), f'{prefix}{rng.randrange(speakers)}'))
+        raw.append(module.Turn(round(start, 2), round(end, 2),
+                               f'{prefix}{rng.randrange(speakers)}'))
     merged = []
     for speaker in sorted({t.speaker for t in raw}):
         for start, end in module._speakers([t for t in raw if t.speaker == speaker])[speaker]:
@@ -330,4 +331,5 @@ def main():
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    from _exit import run
+    run(main)

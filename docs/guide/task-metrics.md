@@ -3,8 +3,20 @@
 These measures score what a system decided rather than what it did to the
 sound: a transcript against what was said, verification trials against who was
 speaking, a diarization against who spoke when, an F0 track against a
-reference track. They take no sample rate. [How the metrics are
-checked](../validation.md) has what each one was compared with.
+reference track. They take no sample rate.
+
+## When to use it
+
+| To | Use |
+|---|---|
+| score a transcript, by words or by characters | [`wer`][kudio.core.wer.wer], [`cer`][kudio.core.wer.cer], [`word_errors`][kudio.core.wer.word_errors], [`char_errors`][kudio.core.wer.char_errors] |
+| score speaker-verification trials | [`eer`][kudio.core.verification.eer], [`min_dcf`][kudio.core.verification.min_dcf], [`det_curve`][kudio.core.verification.det_curve] |
+| check how well the scores are calibrated | [`cllr`][kudio.core.verification.cllr], [`min_cllr`][kudio.core.verification.min_cllr], [`act_dcf`][kudio.core.verification.act_dcf], [`c_primary`][kudio.core.verification.c_primary] |
+| score a diarization, or speech activity alone | [`der`][kudio.core.diarization.der], [`jer`][kudio.core.diarization.jer], [`diarization_errors`][kudio.core.diarization.diarization_errors], [`detection_error_rate`][kudio.core.diarization.detection_error_rate] |
+| score an F0 track against a reference track | [`f0_errors`][kudio.core.f0eval.f0_errors] and the five measures beside it |
+
+What a system did to the sound is scored on [Measuring quality](metrics.md);
+[Pick a page by the job](index.md#pick-a-page-by-the-job) lists every page.
 
 ## Word and character error rates
 
@@ -35,15 +47,17 @@ the alignments with the fewest errors, kudio counts the one with the most hits.
   pass the whole corpus in one call. [`rate_ci`][kudio.core.stats.rate_ci] and
   [`paired_rate_ci`][kudio.core.stats.paired_rate_ci] give intervals
   ([Measuring quality](metrics.md#confidence-intervals-and-tests)).
-- Rates are fractions, and insertions can take them above 1. A reference side
-  with no words gives nan with a warning.
+- Rates are fractions, and insertions can take them above 1.
 - Nothing is normalised: case, punctuation and the way numbers are written count
   as they stand, so normalise both sides the same way and say how.
 - A word is what `str.split()` separates, so text without spaces is one word.
   [`cer`][kudio.core.wer.cer] counts characters, for Chinese and Japanese; it
   leaves whitespace out by default, and `spaces=True` counts one space between
   words. [`char_errors`][kudio.core.wer.char_errors] gives the counts.
-- Two pandas Series are paired by position; a DataFrame is refused.
+- Two pandas Series with the same index are paired by position. Series whose
+  indexes differ are refused: pass `.to_dict()` of both to pair them by
+  utterance id, or `.tolist()` to pair them by position. A DataFrame is
+  refused.
 
 ## Speaker verification: EER, minimum DCF and the DET curve
 
@@ -161,7 +175,31 @@ side, as in md-eval.pl and dscore, and the speakers are mapped before the collar
 and overlap are taken out; a DER means little without these settings. A dict of
 recordings gives the corpus figure.
 [`detection_error_rate`][kudio.core.diarization.detection_error_rate] scores
-speech activity alone, so [`vad`][kudio.core.vad.vad] labels go in as they are.
+speech activity alone. [`vad`][kudio.core.vad.vad] gives `(start, end)` pairs
+and a turn has a speaker as well, so give each span one; which one does not
+matter here. The 0.093 is the 0.07 s `vad` takes in at each end, its 0.05 s
+of pad and the edge of a frame, over the 1.5 s of speech:
+
+```python
+import numpy as np
+
+import kudio
+
+sr = 16000
+t = np.arange(3 * sr) / sr
+talk = (t >= 0.5) & (t < 2.0)
+y = np.where(talk, 0.3 * np.sin(2 * np.pi * 200 * t), 0.0)
+y += 0.001 * np.random.default_rng(0).standard_normal(len(t))
+found = [(start, end, "speech") for start, end in kudio.vad(y, sr)]
+truth = [(0.5, 2.0, "speech")]
+print(found)
+print(f"{kudio.detection_error_rate(truth, found):.3f}")
+```
+
+```text
+[(0.43, 2.07, 'speech')]
+0.093
+```
 
 ## Pitch trackers: GPE, VDE, FFE, FPE and the RMSE in cents
 
@@ -197,9 +235,28 @@ the denominator before setting a number beside a published one; pool a test set
 by concatenating the tracks. Raw pitch accuracy as mir_eval scores it[^mireval]
 is not 1 - GPE. Negative values are refused: an uncertain frame in the Keele
 reference[^keele] is dropped with `keep = ref >= 0`, a MIREX unvoiced guess
-clipped with `np.maximum(est, 0)`. When no frame is voiced in both, GPE, FPE and
-the RMSE are nan with a warning. The parameters are under
-[Recognizers, verifiers and pitch trackers](../reference/task-metrics.md).
+clipped with `np.maximum(est, 0)`.
+
+## Limits and errors
+
+| Function | Refuses | Goes on |
+|---|---|---|
+| [`wer`][kudio.core.wer.wer], [`cer`][kudio.core.wer.cer], [`word_errors`][kudio.core.wer.word_errors], [`char_errors`][kudio.core.wer.char_errors] | sides that do not pair up: lists of different lengths, dicts with different keys, Series with different indexes; a DataFrame; anything that is not text (`ValueError`) | a reference with no words gives nan, with a warning |
+| [`eer`][kudio.core.verification.eer], [`min_dcf`][kudio.core.verification.min_dcf], [`det_curve`][kudio.core.verification.det_curve] | scores that are not finite, labels other than booleans or 0/1, scores and labels of different lengths, an `eer` `method` it does not know, a `p_target` not strictly between 0 and 1 (`ValueError`); `min_dcf` and [`act_dcf`][kudio.core.verification.act_dcf] with no `p_target` (`TypeError`) | a list with no target or no non-target trial gives nan, with a warning |
+| [`der`][kudio.core.diarization.der], [`jer`][kudio.core.diarization.jer], [`diarization_errors`][kudio.core.diarization.diarization_errors], [`detection_error_rate`][kudio.core.diarization.detection_error_rate] | a turn that ends before it starts, a negative `collar`, dicts whose recordings do not pair up (`ValueError`) | a reference with no speech in the time scored gives nan, with a warning; `diarization_errors` returns the seconds instead, `total=0.0`, and no warning |
+| [`load_rttm`][kudio.core.diarization.load_rttm] | a `SPEAKER` line with fewer than 8 fields, the speaker being the 8th (`ValueError`, naming the line) | a line of more than 8 fields is read up to the speaker; a file with no `SPEAKER` line gives `{}`, with a warning |
+| [`f0_errors`][kudio.core.f0eval.f0_errors] and the five measures | tracks of different lengths, negative or infinite values (`ValueError`) | with no frame voiced in both, GPE, FPE and the RMSE are nan, with a warning; FPE also needs two frames voiced in both without a gross error |
+
+## Further reading
+
+- [How the metrics are checked](../validation.md): what each measure was
+  compared with.
+- [Measuring quality](metrics.md#confidence-intervals-and-tests): intervals and
+  tests for an error rate.
+- [Speech activity and pitch](speech.md): the `vad` spans and F0 tracks scored
+  here.
+- [Recognizers, verifiers and pitch trackers](../reference/task-metrics.md) in
+  the API reference: every parameter.
 
 [^jm]: D. Jurafsky and J. H. Martin, *Speech and Language Processing*, 3rd ed., draft of 19 August 2026: Ch. 2, "Words and Tokens", Sec. 2.9, "Minimum Edit Distance", pp. 28-32; Ch. 16, "Automatic Speech Recognition", Sec. 16.6, "ASR Evaluation: Word Error Rate", pp. 21-24. <https://web.stanford.edu/~jurafsky/slp3/>
 [^bosaris]: N. Brümmer and E. de Villiers, "The BOSARIS Toolkit: Theory, Algorithms and Code for Surviving the New DCF", NIST SRE'11 Analysis Workshop, Atlanta, December 2011, Sec. 2.6.2. arXiv:1304.2865.

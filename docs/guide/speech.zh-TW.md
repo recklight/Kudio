@@ -3,16 +3,6 @@
 [`vad`][kudio.core.vad.vad] 和它的相關函式找出哪裡有人在說話，只用 numpy。
 [`f0`][kudio.core.pitch.f0] 用 pYIN 追蹤音高，並把有聲／無聲的判斷放在旁邊。
 
-| 要做的事 | 用 |
-|---|---|
-| 找出哪裡有人說話，以秒為單位的 `(start, end)` | [`vad`][kudio.core.vad.vad] |
-| 把每段語音切成獨立的片段 | [`vad_split`][kudio.core.vad.vad_split] |
-| 去掉第一個字之前和最後一個字之後的部分 | [`vad_trim`][kudio.core.vad.vad_trim] |
-| 找出資料夾裡沒有語音的錄音 | [`speech_ratio`][kudio.core.vad.speech_ratio] |
-| 標出每個頻譜圖音框是不是語音 | [`vad_frames`][kudio.core.vad.vad_frames] |
-| 追蹤音高，以及哪裡有音高 | [`f0`][kudio.core.pitch.f0]，傳回 [`PitchTrack`][kudio.core.pitch.PitchTrack] |
-| 在編輯器裡打開結果 | [`Label`][kudio.core.dataset.Label]、[`save_labels`][kudio.core.dataset.save_labels] |
-
 範例用下面這段產生的三個檔案。請在空資料夾裡執行。
 
 ??? example "本頁使用的錄音"
@@ -60,6 +50,21 @@
     kudio.save_wave("empty.wav", clatter + fan, sr)       # nobody talking
     ```
 
+## 什麼時候用 {#when-to-use-it}
+
+| 要做的事 | 用 |
+|---|---|
+| 找出哪裡有人說話，以秒為單位的 `(start, end)` | [`vad`][kudio.core.vad.vad] |
+| 把每段語音切成獨立的片段 | [`vad_split`][kudio.core.vad.vad_split] |
+| 去掉第一個字之前和最後一個字之後的部分 | [`vad_trim`][kudio.core.vad.vad_trim] |
+| 找出資料夾裡沒有語音的錄音 | [`speech_ratio`][kudio.core.vad.speech_ratio] |
+| 標出每個頻譜圖音框是不是語音 | [`vad_frames`][kudio.core.vad.vad_frames] |
+| 追蹤音高，以及哪裡有音高 | [`f0`][kudio.core.pitch.f0]，傳回 [`PitchTrack`][kudio.core.pitch.PitchTrack] |
+| 在編輯器裡打開結果 | [`Label`][kudio.core.dataset.Label]、[`save_labels`][kudio.core.dataset.save_labels] |
+
+錄音棚錄音頭尾的靜音，或安靜房間裡不是語音的聲音，在[編輯與效果](editing.md#trimming-and-splitting-on-silence)
+依音量切；所有頁面列在[依工作挑頁面](index.md#pick-a-page-by-the-job)。
+
 ## 哪裡有人在說話 {#where-somebody-is-talking}
 
 ```python
@@ -72,7 +77,7 @@ for name in ("quiet.wav", "fan.wav"):
 
 ```text
 quiet.wav [(0.73, 1.67), (2.94, 4.04), (4.53, 5.47)] 4 parts
-fan.wav   [(0.77, 1.64), (2.99, 4.01), (4.64, 5.36)] 1 parts
+fan.wav   [(0.77, 1.64), (2.98, 4.01), (4.64, 5.36)] 1 parts
 ```
 
 [`vad`][kudio.core.vad.vad] 傳回以秒為單位的 `(start, end)`，找不到像語音的東西時傳回空
@@ -99,15 +104,16 @@ for name in ("empty.wav", "fan.wav", "quiet.wav"):
 ```text
 12320 85760 4.59
 empty.wav    0%
-fan.wav     43%
+fan.wav     44%
 quiet.wav   50%
 ```
 
 [`vad_split`][kudio.core.vad.vad_split] 把各區段變成波形傳回，[`vad_trim`][kudio.core.vad.vad_trim]
 保留第一段到最後一段語音，傳回 `(clip, (start, end))`，單位是樣本；
-[`speech_ratio`][kudio.core.vad.speech_ratio] 給出語音所佔的比例。找不到語音時，`vad_trim`
-原封不動傳回片段，並在 INFO 記一筆。`empty.wav` 的碰撞聲比任何一個字都響，讀數仍是 0 %。
-`vad` 的底噪取自檔案本身，所以要對整段錄音用：已經切到只剩字的片段，自己就是底噪。
+[`speech_ratio`][kudio.core.vad.speech_ratio] 給出語音所佔的比例。`empty.wav` 的碰撞聲比任何
+一個字都響，讀數仍是 0 %。
+`vad` 的底噪取自檔案本身，所以要對整段錄音用：已經切到只剩字的片段，自己就是底噪，找到的
+語音會變少；完全沒有停頓的片段則什麼都找不到，並發出警告（見 [vad 如何判斷](#how-vad-decides)）。
 `kudio vad fan.wav --split-to spans/` 在 shell 裡做同樣的事，沒有語音時結束碼是 1。
 
 ## 每個頻譜圖音框一個判斷 {#one-decision-per-spectrogram-frame}
@@ -130,7 +136,8 @@ background = np.median(spec[~speech], axis=0)  # per bin, over what vad turned d
 
 ## vad 如何判斷 {#how-vad-decides}
 
-[`vad`][kudio.core.vad.vad] 每 10 ms 看一個 30 ms 的音框。音框要比底噪（音框位準的第 15
+[`vad`][kudio.core.vad.vad] 每 10 ms 看一個 30 ms 的音框，每個音框先減掉自己的平均，所以
+直流偏移不算位準。音框要比底噪（音框位準的第 15
 百分位）高 [`THRESHOLD_DB`][kudio.core.vad.THRESHOLD_DB]（8 dB），而且比最響的音框低不到
 [`FLOOR_REL_DB`][kudio.core.vad.FLOOR_REL_DB]（45 dB）。接著要像人聲：頻譜平坦度低於
 [`FLATNESS_MAX`][kudio.core.vad.FLATNESS_MAX]（0.40；母音低於 0.001，30 ms 的白雜訊大約
@@ -140,7 +147,7 @@ background = np.median(spec[~speech], axis=0)  # per bin, over what vad turned d
 
 | 參數 | 預設 | 什麼時候改 |
 |---|---|---|
-| `threshold_db` | 8.0 dB | 小聲的人被漏掉（調低），或吵的房間被當成語音（調高） |
+| `threshold_db` | 8.0 dB | 小聲的人被漏掉（調低），或吵的房間被當成語音（調高）；`-inf` 只用平坦度檢查判斷每個音框 |
 | `flatness_max` | 0.40 | 音訊不是語音（1.0 會關掉這項檢查） |
 | `min_speech` | 0.10 s | 喀聲和敲擊聲變成短區段（調高） |
 | `min_silence` | 0.15 s | 字在塞音處被切開（調高），或不同的句子被接在一起（調低） |
@@ -149,8 +156,9 @@ background = np.median(spec[~speech], axis=0)  # per bin, over what vad turned d
 
 會出錯的地方：從檔案中途開始、蓋不到大約 85 % 的雜訊會被當成語音，所以要在背景改變的地方
 把檔案切開；只佔部分頻譜的雜訊，例如 500 Hz 以下的低頻隆隆聲或 3.5 kHz 以上的嘶聲，會通過
-平坦度檢查；緊貼著字的寬頻雜訊會併進那個字；片段裡要有 15 % 的音框比語音安靜。多聲道陣列
-會丟出 [`FeatureError`][kudio.exceptions.FeatureError]。
+平坦度檢查；緊貼著字的寬頻雜訊會併進那個字；片段裡要有 15 % 的音框比語音安靜。沒有的話，
+例如拉長的母音或切到只剩字的語音，會找不到語音並發出警告；這時用 `threshold_db=-inf` 就找得到，
+但穩定的哼聲或風扇聲也會被找到，因為平坦度檢查同樣把它們當成諧波。
 
 ## 用 f0 追蹤音高 {#pitch-with-f0}
 
@@ -193,23 +201,26 @@ median 499.4 Hz  ·  499.4-499.4 Hz (0.0 semitones)  ·  100% voiced
 ```
 
 第一行低了一個八度；中位數剛好落在 `fmin` 也是要留意的徵兆。唱歌或兒童的聲音請自己設
-`fmin` 和 `fmax`。`fmin` 不在 0 和 `fmax` 之間、`fmax` 超過 Nyquist、`frame_length` 短於
-`2 * floor(sr / fmin) + 2` 時會丟出 `FeatureError`。沒給的話 `frame_length` 是 2048，
-88.2 和 96 kHz 時是 4096。
+`fmin` 和 `fmax`。沒給的話 `frame_length` 是 2048，88.2 和 96 kHz 時是 4096；`f0` 會拒絕的設定見
+[邊界與錯誤](#limits-and-errors)。
 
 `print(track)` 顯示中位數和第 5 到第 95 百分位的範圍，一個八度錯誤動不了它們；
 [`summary()`][kudio.core.pitch.PitchTrack.summary] 以 dict 傳回同樣的數字。pYIN 的有聲判斷
-不看位準，所以只要語音裡面的音高時，用軌跡的跳距配上 `vad_frames`：
+不看位準，而且一幀是看整個分析窗來判斷，預設 2048 個樣本，16 kHz 時是 128 ms：比這短的停頓，
+連數位靜音在內，都會判成有聲。穩定的音中間 100 ms 的靜音，十幀全是有聲，librosa 的 pYIN
+也逐幀相同。只要語音裡面的音高時，用軌跡的跳距配上 `vad_frames`：
 `track.f0[track.voiced & kudio.vad_frames(y, sr, hop_length=track.hop_length)]`。
 
 ## 標籤：在編輯器裡打開結果 {#labels-opening-the-result-in-an-editor}
 
 ```python
+from pathlib import Path
+
 speech = [kudio.Label(a, b, f"speech {n}")
           for n, (a, b) in enumerate(kudio.vad(y, sr), 1)]
 kudio.save_labels("fan.txt", speech)
 kudio.save_labels("fan.voiced.txt", track.to_labels())
-print(open("fan.voiced.txt").read())
+print(Path("fan.voiced.txt").read_text())
 ```
 
 ```text
@@ -224,5 +235,21 @@ print(open("fan.voiced.txt").read())
 （`min_seconds`）。把修正過的標籤讀回來，見[編輯與效果](editing.md)。
 `kudio pitch fan.wav --segments --labels fan.voiced.txt` 印出摘要和有聲段落、寫出標籤軌，
 沒有有聲段落時結束碼是 1。
+
+## 邊界與錯誤 {#limits-and-errors}
+
+| 函式 | 拒絕 | 照做 |
+|---|---|---|
+| [`vad`][kudio.core.vad.vad]、[`vad_split`][kudio.core.vad.vad_split]、[`vad_trim`][kudio.core.vad.vad_trim]、[`speech_ratio`][kudio.core.vad.speech_ratio]、[`vad_frames`][kudio.core.vad.vad_frames] | 兩個聲道、NaN 或 inf、大到一幀的功率 float64 放不下的樣本、不是正數的取樣率、不符合 `0 <= low < high <= sr / 2` 的 `band`（[`FeatureError`][kudio.exceptions.FeatureError]） | 沒有語音的片段（包括空的或太短的）得到空的清單和 0 的比例；`vad_trim` 原封不動傳回它，並在 INFO 記一筆。沒有安靜部分可以當底噪的片段也一樣，另外發出警告 |
+| [`f0`][kudio.core.pitch.f0] | 兩個聲道、NaN 或 inf、超過 3.4e38、float32（它計算用的型別）放不下的樣本；`fmin` 不在 0 和 `fmax` 之間、`fmax` 超過 Nyquist、`frame_length` 短於 `2 * floor(sr / fmin) + 2`（`FeatureError`） | 短於兩個 `fmin` 週期的片段照樣追蹤，並發出警告，說明哪些音高分辨不出來；比分析窗長的靜音判成無聲，比窗短的停頓（數位靜音也一樣）判成有聲 |
+| [`save_labels`][kudio.core.dataset.save_labels] | 結束早於開始的標籤（`ValueError`）；不是 `kudio.Label` 的東西（`TypeError`） | |
+
+## 延伸閱讀 {#further-reading}
+
+- [編輯與效果](editing.md#cutting-at-labels)：把修正過的標籤軌讀回來，照著它切錄音。
+- [語音辨識、語者驗證與音高追蹤](task-metrics.md#pitch-trackers-gpe-vde-ffe-fpe-and-the-rmse-in-cents)：
+  拿 F0 軌跡和參考軌跡比對評分。
+- [`kudio vad`](../cli.md#vad) 和 [`kudio pitch`](../cli.md#pitch)：在 shell 裡做同樣的事。
+- API 參考的[語音活動與音高](../reference/speech.md)：每個參數。
 
 [^pyin]: M. Mauch and S. Dixon, "pYIN: A fundamental frequency estimator using probabilistic threshold distributions", Proc. ICASSP 2014, pp. 659-663, doi:10.1109/ICASSP.2014.6853678.

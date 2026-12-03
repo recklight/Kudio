@@ -312,9 +312,9 @@ def check_c_primary():
 
 def main():
     start = time.perf_counter()
-    import sklearn
+    sklearn = sys.modules.get('sklearn')
     print(f"kudio {kudio.__version__} from {Path(kudio.__file__).parent}; numpy "
-          f"{np.__version__}, scikit-learn {sklearn.__version__}, mpmath "
+          f"{np.__version__}, scikit-learn {getattr(sklearn, '__version__', 'none')}, mpmath "
           f"{getattr(mpmath, '__version__', 'none')}, Python {sys.version.split()[0]}")
     check_cllr()
     check_min_cllr()
@@ -336,4 +336,5 @@ def main():
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    from _exit import run
+    run(main)

@@ -10,8 +10,7 @@ talker -> room (rt60=) -> + noise (snr_ratio=) -> link (channel=) -> file
 
 The random parts (where the noise is cropped, the room, the lost packets) are
 seeded per output file, and [`manifest()`][kudio.core.synth.Synthesizer.manifest]
-writes down which mixture came from which clean file. For one clip in memory,
-[`add_noise_snr`][kudio.effects.augment.add_noise_snr] is enough.
+writes down which mixture came from which clean file.
 
 ??? example "The corpus the examples on this page run on"
 
@@ -42,6 +41,21 @@ writes down which mixture came from which clean file. For one clip in memory,
     hum = sum(np.sin(2 * np.pi * 50 * k * n) / k for k in (1, 3, 5))
     kudio.save_wave("data/noise/hum.wav", (0.05 * hum).astype(np.float32), sr)
     ```
+
+## When to use it
+
+| To | Use |
+|---|---|
+| mix a folder of speech with a folder of noise at set SNRs | [`Synthesizer`][kudio.core.synth.Synthesizer], [`syn()`][kudio.core.synth.Synthesizer.syn] |
+| put each clean file in a room, or the mixture down a link | `rt60=`, `channel=` |
+| put a noise over a background first, in two stages | [`syn_extra_mode`][kudio.core.synth.Synthesizer.syn_extra_mode] |
+| write down and read back which mixture came from which clean file | [`save_manifest`][kudio.core.dataset.save_manifest], [`load_manifest`][kudio.core.dataset.load_manifest] |
+| split the pairs into train, validation and test | [`split_pairs`][kudio.core.dataset.split_pairs] |
+
+One clip in memory needs only
+[`add_noise_snr`][kudio.effects.augment.add_noise_snr]
+([Editing and effects](editing.md#augmentation));
+[Pick a page by the job](index.md#pick-a-page-by-the-job) lists every page.
 
 ## A first run
 
@@ -74,7 +88,11 @@ manifest](#the-manifest). Names follow `{clean}_{noise}_{snr}.wav`: `5dB` for +5
     instead when that folder holds an input file, the working directory or the
     home directory, or is a link or a filesystem root. It tries the run without
     the samples before deleting anything. `overwrite=False` leaves a non-empty
-    folder alone, warns and returns `None`.
+    folder alone, warns and returns `None`. With `out_path` inside the clean or
+    the noise folder, `Synthesizer` does not take what is under it as input, so
+    a second run works as the first did; the mixes still sit in that folder,
+    though, and anything else that walks it finds them, so a folder of its own
+    is the better place.
 
 | `mode=` | Files written | Use it for |
 |---|---|---|
@@ -114,9 +132,9 @@ whole file 5.00 dB, while talking 6.54 dB
 The noise, mean removed, is scaled to the clean file's mean power over the whole
 file, pauses included, so a talker silent for 30% of the file sits 1.5 dB above
 the label while talking; trim the clean files first if the label should describe
-the speech. SNRs lie between -300 and 3000 dB. A shorter noise is looped, a
-longer one cropped at a seeded offset, and it is resampled to the clean file's
-rate. A noise or a clean file without variation raises `SynthesisError`.
+the speech. A shorter noise is looped from a seeded sample, each seam
+crossfaded over 10 ms, a longer one cropped at a seeded offset, and it is
+resampled to the clean file's rate.
 
 ## Rooms and links
 
@@ -210,7 +228,7 @@ a stereo clean file is mixed to mono.
 [`Pair`][kudio.core.dataset.Pair] per file as plain JSON: `noisy`, `clean`,
 `noise`, `snr_db`, `rt60`, `channel` and `target`, and
 [`load_manifest`][kudio.core.dataset.load_manifest] reads it back. Only `noisy`
-and `clean` are required and unknown keys are dropped with a warning. Paths are
+and `clean` are required. Paths are
 written with forward slashes, relative where the inputs were, read from the
 folder the script ran in. `is_silence=True` also writes about `p_silence` (2%)
 of the outputs as noise alone, `..._n00.wav`, which `syn()` returns and the
@@ -233,18 +251,37 @@ print(len(train), len(val), len(test), len(shared), "clean files in train and te
 default `None` splits differently each call) and deals out rows, not talkers or
 noises, so one clean file at three SNRs can land in train and test. For a test
 of talkers or noises the model has never heard, split the clean or noise files
-first and synthesise each split into its own folder, with `root=`. Exact repeat
-rows are dropped with a warning; two rows naming one mixture that disagree raise
-`ValueError`.
+first and synthesise each split into its own folder, with `root=`.
 
 ## Noise over a background, and the command line
 
 [`syn_extra_mode(background_path, background_snr)`][kudio.core.synth.Synthesizer.syn_extra_mode]
 mixes in two stages: every noise with every background at each `background_snr`,
 then every clean file with each of those mixtures, each noise and each
-background at every SNR. It applies no rooms or links, writes flat, writes
-`n5dB` for −5, and takes no `target_sr=`. `kudio synth --clean data/clean
+background at every SNR. It applies no rooms or links, writes its mixtures
+flat, writes `n5dB` for −5, and takes no `target_sr=`. The first stage's
+mixtures stay in `out_path/NOISE_MIX/`, and a row it returns made from one names
+that file as its noise; a script that collects every `.wav` under `out_path`
+collects them too. Each clean file is also copied in
+unchanged as `{stem}_n0.wav`, the speech alone where `_n00` is the noise alone;
+those copies are in neither what it returns nor the manifest. `kudio synth --clean data/clean
 --noise data/noise --out data/cli --snr -5 0 5 --seed 17` does a run from a
-shell, `--mode inc` by default, and prints the seed it used. [Denoising](enhancement.md) and
-[Measuring quality](metrics.md) take the mixtures and their clean references from
-there.
+shell, `--mode inc` by default, and prints the seed it used.
+
+## Limits and errors
+
+| Function | Refuses | Goes on |
+|---|---|---|
+| [`Synthesizer`][kudio.core.synth.Synthesizer] | a clean or noise input that is not there (`FileNotFoundError`); an `snr_ratio` outside -300 to 3000 dB, an `rt60` that is not positive and finite, an empty path for `clean`, `noise` or `root` (`ValueError`); a `channel=` that [`channel_spec`][kudio.effects.channel.channel_spec] refuses ([`FeatureError`][kudio.exceptions.FeatureError]) | |
+| [`syn()`][kudio.core.synth.Synthesizer.syn] | a `mode` other than `reg` or `inc`, a negative `rdn_choice_num`, a `p_silence` outside 0 to 1, an `out_path` that is a file (`ValueError`); a noise or clean file without variation, and an `out_path` it will not empty ([`SynthesisError`][kudio.exceptions.SynthesisError]) | asked for more clean files than there are, it uses them all, with a warning; mixtures past full scale in a fixed-point subtype are clipped, with one warning that gives the count and the worst peak; with `overwrite=False` a folder that is not empty is left alone, with a warning, and `syn()` returns `None` |
+| [`load_manifest`][kudio.core.dataset.load_manifest] | a row without `noisy` or `clean` (`ValueError`), a file that is not JSON | keys it does not know are dropped, with a warning |
+| [`split_pairs`][kudio.core.dataset.split_pairs] | a `val_split` and `test_split` that leave nothing to train on, and two rows naming one mixture that disagree (`ValueError`) | exact repeat rows are dropped, with a warning |
+
+## Further reading
+
+- [Rooms and channels](degradation.md): the rooms and links behind `rt60=` and
+  `channel=`.
+- [Denoising](enhancement.md) and [Measuring quality](metrics.md): what to do
+  with the mixtures and their clean references.
+- [`kudio synth`](../cli.md#synth): a run from a shell.
+- [Datasets](../reference/datasets.md) in the API reference: every parameter.

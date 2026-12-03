@@ -5,6 +5,8 @@ Audio I/O, streaming/recording, feature extraction, noisy-data synthesis,
 effects/augmentation, enhancement, and evaluation metrics.
 
 >>> import kudio
+>>> import numpy as np
+>>> kudio.save_wave('some.wav', 0.3 * np.sin(np.arange(16000) / 8), 16000)
 >>> y, sr = kudio.file_load('some.wav')
 >>> spec = kudio.waveform_to_spectrogram(y)
 >>> clean = kudio.trim_silence(y)[0]

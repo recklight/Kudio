@@ -58,8 +58,8 @@ TOP_LEVEL_NAMES = [
 ]
 
 
-def test_the_version_is_5_0_0():
-    assert kudio.__version__ == "5.0.0"
+def test_the_version_is_5_0_1():
+    assert kudio.__version__ == "5.0.1"
 
 
 def test_top_level_names_present():

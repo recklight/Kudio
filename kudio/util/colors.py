@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""ANSI-colored console helpers used by the CLI tools and the GUI."""
+"""ANSI-colored console helpers for a script's own output. kudio itself prints
+in colour in one place: the colour test of :func:`kudio.is_available`."""
 from __future__ import annotations
 
 __all__ = [

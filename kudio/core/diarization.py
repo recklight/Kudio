@@ -78,6 +78,8 @@ from typing import Dict, Hashable, Iterable, List, Mapping, NamedTuple, Optional
 
 import numpy as np
 
+from kudio import _textfile
+from kudio._paths import given_path, no_such_file
 from kudio.core._policy import warn
 
 __all__ = ['Turn', 'DiarizationErrors', 'load_rttm', 'der', 'diarization_errors',
@@ -87,27 +89,44 @@ Interval = Tuple[float, float]
 
 
 class Turn(NamedTuple):
-    """A stretch of one speaker's speech, in seconds."""
+    """A stretch of one speaker's speech, in seconds.
+
+    :ivar start: where it starts, in seconds.
+    :ivar end: where it ends, in seconds.
+    :ivar speaker: who speaks: any label that can be a dict key.
+
+    >>> kudio.Turn(0.0, 5.0, 'A').end
+    5.0
+    """
     start: float
     end: float
     speaker: Hashable
 
 
 class DiarizationErrors(NamedTuple):
-    """The seconds behind a DER, summed over the recordings of a corpus."""
+    """The seconds behind a DER, summed over the recordings of a corpus.
+    :func:`diarization_errors` makes one.
 
-    #: reference speech no system speaker covers, counted per speaker
+    :ivar missed: reference speech no system speaker covers, counted per
+        speaker.
+    :ivar false_alarm: system speech beyond the reference speakers present,
+        per speaker.
+    :ivar confusion: reference speech given to the wrong system speaker.
+    :ivar total: reference speech scored, counted once for each speaker in
+        it.
+    """
+
     missed: float
-    #: system speech beyond the reference speakers present, per speaker
     false_alarm: float
-    #: reference speech given to the wrong system speaker
     confusion: float
-    #: reference speech scored, counted once for each speaker in it
     total: float
 
     @property
     def der(self) -> float:
-        """``(missed + false_alarm + confusion) / total``; nan for no total."""
+        """``(missed + false_alarm + confusion) / total``; nan for no total.
+
+        :returns: the DER, as :func:`der` gives it.
+        """
         if self.total <= 0.0:
             return float('nan')
         return (self.missed + self.false_alarm + self.confusion) / self.total
@@ -218,29 +237,45 @@ def _recordings(reference, hypothesis, uem, name: str):
 def load_rttm(path) -> Dict[str, List[Turn]]:
     """The SPEAKER lines of an RTTM file, as turns by recording.
 
-    >>> reference = kudio.load_rttm("ref.rttm")              # doctest: +SKIP
-
     Each line ``SPEAKER <file> <channel> <onset> <duration> <NA> <NA>
     <speaker> ...`` becomes ``Turn(onset, onset + duration, speaker)`` under
     ``<file>``; lines of other types are skipped, and so are blank lines and
     lines starting with ``;;``. The file is UTF-8, with or without a byte-order
     mark.
 
+    :param path: the RTTM file.
+    :returns: ``{recording: [Turn, ...]}``, the turns in the order of the
+        file; :func:`der` and the others take it as it is.
+    :raises FileNotFoundError: for an empty *path* and a file that is not
+        there.
     :raises ValueError: for a SPEAKER line with fewer than 8 fields, an onset
         or duration that is not a finite number, or a negative duration,
         naming the line.
+
+    A file with no SPEAKER line in it gives ``{}``, with a warning: a
+    manifest or a label file given in its place, say.
+
+    >>> with open('ref.rttm', 'w') as f:
+    ...     print('SPEAKER rec1 1 0.00 5.00 <NA> <NA> A <NA> <NA>', file=f)
+    ...     print('SPEAKER rec1 1 5.00 4.00 <NA> <NA> B <NA> <NA>', file=f)
+    >>> kudio.load_rttm('ref.rttm')
+    {'rec1': [Turn(start=0.0, end=5.0, speaker='A'), Turn(start=5.0, end=9.0, speaker='B')]}
     """
+    path = given_path(path, 'path', 'load_rttm')
+    no_such_file(path)
     out: Dict[str, List[Turn]] = {}
     # -sig: with the mark on it the first line's type reads "\ufeffSPEAKER",
     # which is a line of another type, and its turn would be skipped
-    text = Path(path).read_text(encoding='utf-8-sig')
+    with _textfile.said(path, 'RTTM file', 'read'):
+        text = Path(path).read_text(encoding='utf-8-sig')
     for number, line in enumerate(text.splitlines(), 1):
         fields = line.split()
         if not fields or fields[0].startswith(';;') or fields[0] != 'SPEAKER':
             continue
         if len(fields) < 8:
             raise ValueError(f"load_rttm(): line {number} of {path} has "
-                             f"{len(fields)} fields, and a SPEAKER line has 10")
+                             f"{len(fields)} fields, and a SPEAKER line needs 8 or "
+                             f"more, the speaker being the 8th")
         try:
             onset, duration = float(fields[3]), float(fields[4])
         except ValueError:
@@ -255,6 +290,10 @@ def load_rttm(path) -> Dict[str, List[Turn]]:
             raise ValueError(f"load_rttm(): line {number} of {path}: the duration "
                              f"cannot be negative, got {fields[4]!r}")
         out.setdefault(fields[1], []).append(Turn(onset, onset + duration, fields[7]))
+    if not out:
+        # der() would say only that the reference has no speech
+        warn(f"load_rttm(): {path} holds no SPEAKER line, so it gives no turns; an RTTM "
+             f"file lists each turn on a line of its own starting with SPEAKER")
     return out
 
 
@@ -424,11 +463,21 @@ def diarization_errors(reference, hypothesis, *, collar: float = 0.0,
     """The seconds of missed speech, false alarm and speaker confusion behind
     :func:`der`, and the reference speech they are counted against.
 
-    >>> kudio.diarization_errors(reference, hypothesis)      # doctest: +SKIP
-    DiarizationErrors(missed=1.2, false_alarm=0.8, confusion=3.1, total=60.0)
+    Summed over the recordings of a corpus, each with its own speaker
+    mapping.
 
-    Arguments as :func:`der`. Summed over the recordings of a corpus, each
-    with its own speaker mapping.
+    :param reference: as :func:`der`.
+    :param hypothesis: as :func:`der`.
+    :param collar: as :func:`der`.
+    :param skip_overlap: as :func:`der`.
+    :param uem: as :func:`der`.
+    :returns: a :class:`DiarizationErrors`, in seconds.
+    :raises ValueError: as :func:`der`.
+
+    >>> reference = [(0.0, 5.0, 'A'), (5.0, 9.0, 'B')]
+    >>> hypothesis = [(0.0, 5.5, 's1'), (5.5, 10.0, 's2')]   # B half a second late, 1 s too long
+    >>> kudio.diarization_errors(reference, hypothesis)
+    DiarizationErrors(missed=0.0, false_alarm=1.0, confusion=0.5, total=9.0)
     """
     collar, skip_overlap = _check_options(collar, skip_overlap, 'diarization_errors')
     sums = [0.0, 0.0, 0.0, 0.0]
@@ -445,8 +494,12 @@ def der(reference, hypothesis, *, collar: float = 0.0, skip_overlap: bool = Fals
     fraction: missed speech, false alarm and speaker confusion over the
     reference speech. 0 is perfect; there is no upper bound.
 
-    >>> kudio.der(reference, hypothesis)                     # DIHARD
+    >>> reference = [(0.0, 5.0, 'A'), (5.0, 9.0, 'B')]
+    >>> hypothesis = [(0.0, 5.5, 's1'), (5.5, 10.0, 's2')]   # B half a second late, 1 s too long
+    >>> round(kudio.der(reference, hypothesis), 3)            # DIHARD: 1.5 s of 9
+    0.167
     >>> kudio.der(reference, hypothesis, collar=0.25, skip_overlap=True)
+    0.125
 
     :param reference: what was said when: a sequence of turns
         ``(start, end, speaker)`` in seconds, :class:`Turn` or kudio
@@ -487,7 +540,10 @@ def jer(reference, hypothesis, *, uem=None) -> float:
     1 minus each reference speaker's Jaccard index with its system speaker,
     averaged over the reference speakers. 0 is perfect and 1 the worst.
 
-    >>> kudio.jer(reference, hypothesis)                     # doctest: +SKIP
+    >>> reference = [(0.0, 5.0, 'A'), (5.0, 9.0, 'B')]
+    >>> hypothesis = [(0.0, 5.5, 's1'), (5.5, 10.0, 's2')]   # B half a second late, 1 s too long
+    >>> round(kudio.jer(reference, hypothesis), 3)
+    0.195
 
     Each reference speaker is paired with at most one system speaker, by the
     Hungarian assignment with the smallest summed Jaccard error, as dscore
@@ -556,8 +612,11 @@ def detection_error_rate(reference, hypothesis, *, collar: float = 0.0,
     """Missed and false-alarm speech over the reference speech, every speaker
     merged into one: how well speech was found, whoever spoke.
 
-    >>> labels = kudio.vad(y, sr)                            # doctest: +SKIP
-    >>> kudio.detection_error_rate(truth, labels)            # doctest: +SKIP
+    >>> reference = [(0.0, 5.0, 'A'), (5.0, 9.0, 'B')]
+    >>> hypothesis = [(0.0, 5.5, 's1'), (5.5, 10.0, 's2')]   # B half a second late, 1 s too long
+    >>> round(kudio.detection_error_rate(reference, hypothesis), 3)   # 1 s of 9
+    0.111
+    >>> found = [(a, b, 'speech') for a, b in kudio.vad(y, sr)]  # doctest: +SKIP
 
     :param reference: as :func:`der`; the speaker labels are not read.
     :param hypothesis: as :func:`der`.

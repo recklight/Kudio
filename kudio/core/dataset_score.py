@@ -141,14 +141,15 @@ import math
 import numbers
 import os
 import re
-import warnings
 from pathlib import Path, PurePath
 from typing import (Any, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional,
                     Sequence, Tuple, Union)
 
 import numpy as np
 
-from kudio.core._policy import checked, sample_rate, warn
+from kudio import _textfile
+from kudio._paths import EMPTY, SET, empty, given_path
+from kudio.core._policy import checked, collecting, sample_rate, warn
 from kudio.core.registry import METRIC_INFO
 from kudio.core.registry import cite as _cite
 from kudio.core.signature import signature
@@ -319,6 +320,8 @@ def _side(source: Any, what: str) -> Dict[str, Path]:
             raise _refuse(f"{what} gives no path for {_plural(len(pathless), 'id')}: "
                           f"{_named(pathless)}. Each id maps to the path of its file")
         return {key: Path(value) for key, value in source.items()}
+    if empty(source):
+        raise _refuse(f"{what}={EMPTY}")
     if not isinstance(source, (str, PurePath)):
         raise _refuse(f"{what} has to be a folder, a list file or a dict from id to "
                       f"path, got {type(source).__name__}")
@@ -420,6 +423,8 @@ def _group_labels(groups: Any, ids: Sequence[str]) -> Optional[List[Any]]:
             return None if found is None else found.group(1)
         how = f"the pattern {groups.pattern!r} finds no speaker in"
     elif isinstance(groups, (str, PurePath)):
+        if empty(groups):
+            raise _refuse(f"groups={EMPTY}")
         path = Path(groups)
         if not path.is_file():
             raise _refuse(f"groups {groups!r} is not a file; pass a compiled pattern "
@@ -505,9 +510,10 @@ def _set_rate(files: Iterable[Path], what: str) -> int:
     counts: Dict[int, int] = {}
     for path in files:
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter('ignore')
+            with collecting():                  # said per item later
                 rate = audio_info(path, peak=False).sr
+        except MemoryError:
+            raise
         except Exception:                       # noqa: BLE001 -- said per item later
             continue
         counts[rate] = counts.get(rate, 0) + 1
@@ -767,32 +773,41 @@ def _score_item(task: Tuple[str, Optional[str], str, Optional[str], _Plan]
 # --- the result --------------------------------------------------------------------
 
 class MetricSummary(NamedTuple):
-    """One column of the table: one metric, or one of DNSMOS's three scores."""
+    """One column of the table: one metric, or one of DNSMOS's three scores.
 
-    #: the column's name in the rows: the metric's, or ``dnsmos_sig`` and so on
+    :func:`score_dataset` makes one per column, in :attr:`DatasetScore.summary`.
+
+    :ivar column: the column's name in the rows: the metric's, or
+        ``dnsmos_sig`` and so on.
+    :ivar metric: the metric's name, as :func:`kudio.cite` and
+        :data:`kudio.METRIC_INFO` take it.
+    :ivar label: what the table calls it.
+    :ivar better: ``'higher'``, ``'lower'``, or None.
+    :ivar unit: ``'dB'``, ``'MOS'`` and so on; ``''`` for none.
+    :ivar n: items in the mean, the baseline's and the difference's too.
+    :ivar not_scored: items left out of it, for want of a score on either
+        side.
+    :ivar mean: the mean and its interval, from :func:`kudio.bootstrap_ci`.
+    :ivar baseline: the baseline's mean and interval over the same items,
+        with a baseline.
+    :ivar difference: mean minus baseline, from :func:`kudio.paired_ci`.
+    :ivar test: the two-sided :func:`kudio.permutation_test` of that
+        difference.
+    :ivar p_holm: its p-value adjusted by :func:`kudio.holm` over every
+        column with one.
+    """
+
     column: str
-    #: the metric's name, as :func:`kudio.cite` and :data:`kudio.METRIC_INFO`
-    #: take it
     metric: str
-    #: what the table calls it
     label: str
-    #: ``'higher'``, ``'lower'``, or None
     better: Optional[str]
-    #: ``'dB'``, ``'MOS'`` and so on; ``''`` for none
     unit: str
-    #: items in the mean, the baseline's and the difference's too
     n: int
-    #: items left out of it, for want of a score on either side
     not_scored: int
-    #: the mean and its interval, from :func:`kudio.bootstrap_ci`
     mean: ConfidenceInterval
-    #: the baseline's mean and interval over the same items, with a baseline
     baseline: Optional[ConfidenceInterval] = None
-    #: mean minus baseline, from :func:`kudio.paired_ci`
     difference: Optional[ConfidenceInterval] = None
-    #: the two-sided :func:`kudio.permutation_test` of that difference
     test: Optional[PermutationResult] = None
-    #: its p-value adjusted by :func:`kudio.holm` over every column with one
     p_holm: Optional[float] = None
 
 
@@ -837,6 +852,13 @@ class DatasetScore:
     """What :func:`score_dataset` returns: every item's scores, the summary
     of each column, and the signatures.
 
+    :func:`score_dataset` makes it. The constructor's keywords are the
+    attributes below, and these two:
+
+    :param baseline: whether there was a baseline, kept as
+        :attr:`has_baseline`.
+    :param pesq_label: the column label PESQ gets for the mode it ran in, or
+        None for the plain one.
     :ivar rows: one dict per item, in the order the items were scored:
         ``id``, ``group`` when there are groups, one value per column (None
         where there is no score), ``baseline_<column>`` with a baseline,
@@ -852,6 +874,35 @@ class DatasetScore:
     :ivar columns: the columns, one per metric and three for dnsmos.
     :ivar metrics: the metrics, as asked for or as the default resolved.
     :ivar sr: the rate the set was scored at.
+    :ivar aligned: whether the pairs were lined up with :func:`kudio.align`.
+    :ivar has_baseline: whether there was a baseline.
+    :ivar grouped: whether *groups* gave the speaker of each item.
+    :ivar confidence: the level of every interval.
+
+    >>> import os
+    >>> for side in ('clean', 'noisy', 'enhanced'):
+    ...     os.makedirs(side)
+    >>> rng = np.random.default_rng(0)
+    >>> t = np.arange(16000) / 16000
+    >>> for i in range(10):
+    ...     y = 0.3 * np.sin(2 * np.pi * (180 + 40 * i) * t)
+    ...     n = rng.standard_normal(16000)
+    ...     kudio.save_wave(f'clean/s{i}.wav', y, 16000)
+    ...     kudio.save_wave(f'noisy/s{i}.wav', y + 0.1 * n, 16000)
+    ...     kudio.save_wave(f'enhanced/s{i}.wav', y + 0.03 * n, 16000)
+    >>> result = kudio.score_dataset('enhanced', reference='clean', baseline='noisy',
+    ...                              metrics=['si_sdr', 'snr'])
+    >>> result
+    DatasetScore(10 items, si_sdr, snr; 0 with no score in some column)
+    >>> result.holm_over, result.unscored
+    (['si_sdr', 'snr'], [])
+    >>> import json
+    >>> json.loads(result.to_json())['columns'][0]['p_holm']
+    0.00390625
+    >>> result.save_rows('scores.csv').as_posix()
+    'scores.csv'
+    >>> result.references
+    ['kudio', 'leroux2019sdr', 'luo2019convtasnet']
     """
 
     def __init__(self, *, rows: List[Dict[str, Any]], summary: List[MetricSummary],
@@ -878,17 +929,26 @@ class DatasetScore:
 
     @property
     def unscored(self) -> List[str]:
-        """The ids with no score in some column, on either side."""
+        """The ids with no score in some column, on either side.
+
+        :returns: the ids, in the order of :attr:`rows`.
+        """
         return [row['id'] for row in self.rows
                 if row['reasons'] or row.get('baseline_reasons')]
 
     def cite(self) -> str:
-        """:func:`kudio.cite` for the metrics, ready to save as a ``.bib``."""
+        """:func:`kudio.cite` for the metrics, ready to save as a ``.bib``.
+
+        :returns: BibTeX text, kudio's entry first.
+        """
         return _cite(list(self.metrics))
 
     @property
     def references(self) -> List[str]:
-        """The BibTeX keys :meth:`cite` gives, kudio's first."""
+        """The BibTeX keys :meth:`cite` gives, kudio's first.
+
+        :returns: the keys, each once.
+        """
         keys = ['kudio']
         for name in self.metrics:
             keys.extend(k for k in METRIC_INFO[name].refs if k not in keys)
@@ -926,7 +986,10 @@ class DatasetScore:
 
     def to_markdown(self) -> str:
         """The summary as a Markdown table, the signatures and the references
-        under it."""
+        under it.
+
+        :returns: the Markdown text.
+        """
         level = self._level()
         if self.has_baseline:
             head = ['Metric', 'Better', f'Baseline [{level} CI]', f'Mean [{level} CI]',
@@ -956,7 +1019,10 @@ class DatasetScore:
 
     def to_latex(self) -> str:
         """The summary as a LaTeX tabular with booktabs rules; the signatures
-        and the keys to cite follow as comments."""
+        and the keys to cite follow as comments.
+
+        :returns: the LaTeX text.
+        """
         level = self._level().replace('%', r'\%')
         if self.has_baseline:
             head = ['Metric', f'Baseline [{level} CI]', f'Mean [{level} CI]',
@@ -988,7 +1054,12 @@ class DatasetScore:
 
     def to_json(self) -> str:
         """The summary, the signatures and the references as JSON; numbers
-        that are nan are null."""
+        that are nan are null.
+
+        :returns: one JSON object, with ``items``, ``sr``, ``aligned``,
+            ``baseline``, ``grouped``, ``columns``, ``holm``, ``signatures``
+            and ``references``.
+        """
         columns = []
         for s in self.summary:
             columns.append({
@@ -1038,18 +1109,30 @@ class DatasetScore:
         function that gave them, so each says which metric it is about.
         Numbers are written as Python writes them, which reads back to the
         same float.
+
+        :param path: a ``.csv`` or a ``.jsonl`` file.
+        :returns: *path*, as a ``Path``.
+        :raises ValueError: for an empty *path* and any other suffix.
+        :raises OSError: for a *path* that cannot be written.
         """
+        path = given_path(path, 'path', 'DatasetScore.save_rows')
+        if empty(path):
+            raise ValueError(f"save_rows(): path={EMPTY}")
         path = Path(path)
         suffix = path.suffix.lower()
         if suffix not in ('.csv', '.jsonl'):
-            raise _refuse(f"the rows go to a .csv or a .jsonl file, not {path.name}")
+            raise ValueError(f"save_rows(): the rows go to a .csv or a .jsonl file, not "
+                             f"{path.name}")
+        _textfile.in_the_way(path, 'row file')
         path.parent.mkdir(parents=True, exist_ok=True)
         if suffix == '.jsonl':
-            with open(path, 'w', encoding='utf-8', newline='\n') as fh:
+            with _textfile.said(path, 'row file', 'write'), \
+                    open(path, 'w', encoding='utf-8', newline='\n') as fh:
                 for row in self.rows:
                     fh.write(json.dumps(row, ensure_ascii=False, default=str) + '\n')
             return path
-        with open(path, 'w', encoding='utf-8', newline='') as fh:
+        with _textfile.said(path, 'row file', 'write'), \
+                open(path, 'w', encoding='utf-8', newline='') as fh:
             writer = csv.DictWriter(fh, fieldnames=self._fields())
             writer.writeheader()
             for row in self.rows:
@@ -1067,7 +1150,11 @@ class DatasetScore:
 
     def to_dataframe(self):
         """:attr:`rows` as a pandas DataFrame, one row per item, with
-        ``reason`` and ``note`` as in the CSV. Needs pandas (``kudio[data]``)."""
+        ``reason`` and ``note`` as in the CSV. Needs pandas (``kudio[data]``).
+
+        :returns: a ``pandas.DataFrame``, the score columns as floats.
+        :raises DependencyError: without pandas.
+        """
         from kudio.core.evaluator import _pandas
         numeric = list(self.columns) + ([f'baseline_{c}' for c in self.columns]
                                         if self.has_baseline else [])
@@ -1135,11 +1222,10 @@ def _summarise(rows: List[Dict[str, Any]], columns: Sequence[str], owner: Mappin
     said: Dict[str, List[Tuple[str, str]]] = {}
 
     def heard(role: str, column_label: str, compute):
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter('always')
+        with collecting() as caught:
             value = compute()
-        for w in caught:
-            said.setdefault(str(w.message), []).append((role, column_label))
+        for message in caught:
+            said.setdefault(message, []).append((role, column_label))
         return value
 
     for column in columns:
@@ -1268,9 +1354,6 @@ def score_dataset(deg: Union[PathLike, Mapping[str, PathLike]], *,
                   seed: Any = 0, dnsmos_dir: Optional[PathLike] = None) -> DatasetScore:
     """Score every item of a test set, and summarise each metric over them.
 
-    >>> result = kudio.score_dataset("enhanced/", reference="clean/")   # doctest: +SKIP
-    >>> print(result.to_markdown())                                     # doctest: +SKIP
-
     The module notes say how files pair up, how rates are handled, what
     happens to an item a metric cannot score, and what the summary holds.
 
@@ -1290,7 +1373,8 @@ def score_dataset(deg: Union[PathLike, Mapping[str, PathLike]], *,
         any other rate, since SRMR is defined at those two.
     :param sr: resample every file to this rate as it is read. None scores
         the files at their own rate, which then has to be one rate.
-    :param pesq_mode, pesq_scale: as :func:`kudio.score` takes them.
+    :param pesq_mode: as :func:`kudio.score` takes it.
+    :param pesq_scale: as :func:`kudio.score` takes it.
     :param align: line each pair up with :func:`kudio.align` first; a pair it
         finds unrelated is not scored, with its reason. The signature says
         ``aligned=yes``.
@@ -1301,7 +1385,9 @@ def score_dataset(deg: Union[PathLike, Mapping[str, PathLike]], *,
         speaker, or a function of the id.
     :param jobs: items scored at once, each in a process of its own; on Windows
         before Python 3.13 31 at most, and the BLAS threads are shared out among
-        the processes there are.
+        the processes there are. A process with fewer threads can add in
+        another order, so a score of one item can differ in its last digit or
+        two from one *jobs* to another; the tables do not.
     :param confidence: the level of every interval, as
         :func:`kudio.bootstrap_ci` takes it.
     :param n_resamples: the resamples of every interval, and the most sign
@@ -1311,17 +1397,38 @@ def score_dataset(deg: Union[PathLike, Mapping[str, PathLike]], *,
         takes it.
     :param dnsmos_dir: where the DNSMOS models are, as
         :func:`kudio.find_dnsmos_model` takes *model_dir*.
+    :returns: a :class:`DatasetScore`.
     :raises ValueError: before anything is scored, for sides that do not pair
         up, an id given twice, a file that does not exist, references at more
         than one rate, an unknown metric, a reference metric without a
         reference, a metric that cannot run at the set's rate, groups that
         miss an item or give one a label that is not one, and settings out
-        of range. Each message starts ``score_dataset(): ``.
+        of range.
     :raises DependencyError: for a metric whose package is not installed.
     :raises FeatureError: when a DNSMOS model is not found, or takes the
         input of the other model.
-    :returns: a :class:`DatasetScore`.
+
+    >>> import os
+    >>> for side in ('clean', 'noisy', 'enhanced'):
+    ...     os.makedirs(side)
+    >>> rng = np.random.default_rng(0)
+    >>> t = np.arange(16000) / 16000
+    >>> for i in range(10):
+    ...     y = 0.3 * np.sin(2 * np.pi * (180 + 40 * i) * t)
+    ...     n = rng.standard_normal(16000)
+    ...     kudio.save_wave(f'clean/s{i}.wav', y, 16000)
+    ...     kudio.save_wave(f'noisy/s{i}.wav', y + 0.1 * n, 16000)
+    ...     kudio.save_wave(f'enhanced/s{i}.wav', y + 0.03 * n, 16000)
+    >>> result = kudio.score_dataset('enhanced', reference='clean', baseline='noisy',
+    ...                              metrics=['si_sdr', 'snr'])
+    >>> row = result.to_markdown().splitlines()[2].split(' | ')
+    >>> row[2:5]                                   # baseline, mean, difference
+    ['6.51 [6.47, 6.54]', '16.97 [16.94, 17.00]', '+10.46 [+10.45, +10.48]']
     """
+    deg, reference, baseline = (
+        given_path(value, name, 'score_dataset', SET)
+        for value, name in ((deg, 'deg'), (reference, 'reference'), (baseline, 'baseline')))
+    dnsmos_dir = given_path(dnsmos_dir, 'dnsmos_dir', 'score_dataset')
     _SESSIONS.clear()
     try:
         return _score_dataset(deg, reference, baseline, metrics, sr, pesq_mode, pesq_scale,
@@ -1339,6 +1446,13 @@ def _score_dataset(deg, reference, baseline, metrics, sr, pesq_mode, pesq_scale,
     _confidence(confidence, _CALLER)
     _resamples(n_resamples, _CALLER)
     _generator(seed if not isinstance(seed, np.random.Generator) else None, _CALLER)
+    # numpy takes True for a seed of 1, and the signature refused it only once
+    # every item had been scored
+    if seed is not None and not isinstance(seed, np.random.Generator) and (
+            isinstance(seed, (bool, np.bool_)) or not isinstance(seed, numbers.Integral)
+            or seed < 0):
+        raise _refuse(f"seed has to be a whole number of 0 or more, a numpy Generator or "
+                      f"None, got {seed!r}")
     if isinstance(jobs, bool) or not isinstance(jobs, numbers.Integral) or jobs < 1:
         raise _refuse(f"jobs is how many items are scored at once, a whole number "
                       f"from 1, got {jobs!r}")
@@ -1427,7 +1541,7 @@ def _score_dataset(deg, reference, baseline, metrics, sr, pesq_mode, pesq_scale,
 
     pesq_label = None
     if 'pesq' in names:
-        mode = evaluator._pesq_mode(rate, pesq_mode, pesq_scale)
+        mode = evaluator._pesq_mode(rate, pesq_mode, pesq_scale, _CALLER)
         pesq_label = f"PESQ ({mode.upper()} {'MOS-LQO' if pesq_scale == 'lqo' else 'raw'})"
 
     def label_of(metric: str, label: str, unit: str) -> str:
@@ -1480,7 +1594,7 @@ def _run(tasks: List[Tuple[Any, ...]], workers: int) -> List[Dict[str, Any]]:
         # the workers read the variables as they import numpy, which they do
         # as the pool starts them
         with _worker_threads(workers), \
-                Workers(workers, 'score_dataset()', method='spawn') as pool:
+                Workers(workers, 'score_dataset', method='spawn') as pool:
             return list(tqdm(pool.imap(_score_item, tasks, chunk),
                              total=len(tasks), desc=desc))
     return [_score_item(task) for task in tqdm(tasks, desc=desc)]

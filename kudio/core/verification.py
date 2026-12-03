@@ -174,7 +174,6 @@ from __future__ import annotations
 import math
 import numbers
 import sys
-import warnings
 from fractions import Fraction
 from typing import NamedTuple, Optional, Tuple
 
@@ -199,13 +198,15 @@ class DetCurve(NamedTuple):
     ``inf``, rejects every trial (P_miss 1, P_fa 0); in between there is one
     point per distinct score. P_miss never falls and P_fa never rises from
     one point to the next.
+
+    :ivar thresholds: the thresholds, float64: every distinct score, then
+        ``inf``.
+    :ivar p_miss: share of target trials scored below each threshold.
+    :ivar p_fa: share of non-target trials scored at or above each threshold.
     """
 
-    #: the thresholds, float64: every distinct score, then ``inf``
     thresholds: np.ndarray
-    #: share of target trials scored below each threshold
     p_miss: np.ndarray
-    #: share of non-target trials scored at or above each threshold
     p_fa: np.ndarray
 
 
@@ -653,17 +654,26 @@ def min_dcf(scores, labels, *, p_target: float, c_miss: float = 1.0,
     :returns: the normalized minimum cost, 0 to 1. nan, with a warning, for
         a list without a target or without a non-target trial.
     """
-    weight_miss, weight_fa = _weights(p_target, c_miss, c_fa, 'min_dcf')
-    counts = _counted(scores, labels, 'min_dcf')
-    why = _unscorable(counts, 'min_dcf')
+    value, why = _min_dcf(scores, labels, p_target, c_miss, c_fa, 'min_dcf')
     if why is not None:
         warn(f"{why}; scored nan")
-        return float('nan')
+    return value
+
+
+def _min_dcf(scores, labels, p_target, c_miss, c_fa, name: str
+             ) -> Tuple[float, Optional[str]]:
+    """:func:`min_dcf`, and why it is nan instead of the warning, in the name
+    of *name*."""
+    weight_miss, weight_fa = _weights(p_target, c_miss, c_fa, name)
+    counts = _counted(scores, labels, name)
+    why = _unscorable(counts, name)
+    if why is not None:
+        return float('nan'), why
     # rates first: they are exactly 0 and 1 at the two ends, so the cheaper
     # end costs exactly C_Default and the result cannot round past 1
     cost = (weight_miss * (counts.misses / counts.targets)
             + weight_fa * (counts.false_alarms / counts.nontargets))
-    return float(np.min(cost)) / min(weight_miss, weight_fa)
+    return float(np.min(cost)) / min(weight_miss, weight_fa), None
 
 
 # --- calibration: the scores read as likelihood ratios ------------------------
@@ -671,6 +681,15 @@ def min_dcf(scores, labels, *, p_target: float, c_miss: float = 1.0,
 def _llr_lists(llrs, labels, name: str) -> Optional[Tuple[np.ndarray, np.ndarray]]:
     """``(target llrs, non-target llrs)``, or None after the warning for a
     list without one of the two."""
+    lists, why = _llr_split(llrs, labels, name)
+    if why is not None:
+        warn(f"{why}; scored nan")
+    return lists
+
+
+def _llr_split(llrs, labels, name: str
+               ) -> Tuple[Optional[Tuple[np.ndarray, np.ndarray]], Optional[str]]:
+    """:func:`_llr_lists`, and why there are none instead of the warning."""
     llrs = _scores(llrs, name, what='llrs')
     labels = _labels(labels, name)
     if llrs.size != labels.size:
@@ -680,9 +699,8 @@ def _llr_lists(llrs, labels, name: str) -> Optional[Tuple[np.ndarray, np.ndarray
     why = _unscorable(_Counts(np.zeros(0), np.zeros(0), np.zeros(0),
                               targets.size, nontargets.size), name)
     if why is not None:
-        warn(f"{why}; scored nan")
-        return None
-    return targets, nontargets
+        return None, why
+    return (targets, nontargets), None
 
 
 def cllr(llrs, labels) -> float:
@@ -811,7 +829,17 @@ def act_dcf(llrs, labels, *, p_target: float, c_miss: float = 1.0,
     themselves make, at the threshold Bayes' rule sets for the application.
     0 is perfect; 1 is no better than deciding without the scores.
 
+    >>> llrs = [6.1, 4.8, 7.3, 2.2, -6.5, -5.2, -7.9, 4.9]
+    >>> labels = [1, 1, 1, 1, 0, 0, 0, 0]
     >>> kudio.act_dcf(llrs, labels, p_target=0.01)                # doctest: +SKIP
+    25.0
+    >>> kudio.min_dcf(llrs, labels, p_target=0.01)                # doctest: +SKIP
+    0.5
+
+    At p_target 0.01 the threshold is ``log(99) = 4.6``: the target at 2.2 is
+    missed and the non-target at 4.9 accepted, and a false alarm costs 99
+    times a miss there. :func:`min_dcf` sets its own threshold, above 4.9:
+    two targets missed and no false alarm, 0.5.
 
     A trial is accepted when its LLR is at or above
     ``log(beta)``, ``beta = c_fa (1 - p_target) / (c_miss p_target)``, the
@@ -822,6 +850,7 @@ def act_dcf(llrs, labels, *, p_target: float, c_miss: float = 1.0,
     is what calibration costs at that operating point.
 
     :param llrs: natural-log likelihood ratios, as :func:`cllr`.
+    :param labels: as :func:`det_curve`.
     :param p_target: as :func:`min_dcf`; 0.01 and 0.005 in SRE 2016.
     :param c_miss: as :func:`min_dcf`.
     :param c_fa: as :func:`min_dcf`.
@@ -830,15 +859,25 @@ def act_dcf(llrs, labels, *, p_target: float, c_miss: float = 1.0,
         decide worse than the prior alone. nan, with a warning, for a list
         without a target or without a non-target trial.
     """
-    weight_miss, weight_fa = _weights(p_target, c_miss, c_fa, 'act_dcf')
-    lists = _llr_lists(llrs, labels, 'act_dcf')
-    if lists is None:
-        return float('nan')
+    value, why = _act_dcf(llrs, labels, p_target, c_miss, c_fa, 'act_dcf')
+    if why is not None:
+        warn(f"{why}; scored nan")
+    return value
+
+
+def _act_dcf(llrs, labels, p_target, c_miss, c_fa, name: str
+             ) -> Tuple[float, Optional[str]]:
+    """:func:`act_dcf`, and why it is nan instead of the warning, in the name
+    of *name*."""
+    weight_miss, weight_fa = _weights(p_target, c_miss, c_fa, name)
+    lists, why = _llr_split(llrs, labels, name)
+    if why is not None:
+        return float('nan'), why
     targets, nontargets = lists
     threshold = math.log(weight_fa / weight_miss)
     p_miss = np.count_nonzero(targets < threshold) / targets.size
     p_fa = np.count_nonzero(nontargets >= threshold) / nontargets.size
-    return (weight_miss * p_miss + weight_fa * p_fa) / min(weight_miss, weight_fa)
+    return (weight_miss * p_miss + weight_fa * p_fa) / min(weight_miss, weight_fa), None
 
 
 #: The two priors NIST's SRE 2016 and the SRE 2019 CTS challenge average
@@ -851,9 +890,15 @@ def c_primary(llrs, labels, *, minimum: bool = False) -> float:
     """NIST's primary cost of SRE 2016 and the SRE 2019 CTS challenge: the
     mean of :func:`act_dcf` at p_target 0.01 and 0.005, with unit costs.
 
+    >>> llrs = [6.1, 4.8, 7.3, 2.2, -6.5, -5.2, -7.9, 4.9]
+    >>> labels = [1, 1, 1, 1, 0, 0, 0, 0]
     >>> kudio.c_primary(llrs, labels)                             # doctest: +SKIP
-    >>> kudio.c_primary(scores, labels, minimum=True)             # doctest: +SKIP
+    12.75
+    >>> kudio.c_primary(llrs, labels, minimum=True)               # doctest: +SKIP
+    0.5
 
+    :param llrs: natural-log likelihood ratios, as :func:`cllr`.
+    :param labels: as :func:`det_curve`.
     :param minimum: average :func:`min_dcf` instead, the "minCprimary" that
         NIST's scoring script prints beside it.
     :returns: the mean of the two normalized costs. nan, with a warning, as
@@ -868,17 +913,15 @@ def c_primary(llrs, labels, *, minimum: bool = False) -> float:
     if not isinstance(minimum, (bool, np.bool_)):
         raise ValueError(f"c_primary(): minimum has to be True or False, got "
                          f"{minimum!r}")
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        measure = min_dcf if minimum else act_dcf
-        try:
-            costs = [measure(llrs, labels, p_target=p) for p in C_PRIMARY_PRIORS]
-        except ValueError as e:
-            text = str(e)
-            raise ValueError("c_primary(): " + text.split("(): ", 1)[-1]) from None
-    if caught:
-        # the two costs fail for one reason; say it once, by this name
-        text = str(caught[0].message)
-        warn("c_primary(): " + text.split("(): ", 1)[1] if "(): " in text else text)
-        return float('nan')
+    # the reason handed back rather than heard as a warning: listening with
+    # warnings.catch_warnings took another thread's warning for this list's
+    measure = _min_dcf if minimum else _act_dcf
+    costs = []
+    for p in C_PRIMARY_PRIORS:
+        value, why = measure(llrs, labels, p, 1.0, 1.0, 'c_primary')
+        if why is not None:
+            # the two costs fail for one reason; say it once
+            warn(f"{why}; scored nan")
+            return float('nan')
+        costs.append(value)
     return (costs[0] + costs[1]) / 2.0

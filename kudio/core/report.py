@@ -23,7 +23,7 @@ from typing import List, Tuple
 import numpy as np
 
 from kudio._numbers import count
-from kudio._samples import one_channel
+from kudio._samples import fits, one_channel
 from kudio.core._framing import frame_view as _frame
 from kudio.core._policy import sample_rate, warn
 from kudio.core.loudness import loudness
@@ -78,59 +78,85 @@ _BAND_LIMIT_MIN_SAMPLES = 2048
 
 @dataclass(frozen=True)
 class AudioReport:
-    """Reference-free measurements of one clip. See :func:`audio_report`."""
+    """Reference-free measurements of one clip. See :func:`audio_report`.
+
+    :param sr: the rate of the clip, in Hz.
+    :param duration: its length, in seconds.
+    :param peak_dbfs: dBFS of the loudest sample; ``-inf`` for digital silence.
+    :param rms_dbfs: dBFS of the RMS over the whole clip.
+    :param lufs: BS.1770 integrated loudness, or ``nan`` when the clip is too
+        short.
+    :param clipped_samples: samples inside a flat run pinned to full scale,
+        ``clip_run`` long or more (three unless :func:`audio_report` was told
+        otherwise).
+    :param clipped_ratio: ``clipped_samples`` over all the samples.
+    :param dc_offset: mean sample value; a healthy recording sits at zero.
+    :param silence_ratio: the share of the 30 ms frames, at a 15 ms hop, more
+        than 40 dB under the loud level (the 95th percentile of the frame
+        levels), or exact zeros.
+    :param noise_floor_dbfs: the 10th percentile of the frame levels, with the
+        DC offset taken out, in dBFS; ``-inf`` when a tenth of the frames or
+        more are digital silence.
+    :param estimated_snr_db: loud frames against quiet frames -- an estimate,
+        not a measurement.
+    :param bandwidth_hz: highest frequency still within 50 dB of the spectrum's
+        peak.
+    :param band_limited: the content stops at an edge with nothing but an empty
+        band above it, or is mirrored above one: upsampled, or through a narrow
+        codec.
+    :param non_finite_samples: samples that are NaN or inf; with any of these
+        the rest is meaningless.
+    :param source_rates: the rates the clip was very likely upsampled from,
+        when its band limit sits at the Nyquist frequency of a common rate:
+        one, or two neighbours 9% apart (11025 and 12000, 22050 and 24000,
+        44100 and 48000, 88200 and 96000) when resamplers put the edge where
+        either could have left it.
+    :param mirrored: the band limit is a mirror image of the band under it, as
+        linear interpolation leaves, rather than an edge.
+    :param band_edge_hz: where the content stops by the edge test: the last
+        frequency within 10 dB of the band under the edge, or the old Nyquist
+        frequency for a mirror image; nan with no band limit. ``bandwidth_hz``
+        reads a 1024-point spectrum 50 dB under its peak, and a resampler's
+        stopband or a line above the edge can carry it past the rate the file
+        is named after.
+    :param full_scale_samples: samples at or past 0.999 of full scale, each
+        counted whether or not it is part of a run: the other common way of
+        counting clipping.
+    :param sample_step: the step of the grid every sample sits on, as a
+        fraction of full scale (2/65536 for 16-bit audio); 0.0 when there is no
+        grid as coarse as 24 bits, as in float audio that has been processed.
+    :param grid_bits: how many bits that grid amounts to,
+        ``log2(2 / sample_step)``; nan with no grid. Not ENOB, which is read
+        from a sine's SINAD.
+    """
 
     sr: int
     duration: float
-    #: dBFS of the loudest sample; ``-inf`` for digital silence
     peak_dbfs: float
     rms_dbfs: float
-    #: BS.1770 integrated loudness, or ``nan`` when the clip is too short
     lufs: float
-    #: samples inside a flat run pinned to full scale, ``clip_run`` long or
-    #: more (three unless :func:`audio_report` was told otherwise)
     clipped_samples: int
     clipped_ratio: float
-    #: mean sample value; a healthy recording sits at zero
     dc_offset: float
     silence_ratio: float
     noise_floor_dbfs: float
-    #: loud frames against quiet frames -- an estimate, not a measurement
     estimated_snr_db: float
-    #: highest frequency still within 50 dB of the spectrum's peak
     bandwidth_hz: float
-    #: the content stops at an edge with nothing but an empty band above it,
-    #: or is mirrored above one: upsampled, or through a narrow codec
     band_limited: bool
-    #: samples that are NaN or inf; with any of these the rest is meaningless
     non_finite_samples: int = 0
-    #: the rates the clip was very likely upsampled from, when its band limit
-    #: sits at the Nyquist frequency of a common rate: one, or two neighbours
-    #: 9% apart (11025 and 12000, 22050 and 24000, 44100 and 48000, 88200 and
-    #: 96000) when resamplers put the edge where either could have left it
     source_rates: Tuple[int, ...] = ()
-    #: the band limit is a mirror image of the band under it, as linear
-    #: interpolation leaves, rather than an edge
     mirrored: bool = False
-    #: where the content stops by the edge test: the last frequency within
-    #: 10 dB of the band under the edge, or the old Nyquist frequency for a
-    #: mirror image; nan with no band limit. ``bandwidth_hz`` reads a 1024-point
-    #: spectrum 50 dB under its peak, and a resampler's stopband or a line
-    #: above the edge can carry it past the rate the file is named after.
     band_edge_hz: float = float('nan')
-    #: samples at or past 0.999 of full scale, each counted whether or not it
-    #: is part of a run: the other common way of counting clipping
     full_scale_samples: int = 0
-    #: the step of the grid every sample sits on, as a fraction of full scale
-    #: (2/65536 for 16-bit audio); 0.0 when there is no grid as coarse as 24
-    #: bits, as in float audio that has been processed
     sample_step: float = 0.0
-    #: how many bits that grid amounts to, ``log2(2 / sample_step)``; nan with
-    #: no grid. Not ENOB, which is read from a sine's SINAD
     grid_bits: float = float('nan')
 
     def problems(self) -> List[str]:
-        """The findings worth acting on, in plain words. Empty is good news."""
+        """The findings worth acting on, in plain words. Empty is good news.
+
+        :returns: one sentence per finding, the most serious first; a clip
+            with NaN or inf in it gets that one finding alone.
+        """
         found = []
         if self.non_finite_samples:
             # First, and on its own: every number in this report came out of
@@ -473,11 +499,6 @@ def audio_report(y: np.ndarray, sr: int, *, clip_run: int = _CLIP_RUN) -> AudioR
     Mono only -- mix down first if you have channels; the questions this
     answers are about the recording, not the mix.
 
-    >>> report = kudio.audio_report(y, sr)               # doctest: +SKIP
-    >>> for problem in report.problems():                # doctest: +SKIP
-    ...     print(problem)
-    content stops at 3844 Hz, although a 16000 Hz file holds up to 8000 Hz — ...
-
     A clip carrying NaN or inf is measured and counted rather than refused,
     with a warning that says how many: the count is the finding, reported first
     by :meth:`AudioReport.problems`. The peak, RMS and loudness come out nan; the noise floor, the SNR estimate
@@ -501,17 +522,33 @@ def audio_report(y: np.ndarray, sr: int, *, clip_run: int = _CLIP_RUN) -> AudioR
     however low the content stops; docs/validation.md has the resamplers it
     was tried on and the margins.
 
+    :param y: mono audio.
+    :param sr: its rate, in Hz.
+    :param clip_run: how many pinned samples in a row count as clipping.
+    :returns: an :class:`AudioReport`.
     :raises FeatureError: on a non-mono array, a non-positive rate, or a
         *clip_run* that is not a whole number of 1 or more.
+
+    >>> from scipy.signal import lfilter
+    >>> rng = np.random.default_rng(0)
+    >>> y = 0.05 * lfilter([1.0], [1.0, -1.3, 0.8], rng.standard_normal(16000))
+    >>> report = kudio.audio_report(y + 0.02, 16000)      # an offset of 0.02
+    >>> round(report.dc_offset, 3), round(float(report.peak_dbfs), 1), report.clipped_samples
+    (0.02, -5.5, 0)
+    >>> report.problems()[0].startswith('DC offset')
+    True
     """
     sr = sample_rate(sr, 'audio_report', FeatureError)
     clip_run = count(clip_run, 'clip_run', 'audio_report', FeatureError, ' of samples')
     y = one_channel(y, 'audio_report', FeatureError)
     y = np.ascontiguousarray(np.asarray(y, dtype=np.float64).squeeze())
     if y.ndim != 1:
-        raise FeatureError(f"audio_report() takes mono audio, got shape {y.shape}")
+        raise FeatureError(f"audio_report(): takes mono audio, got shape {y.shape}")
     if y.size == 0:
-        raise FeatureError("audio_report() got an empty waveform")
+        raise FeatureError("audio_report(): got an empty waveform")
+    # its RMS sums the squares of the whole clip, and its spectrum is of
+    # segments of 8192
+    fits(y, 'audio_report', FeatureError, power=min(y.size, 8192), squares=y.size)
 
     non_finite = int(np.count_nonzero(~np.isfinite(y)))
     if non_finite:

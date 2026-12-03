@@ -57,7 +57,8 @@ from typing import Any, Dict, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
-from kudio.core._policy import faint, sample_rate, scored_nan, signal, warn
+from kudio._paths import given_path
+from kudio.core._policy import called_as, faint, sample_rate, scored_nan, signal, warn
 from kudio.exceptions import DependencyError, FeatureError
 
 __all__ = ['DnsmosScore', 'dnsmos', 'dnsmos_p808', 'find_dnsmos_model']
@@ -107,15 +108,21 @@ _P808_MELS = 120
 
 @dataclass(frozen=True)
 class DnsmosScore:
-    """Three P.835 opinion scores, each on one of its 1-5 scales."""
+    """Three P.835 opinion scores, each on one of its 1-5 scales.
+    :func:`dnsmos` makes one.
 
-    #: quality of the speech signal alone
+    :param sig: quality of the speech signal alone.
+    :param bak: how unobtrusive the background is.
+    :param ovrl: overall quality.
+    :param segments: how many 9.01-second windows were averaged.
+
+    >>> print(kudio.DnsmosScore(sig=3.4, bak=4.3, ovrl=3.1, segments=2))
+    SIG 3.40 · BAK 4.30 · OVRL 3.10  (2 window(s))
+    """
+
     sig: float
-    #: how unobtrusive the background is
     bak: float
-    #: overall quality
     ovrl: float
-    #: how many 9.01-second windows were averaged
     segments: int
 
     def __str__(self) -> str:  # pragma: no cover - presentation only
@@ -123,7 +130,17 @@ class DnsmosScore:
                 f"OVRL {self.ovrl:.2f}  ({self.segments} window(s))")
 
     def summary(self) -> str:
-        """One line of plain words about what the numbers mean."""
+        """One line of plain words about what the numbers mean.
+
+        OVRL of 4 and up reads clean, 3 usable, 2 poor and below that bad; a
+        gap of more than 0.7 between SIG and BAK gets a note on which side
+        lost.
+
+        :returns: the line.
+
+        >>> kudio.DnsmosScore(sig=4.2, bak=4.5, ovrl=4.1, segments=1).summary()
+        'clean (OVRL 4.10)'
+        """
         if self.ovrl >= 4.0:
             verdict = "clean"
         elif self.ovrl >= 3.0:
@@ -151,12 +168,19 @@ def find_dnsmos_model(model_dir: Optional[PathLike] = None, *,
     share a file name, the one in a ``pDNSMOS`` folder comes last for
     ``'p835'`` and first for ``'personalized'``.
 
+    :param model_dir: a folder or the model file; ``None`` looks at
+        ``$KUDIO_DNSMOS_DIR`` alone.
     :param model: ``'p835'`` for ``sig_bak_ovr.onnx``, ``'personalized'`` for
         the one in ``pDNSMOS/``, ``'p808'`` for ``model_v8.onnx``.
+    :returns: the model file's path.
     :raises FeatureError: with instructions, when nothing is found. Being told
         where to get the model beats a FileNotFoundError on a path you did not
         choose.
+    :raises ValueError: for a *model* it does not know.
+
+    >>> kudio.find_dnsmos_model('DNS-Challenge/DNSMOS')       # doctest: +SKIP
     """
+    model_dir = given_path(model_dir, 'model_dir', 'find_dnsmos_model')
     if not isinstance(model, str) or model not in MODELS:
         raise ValueError(f"find_dnsmos_model(): model has to be one of "
                          f"{', '.join(map(repr, MODELS))}, got {model!r}")
@@ -281,6 +305,8 @@ def dnsmos(y: np.ndarray, sr: int, model_dir: Optional[PathLike] = None, *,
     the MOS scale, and the windows are averaged: map first, then average, as
     the script does, and with a quadratic the two orders differ.
 
+    :param y: mono audio, at any rate.
+    :param sr: its rate, in Hz.
     :param model_dir: folder (or file) holding the model. See
         :func:`find_dnsmos_model` for the search order.
     :param polyfit: map the network's raw outputs onto the MOS scale with
@@ -301,7 +327,11 @@ def dnsmos(y: np.ndarray, sr: int, model_dir: Optional[PathLike] = None, *,
     :raises FeatureError: when the model is not found, or the session's model
         takes a mel spectrogram, as the P.808 one does.
     :raises DependencyError: when onnxruntime is not installed.
+
+    >>> score = kudio.dnsmos(y, 16000, 'DNS-Challenge/DNSMOS')   # doctest: +SKIP
+    >>> score.summary()                                          # doctest: +SKIP
     """
+    model_dir = given_path(model_dir, 'model_dir', 'dnsmos')
     polyfit = _flag(polyfit, 'polyfit', 'dnsmos')
     personalized = _flag(personalized, 'personalized', 'dnsmos')
     y = _prepared(y, sr, 'dnsmos')
@@ -311,8 +341,9 @@ def dnsmos(y: np.ndarray, sr: int, model_dir: Optional[PathLike] = None, *,
 
     coefficients = dict(POLYFIT_PERSONALIZED if personalized else POLYFIT)
     if session is None:
-        model_path = find_dnsmos_model(
-            model_dir, model='personalized' if personalized else 'p835')
+        with called_as('dnsmos', 'find_dnsmos_model'):
+            model_path = find_dnsmos_model(
+                model_dir, model='personalized' if personalized else 'p835')
         coefficients, from_file = _load_polyfit(model_path, coefficients)
         if polyfit and not from_file and ("pDNSMOS" in model_path.parts) != personalized:
             if personalized:
@@ -441,6 +472,8 @@ def dnsmos_p808(y: np.ndarray, sr: int, model_dir: Optional[PathLike] = None, *,
     scores are averaged. The network's output is the score; dnsmos_local.py
     maps nothing for this model.
 
+    :param y: mono audio, at any rate.
+    :param sr: its rate, in Hz.
     :param model_dir: folder (or file) holding ``model_v8.onnx``. See
         :func:`find_dnsmos_model` for the search order.
     :param librosa: whose mel spectrogram the model is given. ``'0.8'`` is
@@ -460,7 +493,10 @@ def dnsmos_p808(y: np.ndarray, sr: int, model_dir: Optional[PathLike] = None, *,
     :raises FeatureError: when the model is not found, or the session's model
         takes the waveform, as the P.835 ones do.
     :raises DependencyError: when onnxruntime is not installed.
+
+    >>> kudio.dnsmos_p808(y, 16000, 'DNS-Challenge/DNSMOS')   # doctest: +SKIP
     """
+    model_dir = given_path(model_dir, 'model_dir', 'dnsmos_p808')
     if librosa not in ('0.8', '0.9'):
         raise ValueError(f"dnsmos_p808(): librosa has to be '0.8' or '0.9', got {librosa!r}")
     newer = librosa == '0.9'
@@ -468,7 +504,8 @@ def dnsmos_p808(y: np.ndarray, sr: int, model_dir: Optional[PathLike] = None, *,
     if y is None:
         return scored_nan('dnsmos_p808', "the clip is empty")
     if session is None:
-        session = _session(find_dnsmos_model(model_dir, model='p808'))
+        with called_as('dnsmos_p808', 'find_dnsmos_model'):
+            session = _session(find_dnsmos_model(model_dir, model='p808'))
     input_name = _input_name(session, 3, 'dnsmos_p808')
     scores = []
     for segment in _segments(y, MODEL_SR):

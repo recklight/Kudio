@@ -487,7 +487,7 @@ _SIIB_VARIANTS = (
     "to 1.6 on kudio's test speech at 8 and 20 kHz. The frames scored are those "
     "within 40 dB of the reference's loud end, which a DC offset moves, "
     "since nothing takes it out. More speech scores more: the authors "
-    "advise 20 s or more, and under 5.45 s of speech is nan.")
+    "advise 20 s or more, and under 5.4626 s of speech is nan.")
 _DET_SECTION = 'eer-minimum-dcf-and-the-det-curve'
 _CALIBRATION_SECTION = 'calibration-c_llr-min-c_llr-the-actual-dcf-and-c_primary'
 _DIARIZATION_SECTION = 'diarization-der-jer-and-the-detection-error-rate'
@@ -689,20 +689,21 @@ def _build() -> Dict[str, MetricInfo]:
         _metric('loudness', 'Loudness', None, (None, None), 'LUFS',
                 "block_size: 400 ms is the standard's, and anything else is no "
                 "longer a BS.1770 measurement.",
-                ('itur2015bs1770',)),
+                ('itur2015bs1770',), section='loudness'),
         _metric('loudness_range', 'LRA', None, (0.0, None), 'LU',
                 "None; EBU Tech 3342's gates, -70 LUFS and 20 LU under the "
                 "power mean, on the short-term loudness.",
                 ('ebu2023tech3342', 'itur2015bs1770')),
         _metric('true_peak', 'True peak', None, (None, None), 'dBTP',
                 "oversample: by default whatever brings the rate to at least "
-                "192 kHz, as the standard asks.",
+                "192 kHz, as the standard asks, but 48 times up at most, so a rate "
+                "under 4 kHz falls short of it; given, 1 to 48.",
                 ('itur2015bs1770',)),
         _metric('rt60', 'T30', None, (0.0, None), 's',
                 "T30 by convention (Reverberation.seconds); T20 and EDT from "
                 "other ranges of the same decay, and C50, C80 and DRR in dB. "
-                "Measured over the whole band it is given, where ISO 3382-1 "
-                "measures octave or one-third-octave bands.",
+                "band: the whole band it is given by default, or (low, high) in "
+                "Hz, as ISO 3382-1 measures octave or one-third-octave bands.",
                 ('schroeder1965decay', 'iso2009acoustics'), field='t30'),
         # --- recognizers
         _metric('wer', 'WER', 'lower', (0.0, None), '',
@@ -797,7 +798,7 @@ def metric_info(name: str) -> MetricInfo:
     """The :class:`MetricInfo` of *name*, a name :func:`kudio.score` takes or
     the name of a metric function.
 
-    >>> kudio.metric_info('csii_high').field                # doctest: +SKIP
+    >>> kudio.metric_info('csii_high').field
     'high'
 
     :raises ValueError: for a name that is not in :data:`METRIC_INFO`.

@@ -202,7 +202,7 @@ _SPECS: Mapping[str, _Spec] = MappingProxyType({
     'loudness': _Spec(rate=True, pair=False, takes=('block_size',)),
     'loudness_range': _Spec(rate=True, pair=False),
     'true_peak': _Spec(rate=True, pair=False, takes=('oversample',)),
-    'rt60': _Spec(rate=True, pair=False),
+    'rt60': _Spec(rate=True, pair=False, takes=('band',)),
     # recognizers
     'wer': _Spec(rate=False, pair=False),
     'cer': _Spec(rate=False, pair=False, takes=('spaces',)),
@@ -353,7 +353,7 @@ def _pesq_variant(name: str, sr, mode, scale) -> str:
     """The bandwidth *mode* runs at, as :func:`kudio.pesq` resolves it."""
     from kudio.core.evaluator import _pesq_mode
     try:
-        return _pesq_mode(sr, mode, scale)
+        return _pesq_mode(sr, mode, scale, name)
     except ValueError as e:
         raise _reworded(name, e) from None
 
@@ -511,9 +511,9 @@ def _dnsmos_p808(o, sr, name) -> _Run:
 
 
 def _true_peak(o, sr, name) -> _Run:
-    from kudio.core.loudness import _TRUE_PEAK_SR
-    factor = max(1, int(math.ceil(_TRUE_PEAK_SR / sr))) if o['oversample'] is None else \
-        _count(o, 'oversample', name, 1)
+    from kudio.core.loudness import _MOST_OVERSAMPLE, _TRUE_PEAK_SR
+    factor = min(_MOST_OVERSAMPLE, max(1, int(math.ceil(_TRUE_PEAK_SR / sr)))) \
+        if o['oversample'] is None else _count(o, 'oversample', name, 1, _MOST_OVERSAMPLE)
     return _Run((('oversample', factor),))
 
 
@@ -536,6 +536,21 @@ def _threshold(o, sr, name) -> _Run:
     return _Run((('threshold', _number(o, 'threshold', name, 0.0, 1.0, low_open=True)),))
 
 
+def _band(o, sr, name) -> _Run:
+    """rt60's band, written as ``low~high`` when one is given; the whole band
+    writes nothing, as it always has."""
+    band = o['band']
+    if band is None:
+        return _Run()
+    try:
+        low, high = band
+    except (TypeError, ValueError):
+        raise _refuse(name, f"band is a (low, high) pair in Hz, got {band!r}") from None
+    low = _number({'band': low}, 'band', name, 0.0, low_open=True)
+    high = _number({'band': high}, 'band', name, low, low_open=True)
+    return _Run((('band', f"{low:g}~{high:g}"),))
+
+
 #: how each metric with settings resolves them: (options, rate, name) -> _Run
 _RESOLVE: Mapping[str, Callable[[Dict[str, Any], Any, str], _Run]] = MappingProxyType({
     'segmental_snr': _segmental_snr,
@@ -550,6 +565,7 @@ _RESOLVE: Mapping[str, Callable[[Dict[str, Any], Any, str], _Run]] = MappingProx
     'loudness': lambda o, sr, name: _Run(
         (('block_size', _number(o, 'block_size', name, 0.0, low_open=True)),)),
     'true_peak': _true_peak,
+    'rt60': _band,
     'cer': lambda o, sr, name: _Run((('spaces', _flag(o, 'spaces', name)),)),
     'eer': _eer,
     'min_dcf': _dcf,
@@ -920,7 +936,7 @@ def parse_signature(text: str) -> Dict[str, Union[str, Dict[str, str]]]:
     """A signature read back: ``{field: value}`` in the order written.
 
     >>> text = 'kudio:5.0.0|sr:16000|pesq:mode=wb,scale=lqo|stoi'
-    >>> kudio.parse_signature(text)                          # doctest: +SKIP
+    >>> kudio.parse_signature(text)
     {'kudio': '5.0.0', 'sr': '16000', 'pesq': {'mode': 'wb', 'scale': 'lqo'}, 'stoi': {}}
 
     A field with settings is a dict of them, a field with one value is that

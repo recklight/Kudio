@@ -97,7 +97,8 @@ class Workers:
     """*n* processes, to be used in a ``with``; :attr:`n` is how many there are, which
     :func:`most` may make fewer.
 
-    :param who: what starts the message of an error, ``map_waves()``.
+    :param who: the function called, which starts the message of an error:
+        ``map_waves``.
     :param error: what is raised when a process dies.
     :param method: how the processes are started; Python's own way if not given.
     """
@@ -202,6 +203,6 @@ class Workers:
         over = ("as it started" if k is None else f"{at} item {k + 1} of {n}" if chunk == 1 else
                 f"{at} items {k * chunk + 1} to {min(n, (k + 1) * chunk)} of {n}")
         raise self.error(
-            f"{self.who}: a worker process died (exit code {worker.process.exitcode}) {over}. One "
-            f"that was killed for want of memory dies like that; so does every one of a script "
+            f"{self.who}(): a worker process died (exit code {worker.process.exitcode}) {over}. "
+            f"One that was killed for want of memory dies like that; so does every one of a script "
             f"whose top level is not behind if __name__ == '__main__':")

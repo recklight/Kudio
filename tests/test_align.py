@@ -235,3 +235,37 @@ def test_a_negative_bound_is_refused():
     clean = make_speech()
     with pytest.raises(FeatureError, match="max_seconds"):
         kudio.find_delay(clean, clean, SR, max_seconds=-1.0)
+
+
+def _resonant_bursts(seconds: float) -> np.ndarray:
+    """Noise through three resonances under a 1.5 Hz half-wave envelope: it
+    does not repeat, so only the lag it was cut at matches an excerpt."""
+    from scipy.signal import lfilter
+    t = np.arange(int(seconds * SR)) / SR
+    poles = 0.97 * np.exp(2j * np.pi * np.array([500, 1500, 2500]) / SR)
+    a = np.poly(np.concatenate([poles, poles.conj()])).real
+    x = np.clip(np.sin(2 * np.pi * 1.5 * t), 0, None) * lfilter(
+        [1.0], a, np.random.default_rng(1).standard_normal(len(t)))
+    return (0.2 * x / np.max(np.abs(x))).astype(np.float32)
+
+
+def test_a_short_excerpt_is_warned_about():
+    """10 ms from the start of 3 s was put 45649 samples away, with nothing
+    said: the lag is the raw peak, which a loud passage wins."""
+    ref = _resonant_bursts(3.0)
+    with pytest.warns(UserWarning, match=r"^find_delay\(\): deg is 0\.01 s against 3 s of ref, "
+                                         r"and under 3 s") as said:
+        found = kudio.find_delay(ref, ref[:160], SR)
+    assert found.delay != 0 and len(said) == 1
+    with pytest.warns(UserWarning, match=r"^find_delay\(\): ref is 0\.1 s against 3 s of deg"):
+        kudio.find_delay(ref[:1600], ref, SR)
+
+
+def test_a_pair_of_one_length_or_a_long_excerpt_is_not():
+    import warnings
+    ref = _resonant_bursts(8.0)
+    late = np.concatenate([np.zeros(400, np.float32), ref[:SR - 400]])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert kudio.find_delay(ref[:SR], late, SR).delay == 400
+        assert kudio.find_delay(ref, ref[SR:4 * SR], SR).delay == -SR

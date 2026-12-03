@@ -434,6 +434,8 @@ def main():
                         help="a copy of snreval's Alpha0.400000.txt, to check the values "
                              "written out here against")
     args = parser.parse_args()
+    if args.table and not Path(args.table).is_file():
+        parser.error(f"--table: {args.table} is not a file")
     start = time.perf_counter()
     import scipy
     print(f"kudio {kudio.__version__} from {Path(kudio.__file__).parent}; numpy "
@@ -464,4 +466,5 @@ def print_table():
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    from _exit import run
+    run(main)

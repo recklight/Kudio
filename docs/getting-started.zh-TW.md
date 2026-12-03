@@ -141,7 +141,7 @@ print(kudio.audio_info("denoised.wav"))
 denoised.wav: 4.500s, 16000 Hz, 1ch, PCM_16, peak 0.3796
 ```
 
-[`save_wave`][kudio.core.io.save_wave] 預設寫 16 位元 PCM，`subtype=` 可以改；整數格式
+[`save_wave`][kudio.core.io.save_wave] 預設寫 16 位元 PCM，`subtype=` 可以改（`.ogg` 和 `.mp3` 裝不了 PCM，各寫 Vorbis 和 MP3）；整數格式
 會把超過 ±1.0 的部分削掉，NaN 或 inf 則直接拒絕。在 shell 裡，這一段就是
 `kudio report noisy.wav` 和 `kudio enhance noisy.wav denoised.wav`（[命令列](cli.md)）。
 
@@ -160,26 +160,75 @@ kudio 自己的例外都繼承 [`KudioError`][kudio.exceptions.KudioError]：
 `KudioError` 以外的情況：
 
 - 參數檢查丟 `ValueError` 或 `TypeError`：不認得的指標、給指標的立體聲對、取樣率 0。
-  輸入不存在是 `FileNotFoundError`。
+- 輸入不存在時，丟什麼要看是誰在讀。讀音訊的函式，例如
+  [`file_load`][kudio.core.io.file_load]、[`audio_info`][kudio.core.io.audio_info]、
+  [`convert_folder`][kudio.core.io.convert_folder]，丟 `AudioIOError`；
+  [`load_wave`][kudio.core.io.load_wave] 和 [`score_dataset`][kudio.core.dataset_score.score_dataset]
+  丟 `ValueError`；讀文字檔的 [`load_labels`][kudio.core.dataset.load_labels]、
+  [`load_manifest`][kudio.core.dataset.load_manifest]、[`load_rttm`][kudio.core.diarization.load_rttm]、
+  `Standardizer.load`，以及 [`Synthesizer`][kudio.core.synth.Synthesizer]，丟 `FileNotFoundError`；
+  [`LoadAudio`][kudio.core.io.LoadAudio] 丟 `NotADirectoryError`。
+- 路徑可以是 `str` 或任何 `os.PathLike`，`pathlib.Path`、`os.scandir` 的項目都行；路徑的清單或
+  tuple 裡也可以放這些。整數放在路徑的位置，一律是 `TypeError`，訊息寫出函式和它要的東西：
+  `load_manifest(): path is a path, a str or os.PathLike, got int 3`。`open()` 會把整數當成檔案
+  描述元，不擋的話會讀到你開著的另一個檔。其他型別完全不對的參數，例如把 `None` 當路徑，可能在
+  kudio 檢查之前就在 Python 本身出錯：`load_manifest(None)` 丟的是 Python 自己的 `TypeError:
+  expected str, bytes or os.PathLike object, not NoneType`，前面沒有函式名稱。
 - 每個指標都會拒絕 NaN、inf 和 int64 樣本，丟出以指標名稱開頭的 `ValueError`；沒有東西
   可算時，例如空的一對或靜音的參考訊號，給 nan 並發一次 `UserWarning`。
+- 樣本遠超過 ±1、大到計算放不下時會被拒絕：用 float32 計算或傳回 float32 的函式，超過 3.4e38
+  就拒絕；要把樣本平方的，平方或平方和放不進它的型別（float32 或 float64）就拒絕。訊息寫出樣本到多大、哪一步放不下：
+  `f0(): the samples go as high as 1e+39, and float32, which it works in, holds 3.4e+38 at most;
+  audio runs from -1 to 1`。例外是 `FeatureError`，`resample` 丟 `ValueError`，`save_wave` 丟
+  `AudioIOError`。float32 的片段乘上增益後會超過 3.4e38 的，也一樣拒絕。平方 float64 放不下的
+  一對，度量不是照滿刻度時一樣評分，就是給 nan，並警告它太大聲、平方放不下。
+- 記憶體不夠一律是 Python 自己的 `MemoryError`：kudio 不把它說成檔案讀不了，`convert_folder`、
+  `enhance_folder`、`score_dataset`、`compare_enhancers` 也不把它記成某一項的失敗。
 - 緩衝區等超過 `timeout=` 時丟 `TimeoutError`。
 - [`play_audio`][kudio.core.stream.play_audio] 播不了時不丟例外，而是傳回一段說明；播成功
-  傳回 `None`。
+  傳回 `None`；把數字放在聲音的位置仍是 `TypeError`。
+
+訊息怎麼寫有兩條規則。檢查參數和數值的訊息，以你呼叫的函式名稱開頭，檢查寫在它內部呼叫的
+函式裡也一樣：`save_wave(): sr must be a positive whole rate, got 0`。檔案找不到、讀不了、
+寫不了的訊息，寫明是哪一個檔和原因：`Could not load audio file: take.wav (no such file)`，
+例外是 `AudioIOError`、`FileNotFoundError` 這類。文字檔也是同樣的說法，包括標籤軌、manifest、
+RTTM、`Standardizer` 的檔、設定檔和逐筆分數：`Could not write label file: x.json (it is a folder,
+not a file)`，例外是 `IsADirectoryError`，沒有寫入權限時是 `PermissionError`。`DeviceError`
+寫明是哪個裝置、為什麼失敗。
 
 ## 警告與記錄 {#warnings-and-logging}
 
 `UserWarning` 表示音訊或結果本身有問題：檔案裡有 NaN、片段被推過滿刻度、兩個訊號被裁到
 相同長度。不開 logging 也看得到。記錄裡是例行的事，寫在 `kudio` 底下的 logger，程式
 沒設定 `logging` 之前什麼都不會印出來；`logging.basicConfig(level=logging.WARNING)`
-之後，向 [`check_file`][kudio.core.io.check_file] 要一個已被佔用的檔名，會記下
-`WARNING:kudio.core.io:Existing file will be overwritten: noisy.wav`。
+之後，以 `rename=False` 向 [`check_file`][kudio.core.io.check_file] 要一個已被佔用的檔名，會記下
+`WARNING:kudio.core.io:Existing file will be overwritten: noisy.wav`。預設則是換一個沒被佔用的
+名字給你，並在 `INFO` 記一筆。
 
 `kudio` 指令的記錄等級是 `INFO`，加 `-v` 是 `DEBUG`。`TQDM_DISABLE=1` 會關掉批次工具的
 進度條（tqdm 4.66 以上）。
 
-刻意不出聲的地方：整數格式會削掉超過 ±1.0 的部分，混音可能過熱時請寫
-`subtype="FLOAT"`；[`pesq`][kudio.core.evaluator.pesq] 在 16 kHz 預設給寬頻 MOS-LQO，
+刻意不出聲的地方：[`pesq`][kudio.core.evaluator.pesq] 在 16 kHz 預設給寬頻 MOS-LQO，
 `mode=` 和 `scale=` 可以改；所有用到亂數的地方都收 `seed=`，預設 `None`，每次執行重新抽。
+
+## 執行緒 {#threads}
+
+多個執行緒同時呼叫時，各自的結果和警告互不影響：一次呼叫的警告送到發出這次呼叫的執行緒，
+[`score_dataset`][kudio.core.dataset_score.score_dataset] 的 notes 只收它這次呼叫裡 kudio 自己的
+警告，不收別的執行緒或別的套件的。不能讓兩個執行緒同時用的：
+
+- 有狀態的同一個物件：`Synthesizer`、`AudioDataManager`、`Standardizer`、`StreamEnhancer`、
+  `AudioEvaluate`、`NoiseTracker` 或 `DecisionDirected`。每個執行緒用自己的一個。`AudioBuffer`
+  自己有鎖；`StreamRecorder` 讀音量的方法在任何執行緒都能呼叫（[即時音訊](guide/live-audio.md)）。
+- `kudio.cli.main()`：它會改整個行程的警告設定、`kudio` logger 的 handler 和等級，以及標準輸出的
+  編碼處理。它是一個行程的入口；在別的程式的執行緒裡呼叫，這些設定會改到所有人。
+- `jobs` 大於 1 的 `score_dataset`：它在啟動子行程時會暫時設定 BLAS 執行緒數的環境變數
+  （`OMP_NUM_THREADS` 這類）。兩個這樣的呼叫同時跑，子行程可能拿到對方的值，影響的是速度，
+  不是分數。
+- `kudio.util.visual`：它用 matplotlib 的 pyplot 畫圖，pyplot 不是設計給多執行緒用的。
+
+在 kudio 呼叫裡另開的執行緒（例如你傳進去的 callback 開的），一開始沒有那次呼叫的 context，
+所以它裡面的警告不會進那次呼叫的 notes；kudio 自己的平行處理用的是子行程。另外，同一行程式碼
+發出的警告，Python 預設在整個行程只顯示一次，不管是哪個執行緒發的。
 
 [使用指南](guide/index.md)依工作挑頁面，[API 參考](reference/index.md)有每個參數。

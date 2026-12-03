@@ -285,13 +285,22 @@ class CsiiScore(NamedTuple):
     RMS of the whole: ``high`` takes the frames at or above it, ``mid`` those
     0 to 10 dB under it and ``low`` everything further down, pauses and
     digital silence included. Each value is the mean over its own frames.
+
+    :ivar high: frames at or above the reference's overall RMS.
+    :ivar mid: frames 0 to 10 dB under it.
+    :ivar low: frames more than 10 dB under it.
+
+    >>> from scipy.signal import lfilter
+    >>> rng = np.random.default_rng(0)
+    >>> loud_then_quiet = np.r_[np.ones(8000), np.full(8000, 0.02)]
+    >>> ref = loud_then_quiet * lfilter([1.0], [1.0, -1.3, 0.8], rng.standard_normal(16000)) / 20
+    >>> score = kudio.csii(ref, ref + 0.002 * rng.standard_normal(16000), 16000)
+    >>> score.high > score.low
+    True
     """
 
-    #: frames at or above the reference's overall RMS
     high: float
-    #: frames 0 to 10 dB under it
     mid: float
-    #: frames more than 10 dB under it
     low: float
 
 

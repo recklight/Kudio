@@ -8,6 +8,7 @@ test_metric_input.py.
 """
 import importlib
 import inspect
+import os
 import pathlib
 import pkgutil
 import re
@@ -228,7 +229,7 @@ MONO = {
     'tonal_lines': lambda y: [line.hz for line in kudio.tonal_lines(y, SR).lines],
     'audio_report': lambda y: vars(kudio.audio_report(y, SR)),
     'apply_rir': lambda y: kudio.apply_rir(y, IR),
-    'apply_rir(ir)': lambda y: kudio.apply_rir(Y, y[..., :800] if y.shape[0] == 1 else y[:800]),
+    'apply_rir(ir)': lambda y: kudio.apply_rir(Y, _room_of(y)),
     'schroeder_curve': kudio.schroeder_curve,
     'rt60': lambda y: kudio.rt60(y, SR).summary(),
     'find_delay(ref)': lambda y: vars(kudio.find_delay(y, Y[100:], SR)),
@@ -393,7 +394,7 @@ def test_what_is_taken_for_channels_first():
         assert channels_last(np.zeros(shape), 'f').shape == shape
     # a number, three axes and no channel are no clip
     for shape in ((), (2, 3, 4), (5, 0)):
-        with pytest.raises(ValueError, match=r"f\(\) takes \(frames,\) or \(frames, channels\)"):
+        with pytest.raises(ValueError, match=r"f\(\): takes \(frames,\) or \(frames, channels\)"):
             channels_last(np.zeros(shape), 'f')
     for shape in ((1, 1), (1, 2), (1, 16000), (1, 0)):
         assert channels_last(np.zeros(shape), 'f').shape == (shape[1],)
@@ -453,7 +454,8 @@ def test_a_file_with_fewer_frames_than_channels_keeps_them(tmp_path, shape):
         assert result.failed == []
         assert sf.read(str(out / "a.wav"))[0] == pytest.approx(expected, abs=1 / 32768)
     result = kudio.convert_folder(tmp_path / "in", tmp_path / "lufs", mono=False, lufs=-23.0)
-    assert "loudness() " in result.failed[0][1] and "channels first" not in result.failed[0][1]
+    said = result.failed[0][1]
+    assert "normalize_lufs(): " in said and "channels first" not in said
 
 
 @pytest.mark.parametrize("shape", TINY, ids=repr)
@@ -509,6 +511,15 @@ def test_every_other_integer_is_read_on_its_own_scale():
         limits = np.iinfo(kind)
         ends = as_float(np.array([limits.min, limits.max], dtype=kind))
         assert ends[0] == -1.0 and 0.99 < ends[1] < 1.0
+
+
+def _room_of(y):
+    """800 samples of *y* from inside the tone, as an impulse response. The
+    hiss in front of it is all 128 as 8-bit samples, a room of zeros, which
+    apply_rir refuses; channels first is passed on whole, to be refused."""
+    if y.ndim == 2 and y.shape[0] == 1:
+        return y[:, 4800:5600]
+    return y[4800:5600] if len(y) > 2 else y
 
 
 def _u8(y):
@@ -616,3 +627,634 @@ def test_a_seam_joins_two_types_at_the_level_each_was_recorded_at(first, second,
         scale = {'int16': 32768.0, 'int32': 2.0 ** 31, 'uint8': 128.0}.get(first, 1.0)
         heard = (joined.astype(np.float64) - (128 if first == 'uint8' else 0)) / scale
         _assert_close(heard, plain, abs=2 / 128)
+
+
+def _refusal_of(call):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            call()
+        except (ValueError, TypeError, TimeoutError, kudio.KudioError) as e:
+            return str(e)
+    raise AssertionError("it was taken")
+
+
+def _two_rates(folder):
+    sf.write(str(folder / "a.wav"), Y, SR)
+    sf.write(str(folder / "b.wav"), Y, 22050)
+    return folder
+
+
+STEREO = np.stack([Y, Y], axis=1)
+#: each refusal and the function its message names, the one that was called
+NAMED_BY_THE_CALL = {
+    'normalize': lambda d: kudio.normalize(Y, 0.0),
+    'normalize_db': lambda d: kudio.normalize_db(Y, 6.0),
+    'normalize_db of a clip with NaN in it': (
+        'normalize_db', lambda d: kudio.normalize_db(np.r_[Y, np.nan], -1.0)),
+    'split_pairs': lambda d: kudio.split_pairs(
+        [kudio.Pair(noisy=f"n{i}.wav", clean=f"c{i}.wav") for i in range(4)], 1.5),
+    'load_waves': lambda d: kudio.load_waves(_two_rates(d), std_len=True),
+    'load_waves of an empty folder': ('load_waves', lambda d: kudio.load_waves(d, std_len=True)),
+    'Synthesizer.syn': lambda d: kudio.Synthesizer(
+        _two_rates(d), d, out_path=d / "o", snr_ratio=(5,)).syn(mode="bogus"),
+    'STFT.forward': lambda d: kudio.STFT().forward(STEREO),
+    'STFT.inverse': lambda d: kudio.STFT().inverse(Y, np.zeros((3, 257))),
+    'speech_ratio': lambda d: kudio.speech_ratio(STEREO, SR),
+    'vad_trim': lambda d: kudio.vad_trim(STEREO, SR),
+    'vad_split': lambda d: kudio.vad_split(Y, SR, hop=-1.0),
+    'vad_frames': lambda d: kudio.vad_frames(Y, SR, threshold=3.0),
+    'fade': lambda d: kudio.fade(Y[:1], SR),
+    'fade of an unknown shape': ('fade', lambda d: kudio.fade(Y, SR, 0.0, 0.0, shape='sine')),
+    'fade_in': lambda d: kudio.fade_in(Y[:1], SR),
+    # what a function that does the work for another one refuses, in the name
+    # of the one that was called
+    'spectral_enhance window': ('spectral_enhance',
+                                lambda d: kudio.spectral_enhance(Y, SR, window='bogus')),
+    'spectral_enhance hop': ('spectral_enhance',
+                             lambda d: kudio.spectral_enhance(Y, SR, hop_length=-3)),
+    'align rate': ('align', lambda d: kudio.align(Y, Y, 0)),
+    'align empty': ('align', lambda d: kudio.align(Y, Y[:0], SR)),
+    'telephone NaN': ('telephone', lambda d: kudio.telephone(np.r_[Y, np.nan], SR)),
+    'apply_channel NaN': ('apply_channel',
+                          lambda d: kudio.apply_channel(np.r_[Y, np.nan], SR, 'telephone')),
+    'band_filter NaN': ('band_filter', lambda d: kudio.band_filter(np.r_[Y, np.nan], SR, 300)),
+    'band_filter rate': ('band_filter', lambda d: kudio.band_filter(Y, 0, 300)),
+    'normalize_lufs short': ('normalize_lufs', lambda d: kudio.normalize_lufs(Y[:3200], SR)),
+    'match_loudness short': ('match_loudness',
+                             lambda d: kudio.match_loudness(Y[:3200], Y, SR)),
+    'dnsmos without the model': ('dnsmos', lambda d: kudio.dnsmos(Y, SR, model_dir=d)),
+    # and what had no name at all
+    'resample rate': ('resample', lambda d: kudio.resample(Y, 0, 16000)),
+    'save_wave rate': ('save_wave', lambda d: kudio.save_wave(d / 'a.wav', Y, 0)),
+    'audio_info rate': ('audio_info', lambda d: kudio.audio_info(Y, sr=0)),
+    'highpass cutoff': ('highpass', lambda d: kudio.highpass(Y, SR, cutoff=8000)),
+    'highpass short': ('highpass', lambda d: kudio.highpass(Y[:1], SR)),
+    'spectral_enhance short': ('spectral_enhance', lambda d: kudio.spectral_enhance(Y[:10], SR)),
+    'spectral_enhance method': ('spectral_enhance',
+                                lambda d: kudio.spectral_enhance(Y, SR, 'bogus')),
+    'spectral_enhance noise': ('spectral_enhance',
+                               lambda d: kudio.spectral_enhance(Y, SR, noise='bogus')),
+    'spectral_enhance keyword': ('spectral_enhance',
+                                 lambda d: kudio.spectral_enhance(Y, SR, bogus=1)),
+    'f0 range': ('f0', lambda d: kudio.f0(Y, SR, fmin=400, fmax=100)),
+    'add_noise_snr no noise': ('add_noise_snr', lambda d: kudio.add_noise_snr(Y, Y[:0], 10)),
+    'add_noise_snr flat noise': ('add_noise_snr',
+                                 lambda d: kudio.add_noise_snr(Y, np.zeros(100), 10)),
+    'channel_spec': ('channel_spec', lambda d: kudio.channel_spec('bogus')),
+    'estimate_noise_psd': ('estimate_noise_psd',
+                           lambda d: kudio.estimate_noise_psd(np.ones((10, 5)), 'bogus')),
+    'stack_context': ('stack_context', lambda d: kudio.stack_context(np.ones(10), 2)),
+    'Synthesizer snr': ('Synthesizer', lambda d: kudio.Synthesizer(
+        _two_rates(d), d, out_path=d / "o", snr_ratio=(5000,))),
+    'score stoi': ('score', lambda d: kudio.score(Y, Y, 16000.5, ['stoi'])),
+    'score is': ('score', lambda d: kudio.score(Y, OTHER, 44100, ['is'])),
+    'score ncm': ('score', lambda d: kudio.score(Y, OTHER, 44100, ['ncm'])),
+    'score siib': ('score', lambda d: kudio.score(Y, OTHER, 16000.5, ['siib'])),
+    'compare_enhancers length': ('compare_enhancers', lambda d: kudio.compare_enhancers(
+        Y, SR, ['wiener'], reference=Y[:4000])),
+    'AudioEvaluate pesq_mode': ('AudioEvaluate', lambda d: kudio.AudioEvaluate(
+        [d / 'a.wav'], [d / 'a.wav'], pesq_mode='xx')),
+    'FetchBuffer': ('FetchBuffer', lambda d: kudio.FetchBuffer('not a buffer')),
+    'convert_folder peak and lufs': ('convert_folder', lambda d: kudio.convert_folder(
+        _two_rates(d), d / 'o', peak=0.9, lufs=-23)),
+    'convert_folder on_error': ('convert_folder', lambda d: kudio.convert_folder(
+        _two_rates(d), d / 'o', on_error='ignore')),
+    'convert_folder root': ('convert_folder', lambda d: (
+        (d / 'elsewhere').mkdir(), (d / 'in').mkdir(), _two_rates(d / 'in'),
+        kudio.convert_folder(d / 'in', d / 'o', root=d / 'elsewhere'))),
+    'Synthesizer root': ('Synthesizer', lambda d: (
+        (d / 'elsewhere').mkdir(), (d / 'in').mkdir(), _two_rates(d / 'in'),
+        kudio.Synthesizer(d / 'in', d / 'in', out_path=d / 'o', snr_ratio=(5,),
+                          root=d / 'elsewhere'))),
+    'rir drr_db': ('rir', lambda d: kudio.rir(SR, 0.5, drr_db=-200, seed=0)),
+    'f0 frame': ('f0', lambda d: kudio.f0(Y, SR, frame_length=256, fmin=65)),
+    'load_labels row': ('load_labels', lambda d: (
+        (d / "l.json").write_text('[1]'), kudio.load_labels(d / "l.json"))),
+    'load_labels line': ('load_labels', lambda d: (
+        (d / "l.txt").write_text("one\ttwo\tx\n"), kudio.load_labels(d / "l.txt"))),
+    'save_labels format': ('save_labels', lambda d: kudio.save_labels(d / "l.json", [],
+                                                                  fmt='bogus')),
+    # a window there is not, when the object is made
+    'SpectrogramStream window': ('SpectrogramStream',
+                                 lambda d: kudio.SpectrogramStream(SR, window='bogus')),
+    'StreamEnhancer window': ('StreamEnhancer',
+                              lambda d: kudio.StreamEnhancer(SR, window='bogus')),
+    # those that named none, or a function inside the one called
+    'f0 stereo': ('f0', lambda d: kudio.f0(STEREO, SR)),
+    'SpectrogramStream.push stereo': ('SpectrogramStream.push',
+                                      lambda d: kudio.SpectrogramStream(SR).push(STEREO)),
+    'StreamEnhancer specsub': ('StreamEnhancer', lambda d: kudio.StreamEnhancer(SR, 'specsub')),
+    'StreamEnhancer.process stereo': ('StreamEnhancer.process',
+                                      lambda d: kudio.StreamEnhancer(SR).process(STEREO)),
+    'spectral_enhance omlsa q': ('spectral_enhance',
+                                 lambda d: kudio.spectral_enhance(Y, SR, 'omlsa', q=2)),
+    'compare_enhancers noise and noises': ('compare_enhancers', lambda d: kudio.compare_enhancers(
+        Y, SR, ['wiener'], noise='mcra', noises=['mcra'])),
+    'compare_enhancers stray': ('compare_enhancers',
+                                lambda d: kudio.compare_enhancers(Y, SR, ['wiener'], colour=1)),
+    'Synthesizer rt60': ('Synthesizer', lambda d: kudio.Synthesizer(
+        _two_rates(d), d, out_path=d / "o", snr_ratio=(5,), rt60=[-1])),
+    'Synthesizer channel': ('Synthesizer', lambda d: kudio.Synthesizer(
+        _two_rates(d), d, out_path=d / "o", snr_ratio=(5,), channel=5)),
+    'Synthesizer an array': ('Synthesizer', lambda d: kudio.Synthesizer(
+        np.zeros(3), _two_rates(d), out_path=d / "o")),
+    'Synthesizer.syn flat noise': ('Synthesizer.syn', lambda d: (
+        (d / "c").mkdir(), (d / "n").mkdir(), sf.write(str(d / "c" / "a.wav"), Y, SR),
+        sf.write(str(d / "n" / "z.wav"), np.zeros(SR), SR),
+        kudio.Synthesizer(d / "c", d / "n", out_path=d / "o", snr_ratio=(5,)).syn(seed=0))),
+    'Synthesizer.syn room': ('Synthesizer.syn', lambda d: kudio.Synthesizer(
+        _two_rates(d), _two_rates(d), out_path=d / "o", snr_ratio=(5,), rt60=[0.5],
+        drr_db=-200).syn(seed=0)),
+    'AudioBuffer.get': ('AudioBuffer.get', lambda d: kudio.AudioBuffer().get(timeout=0.01)),
+    'apply_channel NaN through mu_law': ('apply_channel', lambda d: kudio.apply_channel(
+        np.r_[Y, np.nan], SR, 'mu_law')),
+    'Standardizer.transform unfitted': ('Standardizer.transform',
+                                        lambda d: kudio.Standardizer().transform(np.ones((3, 2)))),
+    'STFT.from_dict': ('STFT.from_dict', lambda d: kudio.STFT.from_dict({'bogus': 1})),
+    'convert_folder an array': ('convert_folder',
+                                lambda d: kudio.convert_folder(np.zeros(3), d / "o")),
+    'pesq mode': ('pesq', lambda d: kudio.pesq(Y, Y, SR, mode='xx')),
+    'composite mode': ('composite', lambda d: kudio.composite(Y, Y, SR, mode='xx')),
+    'vad band past half the rate': ('vad', lambda d: kudio.vad(Y, SR, band=(100, 9000))),
+}
+
+
+@pytest.mark.parametrize("case", NAMED_BY_THE_CALL)
+def test_a_refusal_names_the_function_that_was_called(case, tmp_path):
+    entry = NAMED_BY_THE_CALL[case]
+    named, call = entry if isinstance(entry, tuple) else (case, entry)
+    said = _refusal_of(lambda: call(tmp_path))
+    assert said.startswith(f"{named}(): "), said
+
+
+@pytest.mark.parametrize("metric, sr", [("is", 44100), ("cep", 44100), ("ncm", 44100),
+                                        ("stoi", 16000.5), ("siib", 16000.5)])
+def test_score_says_which_metric_it_cannot_run(metric, sr):
+    """score(..., ['is']) said itakura_saito():, and stoi() is no function
+    there is to call."""
+    said = _refusal_of(lambda: kudio.score(Y, OTHER, sr, [metric]))
+    assert said.startswith(f"score(): {metric} cannot score this pair: "), said
+    assert "()" not in said.split(": ", 1)[1], said
+
+
+def test_a_fade_longer_than_a_clip_of_one_sample_says_one_sample():
+    assert _refusal_of(lambda: kudio.fade(Y[:1], SR)) == (
+        "fade(): fade_in_s=0.01 s is longer than the clip, 1 sample(s), 6.25e-05 s")
+
+
+# -- an integer where a path goes -----------------------------------------------------------
+def _path_entries():
+    """Every public entry that takes a path, each with the parameter it takes
+    it in: (call given the value, the name the refusal goes out in, the
+    parameter, what it is said to be)."""
+    from kudio.config import KudioConfig
+    from kudio.core.dataset import Label, Pair
+    from kudio.core.feature import Standardizer
+    from kudio.core.io import LoadAudio, check_file, check_path, copy_waves
+    from kudio.core.manager import AudioDataManager
+    from kudio.core.stream import Recorder
+
+    path, paths = "a path, a str or os.PathLike", "a path, a str or os.PathLike, or a list of them"
+    source = "a path, a str or os.PathLike, or an array of samples"
+    folder_set = "a folder, a list file, or a dict from id to path"
+    y = 0.1 * np.ones(1600)
+    spec = np.zeros((5, 257))
+
+    def manager():
+        m = AudioDataManager()
+        m.add_new_file(name="take", wave=[y])
+        return m
+
+    def synth(**given):
+        return kudio.Synthesizer(**{**dict(clean="src", noise="src", out_path="mixed"), **given})
+
+    return {
+        'file_load': (lambda v: kudio.file_load(v), 'file_load', 'wav_dir', path),
+        'load_wave': (lambda v: kudio.load_wave(v), 'load_wave', 'wave', paths),
+        'load_waves': (lambda v: kudio.load_waves(v), 'load_waves', 'wave', paths),
+        'check_input': (lambda v: kudio.check_input(v), 'check_input', 'input', paths),
+        'check_file': (lambda v: check_file(v), 'check_file', 'file_dir', path),
+        'check_path': (lambda v: check_path(v), 'check_path', 'path', path),
+        'copy_waves path': (lambda v: copy_waves(v, "src"), 'copy_waves', 'path', path),
+        'copy_waves wave_': (lambda v: copy_waves("copied", v), 'copy_waves', 'wave_', paths),
+        'audio_info': (lambda v: kudio.audio_info(v), 'audio_info', 'source', source),
+        'save_wave': (lambda v: kudio.save_wave(v, y, SR), 'save_wave', 'path', path),
+        'convert_folder src': (lambda v: kudio.convert_folder(v, "o"), 'convert_folder', 'src',
+                               paths),
+        'convert_folder dst': (lambda v: kudio.convert_folder("src", v), 'convert_folder', 'dst',
+                               path),
+        'convert_folder root': (lambda v: kudio.convert_folder("src", "o", root=v),
+                                'convert_folder', 'root', path),
+        'enhance_folder src': (lambda v: kudio.enhance_folder(v, "o"), 'enhance_folder', 'src',
+                               paths),
+        'enhance_folder dst': (lambda v: kudio.enhance_folder("src", v), 'enhance_folder', 'dst',
+                               path),
+        'file_to_spectrogram': (lambda v: kudio.file_to_spectrogram(v), 'file_to_spectrogram',
+                                'file', path),
+        'logspec_from_files': (lambda v: kudio.logspec_from_files([v], False, 0, False),
+                               'logspec_from_files', 'wav_list[0]', path),
+        'mfcc_from_files': (lambda v: kudio.mfcc_from_files([v]), 'mfcc_from_files',
+                            'wav_list[0]', path),
+        'save_spectrogram_as_wave out': (lambda v: kudio.save_spectrogram_as_wave(
+            v, "src/a.wav", spec), 'save_spectrogram_as_wave', 'wave_out_dir', path),
+        'save_spectrogram_as_wave noisy': (lambda v: kudio.save_spectrogram_as_wave(
+            "o.wav", v, spec), 'save_spectrogram_as_wave', 'noisy_file', path),
+        'melspectrogram': (lambda v: kudio.melspectrogram(v), 'melspectrogram', 'source', source),
+        'Standardizer.save': (lambda v: Standardizer().fit(spec).save(v), 'Standardizer.save',
+                              'path', path),
+        'Standardizer.load': (lambda v: Standardizer.load(v), 'Standardizer.load', 'path', path),
+        'save_manifest': (lambda v: kudio.save_manifest(v, [Pair("a.wav", "b.wav")]),
+                          'save_manifest', 'path', path),
+        'load_manifest': (lambda v: kudio.load_manifest(v), 'load_manifest', 'path', path),
+        'save_labels': (lambda v: kudio.save_labels(v, [Label(0.0, 1.0, "x")]), 'save_labels',
+                        'path', path),
+        'load_labels': (lambda v: kudio.load_labels(v), 'load_labels', 'path', path),
+        'load_rttm': (lambda v: kudio.load_rttm(v), 'load_rttm', 'path', path),
+        'KudioConfig.write_config': (lambda v: KudioConfig().write_config(v),
+                                     'KudioConfig.write_config', 'file', path),
+        'KudioConfig.load_config': (lambda v: KudioConfig.load_config(v),
+                                    'KudioConfig.load_config', 'cfg_dir', path),
+        'find_dnsmos_model': (lambda v: kudio.find_dnsmos_model(v), 'find_dnsmos_model',
+                              'model_dir', path),
+        'dnsmos': (lambda v: kudio.dnsmos(y, SR, model_dir=v), 'dnsmos', 'model_dir', path),
+        'dnsmos_p808': (lambda v: kudio.dnsmos_p808(y, SR, model_dir=v), 'dnsmos_p808',
+                        'model_dir', path),
+        'Synthesizer clean': (lambda v: synth(clean=v), 'Synthesizer', 'clean', paths),
+        'Synthesizer noise': (lambda v: synth(noise=v), 'Synthesizer', 'noise', paths),
+        'Synthesizer out_path': (lambda v: synth(out_path=v), 'Synthesizer', 'out_path', path),
+        'Synthesizer root': (lambda v: synth(root=v), 'Synthesizer', 'root', path),
+        'Synthesizer.syn_extra_mode': (lambda v: synth().syn_extra_mode(v),
+                                       'Synthesizer.syn_extra_mode', 'background_path', paths),
+        'score_dataset deg': (lambda v: kudio.score_dataset(v), 'score_dataset', 'deg',
+                              folder_set),
+        'score_dataset reference': (lambda v: kudio.score_dataset("src", reference=v),
+                                    'score_dataset', 'reference', folder_set),
+        'score_dataset baseline': (lambda v: kudio.score_dataset("src", reference="src",
+                                                                 baseline=v),
+                                   'score_dataset', 'baseline', folder_set),
+        'score_dataset dnsmos_dir': (lambda v: kudio.score_dataset("src", dnsmos_dir=v),
+                                     'score_dataset', 'dnsmos_dir', path),
+        'DatasetScore.save_rows': (lambda v: kudio.DatasetScore.save_rows(None, v),
+                                   'DatasetScore.save_rows', 'path', path),
+        'AudioDataManager.add_dir': (lambda v: manager().add_dir("take", v),
+                                     'AudioDataManager.add_dir', 'dir', path),
+        'AudioDataManager.add_local_file': (lambda v: manager().add_local_file(v),
+                                            'AudioDataManager.add_local_file', 'dir', path),
+        'AudioDataManager.add_new_file': (lambda v: manager().add_new_file(dir=v),
+                                          'AudioDataManager.add_new_file', 'dir', path),
+        'AudioDataManager.del_from_path': (lambda v: manager().del_from_path(v),
+                                           'AudioDataManager.del_from_path', 'pth', path),
+        'AudioDataManager.save_': (lambda v: manager().save_("take", dst_path=v),
+                                   'AudioDataManager.save_', 'dst_path', path),
+        'AudioDataManager.save_all': (lambda v: manager().save_all(dst_path=v),
+                                      'AudioDataManager.save_all', 'dst_path', path),
+        'LoadAudio': (lambda v: LoadAudio(v), 'LoadAudio', 'waves_dirs', paths),
+        'play_audio': (lambda v: kudio.play_audio(v), 'play_audio', 'wav',
+                       "a path, a wave.Wave_read or an array of samples"),
+        'Recorder.save': (lambda v: Recorder.save(None, v), 'Recorder.save', 'file_dir', path),
+    }
+
+
+@pytest.mark.parametrize("entry", sorted(_path_entries()))
+def test_an_integer_where_a_path_goes_is_refused_and_the_callers_file_left_open(
+        tmp_path, monkeypatch, entry):
+    """open() and soundfile take an integer for a file descriptor:
+    load_manifest(3) read the file the caller had open on 3 as a manifest and
+    closed it under them. The others refused it each in its own way, or took
+    it as a name that is not there."""
+    monkeypatch.chdir(tmp_path)
+    kudio.save_wave("src/a.wav", 0.1 * np.ones(1600), SR)
+    call, where, name, what = _path_entries()[entry]
+    with open(tmp_path / "callers.txt", "w+") as mine:
+        for value in (mine.fileno(), True):
+            with pytest.raises(TypeError) as caught:
+                call(value)
+            assert str(caught.value) == (f"{where}(): {name} is {what}, got "
+                                         f"{type(value).__name__} {value}")
+        mine.write("still mine\n")
+        mine.flush()
+    assert (tmp_path / "callers.txt").read_text() == "still mine\n"
+
+
+def test_an_integer_in_a_list_of_paths_is_refused_in_the_callers_name(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    kudio.save_wave("src/a.wav", 0.1 * np.ones(1600), SR)
+    for call, said in (
+            (lambda: kudio.check_input(["src", 3]), "check_input(): a list of paths holds int 3"),
+            (lambda: kudio.convert_folder(["src/a.wav", 3], "o"),
+             "convert_folder(): a list of paths holds int 3"),
+            (lambda: kudio.Synthesizer(["src/a.wav", np.int64(4)], "src", "mixed"),
+             "Synthesizer(): a list of paths holds int64 4")):
+        with pytest.raises(TypeError) as caught:
+            call()
+        assert str(caught.value) == said
+
+
+@pytest.mark.parametrize("entry", ["data2xlsx", "history_plot", "Common.save",
+                                   "Common.plot_stft_w_2mfe", "WaveVisualizer.save",
+                                   "WaveVisualizer.copy_wave"])
+def test_an_integer_where_a_path_goes_is_refused_in_the_plotting_and_table_helpers(entry):
+    """The helpers behind extras: refused before anything of the extra is used."""
+    if entry == "data2xlsx":
+        from kudio.util import conv
+        call = lambda v: conv.data2xlsx({"a": [1]}, v, "s")    # noqa: E731
+        name = "xlsx_dir"
+    else:
+        pytest.importorskip("matplotlib")
+        from kudio.util import visual
+        owner, _, method = entry.partition(".")
+        target = getattr(visual, method or owner) if not method else \
+            getattr(getattr(visual, owner), method)
+        name = {"history_plot": "save_fig", "Common.save": "dir", "Common.plot_stft_w_2mfe": "f",
+                "WaveVisualizer.save": "path", "WaveVisualizer.copy_wave": "path"}[entry]
+        if entry == "history_plot":
+            call = lambda v: target(None, save_fig=v)      # noqa: E731
+        elif entry == "Common.plot_stft_w_2mfe":
+            call = lambda v: target(v)                     # noqa: E731
+        elif entry == "WaveVisualizer.copy_wave":
+            call = lambda v: target(None, v, [])           # noqa: E731
+        else:
+            call = lambda v: target(None, v)               # noqa: E731
+    with pytest.raises(TypeError) as caught:
+        call(7)
+    assert str(caught.value) == (f"{entry}(): {name} is a path, a str or os.PathLike, got int 7")
+
+
+
+# -- memory that runs out ---------------------------------------------------------------------
+def _out_of_memory(*args, **kwargs):
+    raise MemoryError("Unable to allocate 1.00 GiB for an array with shape (134217728,) and "
+                      "data type float64")
+
+
+#: what is made to run out of memory: where in soundfile, kudio or numpy
+_EXHAUSTED = {
+    'read': ('soundfile.SoundFile.__init__', None),
+    'blocks': ('soundfile.SoundFile.blocks', None),
+    'header': ('soundfile.info', None),
+    'write': ('soundfile.write', None),
+    'read back': ('soundfile.read', None),
+    'compute': ('kudio.core.evaluator._compute', None),
+    'enhance': ('kudio.enhance.spectral.spectral_enhance', None),
+    'report': ('kudio.core.report.audio_report', None),
+    'snr': ('kudio.core.evaluator.snr', None),
+}
+
+
+def _manager_of(path):
+    m = kudio.AudioDataManager()
+    m.add_local_file(path)
+    return m
+
+
+#: every entry that reads, writes, scores or enhances, and what runs out of
+#: memory under it
+_RUNS_OUT = {
+    'file_load': ('read', lambda: kudio.file_load('src/a.wav')),
+    'load_wave': ('read', lambda: kudio.load_wave('src/a.wav')),
+    'load_waves': ('read', lambda: kudio.load_waves('src')),
+    'audio_info': ('read', lambda: kudio.audio_info('src/a.wav')),
+    'audio_info(peak)': ('blocks', lambda: kudio.audio_info('src/a.wav')),
+    'file_to_spectrogram': ('read', lambda: kudio.file_to_spectrogram('src/a.wav')),
+    'melspectrogram': ('read', lambda: kudio.melspectrogram('src/a.wav')),
+    'mfcc_from_files': ('read', lambda: kudio.mfcc_from_files(['src/a.wav'])),
+    'logspec_from_files': ('read', lambda: kudio.logspec_from_files(['src/a.wav'], False, 0,
+                                                                     False)),
+    'save_spectrogram_as_wave': ('read', lambda: kudio.save_spectrogram_as_wave(
+        'o.wav', 'src/a.wav', SPEC)),
+    'convert_folder': ('read', lambda: kudio.convert_folder('src', 'o')),
+    'convert_folder(write)': ('write', lambda: kudio.convert_folder('src', 'o')),
+    'enhance_folder': ('read', lambda: kudio.enhance_folder('src', 'o')),
+    'enhance_folder(write)': ('write', lambda: kudio.enhance_folder('src', 'o')),
+    'Synthesizer.syn': ('read', lambda: kudio.Synthesizer('src', 'src', 'mixed').syn(seed=0)),
+    'Synthesizer.syn(header)': ('header', lambda: kudio.Synthesizer('src', 'src', 'mixed').syn(
+        seed=0)),
+    'save_wave': ('write', lambda: kudio.save_wave('o.wav', Y, SR)),
+    'save_wave(read back)': ('header', lambda: kudio.save_wave('o.wav', Y, SR)),
+    'save_wave(ALAC read back)': ('read back', lambda: kudio.save_wave(
+        'o.caf', Y, SR, subtype='ALAC_16')),
+    'AudioDataManager.add_local_file': ('read', lambda: _manager_of('src/a.wav')),
+    'AudioDataManager.save_all': ('write', lambda: _manager_of('src/a.wav').save_all('o')),
+    'play_audio(path)': ('read', lambda: kudio.play_audio('src/a.wav')),
+    'score_dataset': ('header', lambda: kudio.score_dataset('src', reference='src',
+                                                            metrics=['snr'])),
+    'score_dataset(scoring)': ('compute', lambda: kudio.score_dataset(
+        'src', reference='src', metrics=['snr'])),
+    'eval_metrics': ('compute', lambda: kudio.eval_metrics(SR, Y, Y)),
+    'AudioEvaluate.eval': ('compute', lambda: kudio.AudioEvaluate(
+        ['src/a.wav'], ['src/b.wav']).eval('m', ['src/b.wav'])),
+    'AudioEvaluate.eval(read)': ('read', lambda: kudio.AudioEvaluate(
+        ['src/a.wav'], ['src/b.wav']).eval('m', ['src/b.wav'])),
+    'compare_enhancers': ('enhance', lambda: kudio.compare_enhancers(Y, SR, ['wiener'])),
+    'compare_enhancers(report)': ('report', lambda: kudio.compare_enhancers(Y, SR, ['wiener'])),
+    'compare_enhancers(snr)': ('snr', lambda: kudio.compare_enhancers(
+        Y, SR, ['wiener'], reference=Y)),
+    'compare_enhancers(pesq and stoi)': ('compute', lambda: kudio.compare_enhancers(
+        Y, SR, ['wiener'], reference=Y, metrics=True)),
+}
+
+
+@pytest.mark.parametrize("entry", _RUNS_OUT)
+def test_memory_that_runs_out_is_said_as_memory(tmp_path, monkeypatch, entry):
+    """file_load said Could not load audio file of a MemoryError, and the
+    command line could not give its out-of-memory line; convert_folder listed
+    it as a file that failed, score_dataset as a pair it could not score, and
+    compare_enhancers as a method that did not work."""
+    monkeypatch.chdir(tmp_path)
+    t = np.arange(SR) / SR
+    kudio.save_wave("src/a.wav", 0.3 * np.sin(2 * np.pi * 220 * t), SR)
+    kudio.save_wave("src/b.wav", 0.2 * np.sin(2 * np.pi * 330 * t), SR)
+    what, call = _RUNS_OUT[entry]
+    monkeypatch.setattr(_EXHAUSTED[what][0], _out_of_memory)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with pytest.raises(MemoryError, match="^Unable to allocate 1.00 GiB"):
+            call()
+
+
+
+# -- an os.PathLike other than a pathlib path -----------------------------------------------
+class _Fs:
+    """os.PathLike, and no pathlib path."""
+
+    def __init__(self, path):
+        self.path = path
+
+    def __fspath__(self):
+        return self.path
+
+
+#: a path each entry of _path_entries does its work with; the folder holds
+#: src/a.wav, src/b.wav, m.json, labels.txt and ref.rttm
+_GIVEN = {
+    'file_load': 'src/a.wav', 'load_wave': 'src/a.wav', 'load_waves': 'src',
+    'check_input': 'src', 'check_file': 'src/a.wav', 'check_path': 'src',
+    'copy_waves path': 'copied', 'copy_waves wave_': 'src', 'audio_info': 'src/a.wav',
+    'save_wave': 'out/b.wav', 'convert_folder src': 'src', 'convert_folder dst': 'o',
+    'convert_folder root': '.', 'enhance_folder src': 'src', 'enhance_folder dst': 'o',
+    'file_to_spectrogram': 'src/a.wav', 'logspec_from_files': 'src/a.wav',
+    'mfcc_from_files': 'src/a.wav', 'save_spectrogram_as_wave out': 'o.wav',
+    'save_spectrogram_as_wave noisy': 'src/a.wav', 'melspectrogram': 'src/a.wav',
+    'Standardizer.save': 'std.npz', 'Standardizer.load': 'std.npz', 'save_manifest': 'n.json',
+    'load_manifest': 'm.json', 'save_labels': 'l.txt', 'load_labels': 'labels.txt',
+    'load_rttm': 'ref.rttm', 'KudioConfig.write_config': 'cfg.yaml',
+    'KudioConfig.load_config': 'cfg.yaml', 'find_dnsmos_model': 'models', 'dnsmos': 'models',
+    'dnsmos_p808': 'models', 'Synthesizer clean': 'src', 'Synthesizer noise': 'src',
+    'Synthesizer out_path': 'mixed', 'Synthesizer root': '.',
+    'Synthesizer.syn_extra_mode': 'src', 'score_dataset deg': 'src',
+    'score_dataset reference': 'src', 'score_dataset baseline': 'src',
+    'score_dataset dnsmos_dir': 'models', 'DatasetScore.save_rows': 'rows.csv',
+    'AudioDataManager.add_dir': 'src/a.wav', 'AudioDataManager.add_local_file': 'src/a.wav',
+    'AudioDataManager.add_new_file': 'src/a.wav', 'AudioDataManager.del_from_path': 'src',
+    'AudioDataManager.save_': 'o', 'AudioDataManager.save_all': 'o', 'LoadAudio': 'src',
+    'play_audio': 'gone.wav', 'Recorder.save': 'take.wav',
+}
+
+
+def _made_afresh(folder):
+    """*folder*, emptied and made again as every run of a call finds it."""
+    import shutil
+
+    from kudio.core.dataset import Label, Pair
+    folder.mkdir(exist_ok=True)
+    for made in folder.iterdir():             # the folder itself is where the test runs
+        shutil.rmtree(made) if made.is_dir() else made.unlink()
+    (folder / "src").mkdir()
+    t = np.arange(16000) / SR
+    kudio.save_wave(str(folder / "src" / "a.wav"), 0.3 * np.sin(2 * np.pi * 220 * t), SR)
+    kudio.save_wave(str(folder / "src" / "b.wav"), 0.2 * np.sin(2 * np.pi * 330 * t), SR)
+    kudio.save_manifest(str(folder / "m.json"),
+                        [Pair(str(folder / "src" / "a.wav"), str(folder / "src" / "b.wav"))])
+    kudio.save_labels(str(folder / "labels.txt"), [Label(0.0, 0.5, "a")])
+    (folder / "ref.rttm").write_text("SPEAKER rec 1 0.0 0.5 <NA> <NA> A <NA> <NA>\n",
+                                     encoding="utf-8")
+
+
+def _plain(value):
+    """*value* as plain data to compare: what comes back from a call."""
+    if value is None or isinstance(value, (str, bytes, bool, int)):
+        return value
+    if isinstance(value, float):
+        return repr(value)
+    if isinstance(value, os.PathLike):
+        return os.fspath(value)
+    if isinstance(value, np.ndarray):
+        return ('array', value.shape, value.dtype.str, value.tobytes())
+    if isinstance(value, np.generic):
+        return repr(value)
+    if isinstance(value, dict):
+        return sorted((str(k), _plain(v)) for k, v in value.items())
+    if isinstance(value, (list, tuple)):
+        return [_plain(v) for v in value]
+    if hasattr(value, '__dict__'):
+        return (type(value).__name__, _plain(vars(value)))
+    said = repr(value)
+    return type(value).__name__ if ' at 0x' in said else said
+
+
+def _outcome(folder, call, value):
+    """What *call* of *value* gives in *folder* made afresh: its result or its
+    refusal, and the files it leaves."""
+    import warnings
+    _made_afresh(folder)
+    with warnings.catch_warnings(record=True) as said:
+        warnings.simplefilter("always")
+        try:
+            got = ('returned', _plain(call(value)))
+        except Exception as e:                   # noqa: BLE001 -- compared below
+            got = (type(e).__name__, str(e))
+    files = sorted((p.relative_to(folder).as_posix(), p.stat().st_size)
+                   for p in folder.rglob('*') if p.is_file())
+    return got, files, sorted(str(w.message) for w in said)
+
+
+def _entry_of(folder, given):
+    """The os.scandir entry of *given*, the way a caller walking the folder
+    has it, or None for a path that is not there yet."""
+    parent, _, name = given.rpartition('/')
+    with os.scandir(parent or '.') as them:
+        for entry in them:
+            if entry.name == name:
+                return entry
+    return None
+
+
+@pytest.mark.parametrize("entry", sorted(_GIVEN))
+def test_an_os_pathlike_is_taken_as_the_path_it_gives(tmp_path, monkeypatch, entry):
+    """Nine entries took one for text: file_load of an os.scandir entry looked
+    for a file named <DirEntry 'a.wav'>, load_waves of a folder's entry found
+    no audio in it, and KudioConfig.write_config said Invalid argument."""
+    assert sorted(_GIVEN) == sorted(_path_entries())
+    call = _path_entries()[entry][0]
+    if entry == 'Synthesizer.syn_extra_mode':       # its noise drawn the same each time
+        call = lambda v: kudio.Synthesizer("src", "src", "mixed").syn_extra_mode(  # noqa: E731
+            v, seed=0)
+    folder = tmp_path / "run"
+    _made_afresh(folder)
+    monkeypatch.chdir(folder)
+    given = _GIVEN[entry]
+    as_text = _outcome(folder, call, given)
+    assert _outcome(folder, call, given) == as_text
+    assert _outcome(folder, call, _Fs(given)) == as_text
+    found = _entry_of(folder, given) if given != '.' else None
+    if found is not None:
+        by_entry = _outcome(folder, call, found)
+        assert by_entry == _outcome(folder, call, os.fspath(found))
+
+
+@pytest.mark.parametrize("call", [
+    lambda paths: kudio.load_wave(paths),
+    lambda paths: kudio.load_waves(paths),
+    lambda paths: kudio.check_input(paths),
+    lambda paths: kudio.convert_folder(paths, "o"),
+    lambda paths: kudio.enhance_folder(paths, "o"),
+    lambda paths: kudio.mfcc_from_files(paths),
+    lambda paths: kudio.Synthesizer(paths, paths, "mixed").cleanWaves,
+], ids=["load_wave", "load_waves", "check_input", "convert_folder", "enhance_folder",
+        "mfcc_from_files", "Synthesizer"])
+def test_a_list_of_os_pathlike_is_taken_as_the_paths_they_give(tmp_path, monkeypatch, call):
+    folder = tmp_path / "run"
+    _made_afresh(folder)
+    monkeypatch.chdir(folder)
+    given = ['src/a.wav', 'src/b.wav']
+    as_text = _outcome(folder, call, given)
+    assert _outcome(folder, call, [_Fs(p) for p in given]) == as_text
+    assert _outcome(folder, call, tuple(_Fs(p) for p in given)) == _outcome(
+        folder, call, tuple(given))
+
+
+
+# -- samples far past full scale --------------------------------------------------------------
+@pytest.mark.parametrize("name", EVERY)
+def test_samples_far_past_full_scale_come_out_right_or_are_refused_for_their_size(name):
+    """float64 samples past float32's largest were cast first and then called
+    not finite, or came back as inf; past the root of float64's, what was
+    squared came back as inf or NaN, or as a quiet answer -- no speech in
+    vad, the clip as it was in normalize_lufs."""
+    from conftest import far_past_full_scale
+    head = name.split('(')[0]
+    head = {'SpectrogramStream': 'SpectrogramStream.push',
+            'StreamEnhancer': 'StreamEnhancer.process'}.get(head, head)
+    call = EVERY[name]
+    assert far_past_full_scale(head, lambda s: call(Y.astype(np.float64) * s)) == []
+
+
+@pytest.mark.parametrize("call, where", [
+    (lambda y: kudio.gain(y, 800.0), "gain"),
+    (lambda y: kudio.random_gain(y, (790.0, 800.0), seed=0), "random_gain"),
+    (lambda y: kudio.normalize(y, peak=1e40), "normalize"),
+    (lambda y: kudio.normalize_lufs(y, SR, 800.0), "normalize_lufs"),
+    (lambda y: kudio.match_loudness(y, Y.astype(np.float64) * 1e39, SR), "match_loudness"),
+    (lambda y: kudio.crossfade(y, Y.astype(np.float64) * 1e39, SR), "crossfade"),
+], ids=["gain", "random_gain", "normalize", "normalize_lufs", "match_loudness", "crossfade"])
+def test_a_float32_clip_is_not_given_back_past_what_float32_holds(call, where):
+    """The gain was cast to float32 before it was applied: 800 dB was inf,
+    and every sample came back inf or NaN, with numpy's warnings alone."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(kudio.FeatureError) as caught:
+            call(Y)
+    assert re.match(rf"^{where}\(\): the samples that come out go as high as \S+, and "
+                    rf"float32, which it gives them back in, holds 3\.4e\+38 at most; audio "
+                    rf"runs from -1 to 1$", str(caught.value)), str(caught.value)

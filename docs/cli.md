@@ -35,16 +35,28 @@ python -m kudio.cli info take.wav   # when the kudio script is not on PATH
   reports the channels as they are, and `loudness` and `normalize` keep them.
 - A single input can be anything libsndfile reads, and with the `compressed`
   extra [m4a, aac and webm](guide/audio-files.md#formats-soundfile-does-not-read).
-  The folder modes and `synth` collect `.wav` files in every subfolder.
-- Output is 16-bit PCM unless the command has a `--subtype`. A single output
-  takes its format from its name and is replaced without asking; `convert
-  --recursive` gives an existing output a new name; `synth` empties its output
-  folder first.
+  The folder modes and `synth` collect `.wav` files in every subfolder, but
+  for those whose names start with a dot, such as the `._take.wav` macOS
+  leaves beside each file it copies to a USB drive; a file named on its own or
+  in a list is still taken.
+- Output is 16-bit PCM unless the command has a `--subtype`; `.ogg` and `.mp3`,
+  which hold no PCM, get Vorbis and MP3. A single output takes its format from
+  its name and is replaced without asking, and so are the files `--labels`,
+  `--per-item`, `--bib` and `--manifest` name. `convert --recursive` and
+  `enhance --recursive` leave an existing output alone and write the new one
+  under the next free name, `take2.wav`. A run stopped partway and started
+  again therefore writes the files it had finished a second time, `take02.wav`
+  beside `take0.wav` (and `take03.wav` on a third run); the commands have no
+  option to skip or replace them, so
+  empty the output folder before running again. From Python,
+  `overwrite=True` replaces them. `--split-to` and `--write-to` replace the
+  files of the same name in their folder and leave the rest; `synth` empties
+  its output folder first.
 - Results go to standard output; errors, log lines, warnings and progress bars
   to standard error. Test the exit code, not the output.
 - `-v` goes before the subcommand (`kudio -v report take.wav`): DEBUG logging
-  and a traceback instead of a one-line error. `kudio --version` prints the
-  installed version.
+  and the traceback above the one-line error, which still exits 2.
+  `kudio --version` prints the installed version.
 
 ## The example files
 
@@ -211,12 +223,12 @@ kudio vad take.wav
     1     0.550 -    2.460  (1.910s)
     2     2.950 -    5.270  (2.320s)
     3     5.980 -    7.460  (1.480s)
-    4     8.150 -    9.560  (1.410s)
-4 span(s), 7.12s of 10.00s (71%)
+    4     8.160 -    9.560  (1.400s)
+4 span(s), 7.11s of 10.00s (71%)
 ```
 
-The speech spans in seconds; `--split-to DIR` writes each to its own file,
-`--labels FILE` an Audacity label track. Exits 1 when there is no speech.
+The speech spans in seconds; `--split-to DIR` writes each to its own file.
+Exits 1 when there is no speech.
 
 ### pitch
 
@@ -253,8 +265,8 @@ wrote mic_a.wav (16000 Hz, PCM_16)
 
 One file, or with `--recursive` a whole tree through
 [`convert_folder`][kudio.core.io.convert_folder], mirrored below the output
-folder: `--rate`, `--subtype`, `--lufs` or `--peak`, `--trim-db`. Exits 1 when a
-file failed.
+folder: `--rate`, `--subtype`, `--lufs`, `--trim-db`. Exits 1 when a file
+failed.
 
 ### normalize
 
@@ -266,12 +278,13 @@ kudio normalize take.wav loud.wav --lufs -6
 ```text
 wrote hot_r128.wav normalised to -23.0 LUFS
 wrote loud.wav normalised to -6.0 LUFS
-warning: normalize_lufs: -6.0 LUFS puts the peak at 2.09 (6.4 dBFS over); the signal will clip when written to an integer format
+warning: normalize_lufs(): -6.0 LUFS puts the peak at 2.09 (6.4 dBFS over); the signal will clip when written to an integer format
+warning: save_wave(): 12511 of the 160000 samples are past full scale, the highest at 2.09, and are clipped to it in loud.wav (PCM_16)
 ```
 
 `--lufs` (BS.1770 loudness) or `--peak`; the channels are kept. A gain that
-pushes samples past full scale is reported, and the 16-bit file is clipped, so
-write `--subtype FLOAT` or aim lower.
+pushes samples past full scale is reported, and so is the clipping when the
+16-bit file is written, so write `--subtype FLOAT` or aim lower.
 
 ### trim
 
@@ -353,9 +366,12 @@ INFO kudio.core.synth: 18 noisy files from 3 SNRs, 2 noises and 1 room(s)
 ```
 
 A [`Synthesizer`][kudio.core.synth.Synthesizer] run: `--mode` (`inc` by
-default), `--snr`, `--rt60`, `--drr`, `--targets`, `--channel`, `--subtype`,
-`--rate` and `--manifest FILE`. It empties `--out` under the guards on
-[Building a noisy dataset](guide/synthesis.md) and prints the seed it used.
+default), `--snr`, `--seed`, `--rt60`, `--drr`, `--targets`, `--channel`,
+`--channel-loss`, `--channel-burst` and `--manifest FILE`. It writes 16-bit
+PCM at each clean file's rate; float for a mix that runs past full scale, or
+another rate, is `Synthesizer(subtype="FLOAT")` or `syn(target_sr=)` from
+Python. It empties `--out` under the guards on [Building a noisy
+dataset](guide/synthesis.md) and prints the seed it used.
 
 ## Denoising
 
@@ -400,7 +416,8 @@ WARNING kudio.core.evaluator: PESQ unavailable: pip install "kudio[pesq]" (build
 
 [`compare_enhancers`][kudio.enhance.spectral.compare_enhancers]: every method,
 or `--methods`, over the default estimator, `--noise`, or `--noises all`, best
-first when there is a reference. `--write-to DIR` writes each output.
+first when there is a reference. `--write-to DIR` writes each output. Exits 1
+when a method failed.
 
 ## Lining up two recordings
 
@@ -447,8 +464,8 @@ kudio score testset/enhanced --reference testset/clean --baseline testset/noisy 
 | STOI | higher | 0.720 [0.694, 0.740] | 0.732 [0.700, 0.758] | +0.012 [+0.005, +0.022] | 0.0181 | 0.0181 | 24 | 0 |
 | SI-SDR (dB) | higher | 5.00 [4.99, 5.01] | 12.00 [11.90, 12.10] | +7.00 [+6.90, +7.10] | 0.0005 | 0.00098 | 24 | 0 |
 
-Signature for the means and the baselines: kudio:5.0.0|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|n:24|ci:kind=bootstrap_ci,method=bca,confidence=0.95,n_resamples=10000,seed=0,groups=12
-Signature for the differences: kudio:5.0.0|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|n:24|ci:kind=paired_ci,method=bca,confidence=0.95,n_resamples=10000,seed=0,groups=12
+Signature for the means and the baselines: kudio:5.0.1|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|n:24|ci:kind=bootstrap_ci,method=bca,confidence=0.95,n_resamples=10000,seed=0,groups=12
+Signature for the differences: kudio:5.0.1|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|n:24|ci:kind=paired_ci,method=bca,confidence=0.95,n_resamples=10000,seed=0,groups=12
 References: kudio, taal2011stoi, leroux2019sdr, luo2019convtasnet
 wrote 24 row(s) to scores.csv
 ```
@@ -485,12 +502,29 @@ channels; the index is what `device=` takes ([Recording and live views](guide/li
 | `align` | the correlation is below 0.5 |
 | `room FILE` | the decay does not look like an impulse response |
 | `convert --recursive`, `enhance --recursive` | any file failed |
+| `compare` | any method failed |
 | `score` | some utterance has no score in some column |
 
-Exit 2 is an error, one line on standard error: a usage error, a file that cannot
-be read, an argument the library refuses. Otherwise the command exits 0. A check
-is one line in a shell script; `||` fires on exit 2 as well, so test for 1 and 2
-separately when it matters:
+Exit 2 is an error, one line on standard error, under the command's usage
+when the command line itself is wrong: a usage error, a file where an option
+needs a folder or a folder where it needs a file, an output path below a file
+(`notes/out.wav` where `notes` is a file), a path given as `''`, a file that
+cannot be read, an argument the library refuses; running out of memory in
+Python, reading the file included, where the line gives the size of the file
+and about how much memory the command takes for it, for `convert` of what it
+writes, one channel at `--rate`, which is more than the file when it goes up in
+rate, or of reading the file and mixing it to one channel where that takes more,
+as it does going down in rate; and any other error, with its type, `kudio info: RuntimeError: ...`.
+Every error line starts with `kudio COMMAND: `, the command line's own refusals
+included, so a log of several commands says whose each line is. Exit 130 is a
+stop with Ctrl+C. Otherwise the command exits 0. Memory that runs out inside
+OpenBLAS, the maths library under numpy, is the one failure kudio cannot
+report: OpenBLAS ends the process there and then, with exit 1 and
+`OpenBLAS error: Memory allocation still failed after 10 retries, giving up.`
+on standard error. A check is one line in a shell script; `||`
+fires on exit 2 as well, so test for 1 and 2 separately when it matters, and
+before you take a 1 for a finding, look for `OpenBLAS error` on standard
+error:
 
 ```bash
 kudio report hot.wav > /dev/null || echo "needs another take"

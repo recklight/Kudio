@@ -28,39 +28,68 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
+import traceback
 import warnings
 from pathlib import Path
 from typing import Optional, Sequence
 
+from kudio import _textfile
+from kudio._paths import EMPTY, empty
 from kudio._samples import layout_known
 from kudio.exceptions import KudioError
 
 log = logging.getLogger("kudio.cli")
 
+#: the options that name a file or folder, and room's optional file, by
+#: command. Given as '' they are refused before the command runs: each is read
+#: as `if args.write_to:`, so '' would pass for an option left out, and synth
+#: would make --out the folder "mixed" and empty it. A file or folder that has
+#: to be given is refused by the call it goes to.
+_PATH_OPTIONS = {
+    "compare": ("reference", "write_to"),
+    "vad": ("split_to",),
+    "pitch": ("labels",),
+    "align": ("write_to",),
+    "score": ("reference", "baseline", "groups", "per_item", "bib"),
+    "room": ("file", "make", "apply"),
+    "synth": ("clean", "noise", "out", "manifest"),
+}
+
 
 def build_parser() -> argparse.ArgumentParser:
     from kudio._version import __version__
 
-    p = argparse.ArgumentParser(prog="kudio", description="kudio audio utilities")
-    p.add_argument("-v", "--verbose", action="store_true")
+    p = argparse.ArgumentParser(
+        prog="kudio",
+        description="kudio's command line, for the jobs that need no script. "
+                    "`kudio COMMAND --help` lists a command's options and says "
+                    "when it exits 1; exit 2 is an error, and 130 a stop with Ctrl+C")
+    p.add_argument("-v", "--verbose", action="store_true",
+                   help="DEBUG logging, and the traceback above the one-line "
+                        "error; it goes before the command")
     p.add_argument("--version", action="version", version=f"kudio {__version__}")
     sub = p.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("devices", help="list audio devices (needs kudio[audio])")
+    sub.add_parser("devices", help="every audio device with its index, host API "
+                                   "and channels; the index is what device= takes "
+                                   "(needs kudio[audio])")
 
-    s_info = sub.add_parser("info", help="show audio file properties")
+    s_info = sub.add_parser("info", help="the header of a file, and its peak")
     s_info.add_argument("file")
 
     s_report = sub.add_parser(
         "report",
-        help="reference-free health check (clipping, level, bandwidth); "
-             "exits 1 when something is wrong, so it works in a shell test")
+        help="reference-free health check (clipping, level, bandwidth), the "
+             "file read as mono; exits 1 when it has any finding, so it works "
+             "in a shell test")
     s_report.add_argument("file")
 
     s_loud = sub.add_parser(
         "loudness", help="integrated loudness in LUFS (BS.1770), plus range, "
-                         "true peak and where the level moved")
+                         "true peak and where the level moved; the channels "
+                         "are kept")
     s_loud.add_argument("file")
     s_loud.add_argument("--over-time", action="store_true",
                         help="print the curve too, one line per 100 ms")
@@ -68,9 +97,11 @@ def build_parser() -> argparse.ArgumentParser:
                         help="use the 400 ms window rather than the 3 s one")
     s_loud.add_argument("--target", type=float, default=None,
                         help="a delivery target in LUFS, e.g. -23 (EBU R 128); "
-                             "exits 1 when the file misses it by over 1 LU")
+                             "exits 1 when the file misses it by over 1 LU, or "
+                             "never rises above the -70 LUFS gate")
 
-    s_norm = sub.add_parser("normalize", help="normalise to a loudness or peak target")
+    s_norm = sub.add_parser("normalize", help="bring a file to a loudness or a peak; "
+                                              "the channels are kept")
     s_norm.add_argument("src")
     s_norm.add_argument("dst")
     target = s_norm.add_mutually_exclusive_group()
@@ -78,23 +109,33 @@ def build_parser() -> argparse.ArgumentParser:
                         help="loudness target, e.g. -23 (EBU R 128)")
     target.add_argument("--peak", type=float, default=None,
                         help="peak target above 0 and at most 1, e.g. 0.99")
-    s_norm.add_argument("--subtype", default="PCM_16")
+    s_norm.add_argument("--subtype", default=None,
+                        help="PCM_16 where the format holds it, else the format's own")
 
-    s_enh = sub.add_parser("enhance", help="denoise a file (kudio.spectral_enhance)")
+    s_enh = sub.add_parser("enhance", help="denoise a file, or a folder with --recursive "
+                                           "(kudio.spectral_enhance)")
     s_enh.add_argument("src")
     s_enh.add_argument("dst")
-    s_enh.add_argument("--method", default="logmmse")
-    s_enh.add_argument("--noise", default="mcra")
-    s_enh.add_argument("--n-fft", type=int, default=512)
+    s_enh.add_argument("--method", default="logmmse",
+                       help="specsub, multiband, wiener, mmse_stsa, logmmse (the "
+                            "default), omlsa or spectral_gate")
+    s_enh.add_argument("--noise", default="mcra",
+                       help="the noise estimator: mcra (the default), quantile, "
+                            "initial or minimum")
+    s_enh.add_argument("--n-fft", type=int, default=512,
+                       help="frame length in samples (default 512)")
     s_enh.add_argument("--set", action="append", default=[], metavar="NAME=VALUE",
                        help="method parameter, repeatable (e.g. --set q=0.4)")
     s_enh.add_argument("--recursive", action="store_true",
-                       help="treat src/dst as folders (kudio.enhance_folder)")
+                       help="treat src/dst as folders (kudio.enhance_folder); "
+                            "exits 1 when a file failed")
     s_enh.add_argument("--rate", type=int, default=None,
                        help="resample on the way in")
 
     s_cmp = sub.add_parser(
-        "compare", help="run every enhancement method over one file and rank them")
+        "compare", help="run every enhancement method over one file and rank "
+                        "them, best first with --reference; exits 1 when a "
+                        "method failed")
     s_cmp.add_argument("src")
     s_cmp.add_argument("--reference", default=None,
                        help="the clean signal, if you have one")
@@ -103,16 +144,19 @@ def build_parser() -> argparse.ArgumentParser:
     s_cmp.add_argument("--noises", nargs="+", default=None,
                        help="sweep these estimators too — usually the wider "
                             "axis; 'all' expands to every one")
-    s_cmp.add_argument("--methods", nargs="+", default=None)
+    s_cmp.add_argument("--methods", nargs="+", default=None,
+                       help="only these methods")
     s_cmp.add_argument("--write-to", default=None,
                        help="write each method's output into this folder")
     s_cmp.add_argument("--no-metrics", action="store_true",
                        help="skip PESQ / STOI even when installed")
 
-    s_vad = sub.add_parser("vad", help="print the speech spans found in a file "
-                                       "(exits 1 when there is no speech)")
+    s_vad = sub.add_parser("vad", help="print the speech spans found in a file, in "
+                                       "seconds (exits 1 when there is no speech)")
     s_vad.add_argument("file")
-    s_vad.add_argument("--threshold-db", type=float, default=8.0)
+    s_vad.add_argument("--threshold-db", type=float, default=8.0,
+                       help="how far above the estimated noise floor a frame "
+                            "must sit, in dB (default 8)")
     s_vad.add_argument("--split-to", default=None,
                        help="write each span as its own file in this folder")
 
@@ -137,7 +181,7 @@ def build_parser() -> argparse.ArgumentParser:
     s_align = sub.add_parser(
         "align", help="measure the delay between two recordings of the same "
                       "thing (kudio.find_delay); exits 1 when they do not "
-                      "look like the same recording")
+                      "look like the same recording, a correlation under 0.5")
     s_align.add_argument("ref")
     s_align.add_argument("deg")
     s_align.add_argument("--max-seconds", type=float, default=None,
@@ -167,8 +211,10 @@ def build_parser() -> argparse.ArgumentParser:
                               "dnsmos_p808, srmr and wada_snr, which need no "
                               "reference (default: kudio.score's set, or srmr "
                               "and wada_snr without --reference)")
-    s_score.add_argument("--pesq-mode", default="auto", choices=["auto", "nb", "wb"])
-    s_score.add_argument("--pesq-scale", default="lqo", choices=["lqo", "raw"])
+    s_score.add_argument("--pesq-mode", default="auto", choices=["auto", "nb", "wb"],
+                         help="as mode of kudio.pesq")
+    s_score.add_argument("--pesq-scale", default="lqo", choices=["lqo", "raw"],
+                         help="as scale of kudio.pesq")
     s_score.add_argument("--sr", type=int, default=None,
                          help="resample every file to this rate as it is read")
     s_score.add_argument("--align", action="store_true",
@@ -183,13 +229,16 @@ def build_parser() -> argparse.ArgumentParser:
     s_score.add_argument("--per-item", default=None, metavar="PATH",
                          help="write one row per utterance, .csv or .jsonl")
     s_score.add_argument("--format", default="markdown",
-                         choices=["markdown", "latex", "json"])
+                         choices=["markdown", "latex", "json"],
+                         help="how the table is printed, markdown by default")
     s_score.add_argument("--bib", default=None, metavar="PATH",
                          help="write the BibTeX for kudio and the metrics here")
-    s_score.add_argument("--confidence", type=float, default=0.95)
+    s_score.add_argument("--confidence", type=float, default=0.95,
+                         help="the level of every interval (default 0.95)")
     s_score.add_argument("--resamples", type=int, default=10000,
                          help="bootstrap resamples, and sign patterns drawn")
-    s_score.add_argument("--seed", type=int, default=0)
+    s_score.add_argument("--seed", type=int, default=0,
+                         help="for every interval and test (default 0)")
     s_score.add_argument("--dnsmos-dir", default=None, metavar="DIR",
                          help="where the DNSMOS models are "
                               "(default: $KUDIO_DNSMOS_DIR)")
@@ -209,7 +258,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="direct-to-reverberant ratio to build, in dB")
     s_room.add_argument("--rate", type=int, default=16000,
                         help="sample rate to build at")
-    s_room.add_argument("--seed", type=int, default=None)
+    s_room.add_argument("--seed", type=int, default=None,
+                        help="makes the room it builds reproducible")
     s_room.add_argument("--apply", default=None, metavar="OUT.WAV",
                         help="treat `file` as audio, put it through a room "
                              "built from --rt60/--drr, and write it here")
@@ -228,37 +278,53 @@ def build_parser() -> argparse.ArgumentParser:
                         help="requantise linearly to this many bits")
     s_chan.add_argument("--loss", type=float, default=None,
                         help="fraction of packets to drop, e.g. 0.05")
-    s_chan.add_argument("--packet-ms", type=float, default=20.0)
+    s_chan.add_argument("--packet-ms", type=float, default=20.0,
+                        help="packet length in ms (default 20)")
     s_chan.add_argument("--burst", type=float, default=None,
                         help="lose those packets in runs of this many on "
                              "average, the way a real link does. Independent "
                              "loss (the default) already runs to 1/(1-loss)")
     s_chan.add_argument("--conceal", default="silence",
-                        choices=["silence", "hold"])
-    s_chan.add_argument("--seed", type=int, default=None)
+                        choices=["silence", "hold"],
+                        help="what fills a lost packet: silence (the default), or "
+                             "hold, which repeats the last packet that arrived")
+    s_chan.add_argument("--seed", type=int, default=None,
+                        help="makes the lost packets reproducible")
 
-    s_conv = sub.add_parser("convert", help="resample / re-encode a wave file or folder")
+    s_conv = sub.add_parser("convert", help="resample or re-encode a file, or a folder "
+                                            "with --recursive")
     s_conv.add_argument("src")
     s_conv.add_argument("dst")
-    s_conv.add_argument("--rate", type=int, default=None)
-    s_conv.add_argument("--subtype", default="PCM_16")
+    s_conv.add_argument("--rate", type=int, default=None,
+                        help="the rate to write at, in Hz")
+    s_conv.add_argument("--subtype", default=None,
+                        help="PCM_16 where the format holds it, else the format's own")
     s_conv.add_argument("--recursive", action="store_true",
-                        help="treat src/dst as folders (kudio.convert_folder)")
+                        help="treat src/dst as folders (kudio.convert_folder); "
+                             "exits 1 when a file failed")
     s_conv.add_argument("--lufs", type=float, default=None,
                         help="also loudness-normalise")
     s_conv.add_argument("--trim-db", type=float, default=None,
-                        help="also trim silence at this top_db")
+                        help="also trim the silence off both ends, this many "
+                             "dB under the loudest frame")
 
-    s_syn = sub.add_parser("synth", help="mix clean + noise at given SNRs")
-    s_syn.add_argument("--clean", required=True)
-    s_syn.add_argument("--noise", required=True)
-    s_syn.add_argument("--out", required=True)
-    s_syn.add_argument("--snr", type=float, nargs="+", default=[-5, 0, 5])
-    s_syn.add_argument("--mode", default="inc", choices=["inc", "reg"])
+    s_syn = sub.add_parser("synth", help="a noisy corpus from a clean folder and a "
+                                         "noise folder (kudio.Synthesizer)")
+    s_syn.add_argument("--clean", required=True,
+                       help="the clean speech: a folder, a .wav file or a .txt "
+                            "list of paths")
+    s_syn.add_argument("--noise", required=True,
+                       help="the noises, in the same forms")
+    s_syn.add_argument("--out", required=True,
+                       help="the output folder, emptied first")
+    s_syn.add_argument("--snr", type=float, nargs="+", default=[-5, 0, 5],
+                       help="SNRs in dB (default -5 0 5)")
+    s_syn.add_argument("--mode", default="inc", choices=["inc", "reg"],
+                       help="inc: every clean file with every noise at every "
+                            "SNR (the default); reg: one output per clean file")
     s_syn.add_argument("--seed", type=int, default=None,
-                       help="base seed; without one, the seed drawn is printed "
-                            "so the corpus can be rebuilt. --out is emptied "
-                            "first")
+                       help="base seed; the seed used is printed either way, so "
+                            "the corpus can be rebuilt")
     s_syn.add_argument("--rt60", type=float, nargs="+", default=None,
                        help="reverberate the speech in rooms of these "
                             "reverberation times, in seconds. Another axis: "
@@ -286,10 +352,12 @@ def build_parser() -> argparse.ArgumentParser:
                        help="write what came from what, rooms and link "
                             "included")
 
-    s_trim = sub.add_parser("trim", help="trim leading/trailing silence")
+    s_trim = sub.add_parser("trim", help="cut the silence off both ends")
     s_trim.add_argument("src")
     s_trim.add_argument("dst")
-    s_trim.add_argument("--top-db", type=float, default=30.0)
+    s_trim.add_argument("--top-db", type=float, default=30.0,
+                        help="how far under the loudest frame a frame counts as "
+                             "silent, in dB (default 30)")
     return p
 
 
@@ -323,8 +391,11 @@ _HANDLER.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """Run one command. Exit status: 0 done, 1 a finding (a file that fails
     its check, no speech, nothing voiced, a target missed), 2 an error -- a
-    file that cannot be read, an argument that is wrong -- reported on one
-    line rather than as a traceback (``-v`` shows the traceback)."""
+    file that cannot be read, an argument that is wrong, memory that runs
+    out, anything else that stops it -- reported on one line rather than as
+    a traceback (``-v`` shows the traceback above that line, with the same
+    exit status), and 130 when it is stopped with Ctrl+C, as shells count
+    it."""
     _replace_what_stdout_cannot_write()          # before --help prints
     args = build_parser().parse_args(argv)
     # kudio's loggers only: DEBUG on the root logger is that of every package
@@ -333,6 +404,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if _HANDLER not in logger.handlers:
         logger.addHandler(_HANDLER)
     logger.setLevel(logging.DEBUG if args.verbose else logging.INFO)
+    for dest in _PATH_OPTIONS.get(args.command, ()):
+        if empty(getattr(args, dest)):
+            name = dest if dest == "file" else "--" + dest.replace("_", "-")
+            return _fail(args, f"{name} {EMPTY}")
 
     with warnings.catch_warnings():
         if not args.verbose:
@@ -340,11 +415,76 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         try:
             with layout_known():                 # a command reads files
                 return _run(args)
+        except KeyboardInterrupt:
+            print(f"kudio {args.command}: stopped", file=sys.stderr)
+            return 130
         except (KudioError, ValueError, OSError) as e:
-            if args.verbose:
-                raise
-            print(f"kudio {args.command}: {e}", file=sys.stderr)
-            return 2
+            caught, said = e, str(e)
+        except MemoryError as e:
+            caught = e
+            said = f"out of memory{f' ({e})' if str(e) else ''}{_memory_taken(args)}"
+        except Exception as e:      # noqa: BLE001 -- an error all the same, not a finding
+            caught, said = e, f"{type(e).__name__}: {e}"
+        if args.verbose:
+            traceback.print_exception(type(caught), caught, caught.__traceback__)
+        print(f"kudio {args.command}: {said}", file=sys.stderr)
+        return 2
+
+
+#: peak memory of a command over the size of its file as 32-bit samples, with
+#: the default settings: tracemalloc on 10 minutes at 16 kHz and 2 minutes at
+#: 44.1 kHz gave the same factors to within 1 (align's is per file of the two).
+#: convert's is over what it writes, one channel at --rate, and is most of it
+#: save_wave's: 6.5 at the file's rate, 5.5 taken up to 44.1 or 48 kHz, 6.9 a
+#: mono file and 8.3 a stereo one taken from 44.1 down to 16 kHz
+_MEMORY_FACTOR = {"report": 17, "loudness": 10, "normalize": 10, "enhance": 29,
+                  "compare": 41, "vad": 21, "pitch": 4, "align": 12, "convert": 7,
+                  "trim": 8}
+
+
+def _memory_taken(args) -> str:
+    """What the file of a command that ran out of memory takes: its samples as
+    32-bit floats, and about how much the command holds at its peak."""
+    paths = [getattr(args, dest, None) for dest in ("file", "src", "ref", "deg")]
+    paths = [p for p in paths if isinstance(p, str) and os.path.isfile(p)]
+    if not paths:
+        return ""
+    try:
+        from kudio import audio_info
+        infos = [audio_info(p, peak=False) for p in paths]
+    except Exception:           # noqa: BLE001 -- the estimate is a courtesy
+        return ""
+    size = sum(i.frames * i.channels * 4 for i in infos)
+    what = " and ".join(f"{p} holds {i.duration:.0f} s of {i.channels} channel(s) at "
+                        f"{i.sr} Hz" for p, i in zip(paths, infos))
+    said = f". {what}, {_amount(size)} as 32-bit samples"
+    if args.command == "convert":
+        # 16 kHz taken to 44.1 kHz is 2.76 times the samples the file holds
+        info = infos[0]
+        rate = args.rate or info.sr
+        held = round(info.frames * rate / info.sr) * 4
+        if held != size:
+            said += f"; at one channel and {rate} Hz, as convert writes it, {_amount(held)}"
+        # before any of that it reads every channel as 32-bit samples and
+        # mixes them to one beside them: 10 minutes of 44.1 kHz stereo taken
+        # to 8 kHz were said to need 128 MiB and took 308
+        reading = size + (size // info.channels if info.channels > 1 else 0)
+        if reading > _MEMORY_FACTOR["convert"] * held:
+            mixed = " and mixes its channels to one" if info.channels > 1 else ""
+            return said + (f", and convert takes about {_amount(reading)} at its peak, "
+                           f"while it reads the file{mixed}")
+        size = held
+    factor = _MEMORY_FACTOR.get(args.command)
+    if factor:
+        said += (f", and {args.command} takes about {factor} times that at its peak, "
+                 f"{_amount(factor * size)}")
+    return said
+
+
+def _amount(size: int) -> str:
+    if size >= 2**30:
+        return f"{size / 2**30:.1f} GiB"
+    return f"{size / 2**20:.{0 if size >= 10 * 2**20 else 1}f} MiB"
 
 
 def _replace_what_stdout_cannot_write() -> None:
@@ -365,9 +505,11 @@ def _show_warning(message, category, filename, lineno, file=None, line=None):
     print(f"warning: {message}", file=sys.stderr)
 
 
-def _fail(message: str) -> int:
-    """A refusal goes to stderr, so a redirected result stays clean."""
-    print(message, file=sys.stderr)
+def _fail(args, message: str) -> int:
+    """A refusal goes to stderr, so a redirected result stays clean, after the
+    command's name, as every error line is: with several commands in one log,
+    a line without it said nothing of whose it was."""
+    print(f"kudio {args.command}: {message}", file=sys.stderr)
     return 2
 
 
@@ -387,20 +529,20 @@ def _cmd_score(kudio, args) -> int:
 
     if args.per_item and Path(args.per_item).suffix.lower() not in (".csv", ".jsonl"):
         # said before the run rather than after it
-        return _fail(f"--per-item writes a .csv or a .jsonl file, not "
-                     f"{Path(args.per_item).name}")
+        return _fail(args, f"--per-item writes a .csv or a .jsonl file, not "
+                           f"{Path(args.per_item).name}")
     groups = args.groups
     if groups is not None and not Path(groups).is_file():
         try:
             groups = re.compile(groups)
         except re.error as e:
-            return _fail(f"--groups {args.groups!r} is not a file, and as a regular "
-                         f"expression it does not compile: {e}")
+            return _fail(args, f"--groups {args.groups!r} is not a file, and as a regular "
+                               f"expression it does not compile: {e}")
         if groups.groups < 1:
             # most likely a file name with a typo in it
-            return _fail(f"--groups {args.groups!r} is not a file, and as a regular "
-                         f"expression it has no group in parentheses to take the "
-                         f"speaker from")
+            return _fail(args, f"--groups {args.groups!r} is not a file, and as a regular "
+                               f"expression it has no group in parentheses to take the "
+                               f"speaker from")
     result = kudio.score_dataset(
         args.deg, reference=args.reference, baseline=args.baseline,
         metrics=args.metrics, sr=args.sr, pesq_mode=args.pesq_mode,
@@ -415,16 +557,45 @@ def _cmd_score(kudio, args) -> int:
         print(f"wrote {len(result.rows)} row(s) to {path}", file=sys.stderr)
     if args.bib:
         bib = Path(args.bib)
-        bib.parent.mkdir(parents=True, exist_ok=True)
-        bib.write_text(result.cite(), encoding="utf-8")
+        _textfile.write(bib, result.cite(), parents=True, what='BibTeX file')
         print(f"wrote {len(result.references)} BibTeX entries to {bib}", file=sys.stderr)
     return 1 if result.unscored else 0
+
+
+#: the options a command writes to, and whether each is a folder or a file
+_OUTPUTS = {'write_to': 'folder', 'split_to': 'folder', 'labels': 'file',
+            'per_item': 'file', 'manifest': 'file'}
+
+
+def _wrong_kind(args) -> Optional[str]:
+    """What is wrong with an output option that names a path of the other
+    kind, before anything is worked out: the operating system's words
+    were all there was, after the result had been printed, and a folder
+    given for --labels was said to be a matter of permission."""
+    for name, kind in _OUTPUTS.items():
+        value = getattr(args, name, None)
+        if not value:
+            continue
+        option = '--' + name.replace('_', '-')
+        if kind == 'folder' and os.path.exists(value) and not os.path.isdir(value):
+            return f"{option} {value} is a file; it needs a folder"
+        if kind == 'file' and os.path.isdir(value):
+            return f"{option} {value} is a folder; it needs a file"
+        from kudio._paths import file_in_the_way
+        blocker = file_in_the_way(value if kind == 'folder' else os.path.dirname(value) or '.')
+        if blocker is not None:
+            return f"{option} {value} cannot be written: {blocker} is a file, not a folder"
+    return None
 
 
 def _run(args) -> int:
     import numpy as np
 
     import kudio
+
+    wrong = _wrong_kind(args)
+    if wrong:
+        return _fail(args, wrong)
 
     if args.command == "devices":
         _cmd_devices(kudio)
@@ -465,8 +636,8 @@ def _run(args) -> int:
         y, sr = kudio.file_load(args.file, sr=None, mono=False)
         integrated = kudio.loudness(y, sr)
         if np.isnan(integrated):
-            return _fail(f"{args.file} has samples that are not finite, so its "
-                         f"loudness is undefined; repair it first")
+            return _fail(args, f"{args.file} has samples that are not finite, so its "
+                               f"loudness is undefined; repair it first")
         if integrated == float("-inf"):
             peak = float(np.max(np.abs(y)))
             print("integrated      -inf LUFS — " + (
@@ -518,20 +689,20 @@ def _run(args) -> int:
         # channels kept: a stereo file normalised stays stereo
         y, sr = kudio.file_load(args.src, sr=None, mono=False)
         if not np.any(y):
-            return _fail(f"{args.src} is digital silence; there is no level "
-                         f"to normalise")
+            return _fail(args, f"{args.src} is digital silence; there is no level "
+                               f"to normalise")
         if args.peak is not None:
             if not 0 < args.peak <= 1:
-                return _fail(f"--peak is a fraction of full scale, above 0 "
-                             f"and at most 1, got {args.peak:g}")
+                return _fail(args, f"--peak is a fraction of full scale, above 0 "
+                                   f"and at most 1, got {args.peak:g}")
             out = kudio.normalize(y, peak=args.peak)
             what = f"peak {args.peak}"
         else:
             lufs = -23.0 if args.lufs is None else args.lufs
             out = kudio.normalize_lufs(y, sr, lufs=lufs)
             if out is y:                  # handed back: too quiet to have a loudness
-                return _fail(f"{args.src} was not normalised and nothing was "
-                             f"written; --peak scales it by its peak instead")
+                return _fail(args, f"{args.src} was not normalised and nothing was "
+                                   f"written; --peak scales it by its peak instead")
             what = f"{lufs} LUFS"
         kudio.save_wave(args.dst, out, sr, subtype=args.subtype)
         print(f"wrote {args.dst} normalised to {what}")
@@ -542,7 +713,7 @@ def _run(args) -> int:
         params = {}
         for item in args.set:
             if "=" not in item:
-                return _fail(f"--set expects NAME=VALUE, got {item!r}")
+                return _fail(args, f"--set expects NAME=VALUE, got {item!r}")
             name, value = item.split("=", 1)
             params[name.strip()] = float(value)
 
@@ -575,8 +746,8 @@ def _run(args) -> int:
         if args.reference:
             reference, ref_sr = kudio.file_load(args.reference, sr=sr, mono=True)
         if args.noise and args.noises:
-            return _fail("pass --noise to fix the estimator or --noises to "
-                         "sweep it, not both")
+            return _fail(args, "pass --noise to fix the estimator or --noises to "
+                               "sweep it, not both")
         sweep = args.noises
         if sweep == ["all"]:
             sweep = list(kudio.NOISE_ESTIMATORS)
@@ -635,6 +806,10 @@ def _run(args) -> int:
                 kudio.save_wave(out_dir / f"{name}.wav", r.audio, sr)
             print(f"\nwrote {len([r for r in results if not r.error])} file(s) "
                   f"to {out_dir}")
+        # a method that failed is a finding, as a file that failed is one for
+        # convert --recursive: every one failing came back as 0
+        if any(r.error for r in results):
+            return 1
 
     elif args.command == "vad":
         y, sr = kudio.file_load(args.file, sr=None, mono=True)
@@ -719,8 +894,8 @@ def _run(args) -> int:
 
     elif args.command == "room":
         if args.make and args.file:
-            return _fail(f"--make builds a room and does not read {args.file}; "
-                         f"use --apply to put that file in a room")
+            return _fail(args, f"--make builds a room and does not read {args.file}; "
+                               f"use --apply to put that file in a room")
         if args.make:
             ir = kudio.rir(args.rate, rt60=args.rt60, drr_db=args.drr,
                            seed=args.seed)
@@ -732,8 +907,8 @@ def _run(args) -> int:
             return 0
 
         if not args.file:
-            return _fail("give an impulse response to measure, audio with "
-                         "--apply, or --make a room")
+            return _fail(args, "give an impulse response to measure, audio with "
+                               "--apply, or --make a room")
 
         if args.apply:
             y, sr = kudio.file_load(args.file, sr=None, mono=True)
@@ -751,9 +926,10 @@ def _run(args) -> int:
         print(f"T20         {measured.t20:8.3f} s")
         print(f"T30         {measured.t30:8.3f} s")
         print(f"EDT         {measured.edt:8.3f} s")
-        print(f"C50         {measured.c50:+8.2f} dB")
-        print(f"C80         {measured.c80:+8.2f} dB")
-        print(f"DRR         {measured.drr:+8.2f} dB")
+        from kudio.core.room import _signed
+        print(f"C50         {_signed(measured.c50, 2, 8)} dB")
+        print(f"C80         {_signed(measured.c80, 2, 8)} dB")
+        print(f"DRR         {_signed(measured.drr, 2, 8)} dB")
         return 0 if measured.reliable() else 1
 
     elif args.command == "channel":
@@ -789,8 +965,8 @@ def _run(args) -> int:
                              f"packet(s) rounds to none")
 
         if not steps:
-            return _fail("nothing asked for — try --telephone, --codec, --bits "
-                         "or --loss")
+            return _fail(args, "nothing asked for — try --telephone, --codec, --bits "
+                               "or --loss")
 
         kudio.save_wave(args.dst, y, sr)
         after = kudio.audio_report(y, sr)
@@ -807,7 +983,7 @@ def _run(args) -> int:
     elif args.command == "convert":
         if args.recursive:
             result = kudio.convert_folder(
-                args.src, args.dst, sr=args.rate, subtype=args.subtype,
+                args.src, args.dst, sr=args.rate, subtype=args.subtype or "PCM_16",
                 trim_db=args.trim_db, lufs=args.lufs)
             print(f"{result.written}/{result.total} file(s) -> {args.dst}")
             for path, reason in result.failed[:10]:
@@ -821,17 +997,17 @@ def _run(args) -> int:
         if args.trim_db is not None:
             y = kudio.trim_silence(y, top_db=args.trim_db)[0]
         if y.size == 0:
-            return _fail(_nothing_to_write(args.src, loaded))
+            return _fail(args, _nothing_to_write(args.src, loaded))
         if args.lufs is not None:
             y = kudio.normalize_lufs(y, sr, lufs=args.lufs)
         kudio.save_wave(args.dst, y, sr, subtype=args.subtype)
-        print(f"wrote {args.dst} ({sr} Hz, {args.subtype})")
+        print(f"wrote {args.dst} ({sr} Hz, {kudio.audio_info(args.dst).subtype})")
 
     elif args.command == "synth":
         if args.channel is None and (args.channel_loss is not None
                                      or args.channel_burst is not None):
-            return _fail("--channel-loss and --channel-burst change a link, "
-                         "so they need --channel")
+            return _fail(args, "--channel-loss and --channel-burst change a link, "
+                               "so they need --channel")
         link = args.channel
         if link is not None and (args.channel_loss is not None
                                  or args.channel_burst is not None):
@@ -866,7 +1042,7 @@ def _run(args) -> int:
         y, sr = kudio.file_load(args.src, sr=None, mono=True)
         trimmed, (a, b) = kudio.trim_silence(y, top_db=args.top_db)
         if trimmed.size == 0:
-            return _fail(_nothing_to_write(args.src, y))
+            return _fail(args, _nothing_to_write(args.src, y))
         kudio.save_wave(args.dst, trimmed, sr)
         print(f"trimmed [{a}:{b}] -> {args.dst} ({len(trimmed)} samples)")
     return 0

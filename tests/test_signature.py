@@ -229,6 +229,8 @@ def _call(name):
                                                      session=_Session(p808=True), **o),
         'loudness': lambda **o: kudio.loudness(clean, SR, **o),
         'true_peak': lambda **o: kudio.true_peak(clean, SR, **o),
+        'rt60': lambda **o: _room_figures(kudio.rt60(kudio.rir(SR, 0.5, drr_db=3.0, seed=0),
+                                                     SR, **o)),
         'cer': lambda **o: kudio.cer("the cat sat", "the hat sat", **o),
         'eer': lambda **o: kudio.eer(scores, labels, **o),
         'min_dcf': lambda **o: kudio.min_dcf(scores, labels, **o),
@@ -242,6 +244,10 @@ def _call(name):
         'f0_frame_error': lambda **o: kudio.f0_frame_error(f0_ref, f0_est, **o),
         'fine_pitch_error': lambda **o: kudio.fine_pitch_error(f0_ref, f0_est, **o),
     }[name]
+
+
+def _room_figures(room):
+    return np.array([room.t30, room.edt, room.c50, room.drr])
 
 
 #: (metric, the setting changed, its options before, after, a package the
@@ -277,6 +283,7 @@ MUTATIONS = [
     ('dnsmos_p808', 'librosa', {}, {'librosa': '0.9'}, None),
     ('loudness', 'block_size', {}, {'block_size': 0.2}, None),
     ('true_peak', 'oversample', {}, {'oversample': 1}, None),
+    ('rt60', 'band', {}, {'band': (707, 1414)}, None),
     ('cer', 'spaces', {}, {'spaces': True}, None),
     ('eer', 'method', {}, {'method': 'rocch'}, None),
     ('min_dcf', 'p_target', {'p_target': 0.05}, {'p_target': 0.2}, None),

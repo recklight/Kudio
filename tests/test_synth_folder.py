@@ -14,7 +14,6 @@ import stat
 import subprocess
 import sys
 import warnings
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -144,7 +143,7 @@ def test_the_output_that_fails_is_named(folder):
     seed, bad = fails
     with pytest.raises(kudio.FeatureError) as caught:
         syx.syn(seed=seed)
-    assert str(caught.value).startswith(f"{bad[0]}: loss=")
+    assert str(caught.value).startswith(f"Synthesizer.syn(): {bad[0]}: loss=")
 
 
 @pytest.mark.parametrize("target_sr", [None, 8000, 11025, 48000])
@@ -162,7 +161,9 @@ def test_the_packets_are_those_of_the_file_that_is_written(folder, clean_sr, tar
     syx = folder.build(channel=channel)
     with pytest.raises(kudio.FeatureError) as caught:
         syx.syn(seed=3, target_sr=target_sr)
-    assert str(caught.value) == f"{out}: {expected.value}"
+    said = str(expected.value)
+    assert said.startswith("dropouts(): ")
+    assert str(caught.value) == f"Synthesizer.syn(): {out}: {said[len('dropouts(): '):]}"
     assert folder.now() == folder.before
 
 
@@ -231,7 +232,7 @@ def test_an_mp3_that_was_cut_is_counted(folder):
         try:
             syx.syn(seed=seed)
         except kudio.FeatureError as e:
-            assert str(e).startswith(str(folder.out / "a_x_0dB.wav"))
+            assert str(e).startswith(f"Synthesizer.syn(): {folder.out / 'a_x_0dB.wav'}: ")
             assert folder.now() == folder.before
         else:
             shutil.rmtree(folder.out)

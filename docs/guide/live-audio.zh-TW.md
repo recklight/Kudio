@@ -2,6 +2,21 @@
 
 還在進來的音訊：從麥克風或網路上的裝置取得，錄的同時畫出來或降噪，以及播放。
 
+## 什麼時候用 {#when-to-use-it}
+
+| 要做的事 | 用 |
+|---|---|
+| 錄一段固定長度的錄音 | [`record`][kudio.core.stream.record] |
+| 錄到有人按停止為止，同時看音量 | [`StreamRecorder`][kudio.core.stream.StreamRecorder] |
+| 挑輸入裝置 | [`list_devices`][kudio.util.check.list_devices]、[`CheckDevice`][kudio.util.check.CheckDevice] |
+| 音訊進來的同時畫頻譜圖 | [`SpectrogramStream`][kudio.core.spectrogram.SpectrogramStream] |
+| 音訊進來的同時降噪 | [`StreamEnhancer`][kudio.enhance.streaming.StreamEnhancer] |
+| 播放陣列或檔案 | [`play_audio`][kudio.core.stream.play_audio] |
+| 自己讀輸入裝置或網路裝置的每一塊 | [`LocalStreamReader`][kudio.core.stream.LocalStreamReader]、[`RemoteStreamReader`][kudio.core.stream.RemoteStreamReader]、[`AudioBuffer`][kudio.core.buffer.AudioBuffer] |
+
+錄完的錄音就和其他檔案一樣（[音訊檔案](audio-files.md)）；所有頁面列在
+[依工作挑頁面](index.md#pick-a-page-by-the-job)。
+
 ## 需要 audio 套件組的部分 {#what-needs-the-audio-extra}
 
 ```bash
@@ -48,9 +63,10 @@ kudio.save_wave("take.wav", y, rec.sr)
 
 [`StreamRecorder`][kudio.core.stream.StreamRecorder] 在 PortAudio 的執行緒上擷取，保留每個樣本；
 GUI 裡由按鈕呼叫 [`start()`][kudio.core.stream.StreamRecorder.start] 和
-[`stop()`][kudio.core.stream.StreamRecorder.stop]。`sr=` 只是請求：裝置不接受時，依序試 16000、
-22050、44100 Hz，再試裝置的預設值，選定的結果記在 INFO。`rec.sr` 和 `rec.channels` 才是錄音
-實際的格式。打不開的輸入會丟出 `DeviceError`。
+[`stop()`][kudio.core.stream.StreamRecorder.stop]。`sr=` 就是錄音的取樣率：裝置不接受時，和
+`record()` 一樣丟出寫明裝置編號和取樣率的 `DeviceError`。沒給 `sr=` 時，依序試 16000、22050、
+44100 Hz，再試裝置的預設值，選定的結果記在 INFO。`rec.sr` 和 `rec.channels` 才是錄音實際的
+格式。
 
 | 任何執行緒都能安全呼叫 | 傳回 |
 |---|---|
@@ -120,8 +136,7 @@ SpectrogramStream(sr=16000, n_fft=512, hop_length=128, 257 bins, 3.00s window)
 - 第 *k* 欄涵蓋樣本 `[k*hop, k*hop + n_fft)`，不像離線 `STFT` 那樣置中，所以比同編號的離線欄
   晚半個音框；[`to_stft()`][kudio.core.spectrogram.SpectrogramStream.to_stft] 給出對應的幾何
   設定。
-- 它沒有鎖：在同一個執行緒裡 push 和畫，跨執行緒的部分交給 `StreamRecorder.drain()`。2-D 的
-  區塊會被 `FeatureError` 拒絕。
+- 它沒有鎖：在同一個執行緒裡 push 和畫，跨執行緒的部分交給 `StreamRecorder.drain()`。
 
 有 matplotlib（`kudio[viz]`）和麥克風時，即時畫面就是下面這段；要看降噪後的畫面，改成 push
 [`StreamEnhancer`][kudio.enhance.streaming.StreamEnhancer] 的 `enhancer.process(rec.drain())`
@@ -164,7 +179,7 @@ unsupported dtype: float64
 [`play_audio`][kudio.core.stream.play_audio] 收陣列和取樣率、路徑，或開啟中的 `wave.Wave_read`；
 大部分的失敗不丟例外，而是傳回一段說明，所以要檢查傳回值；`None` 表示播放了。陣列必須是 int16
 或 float32。陣列在背景播放，腳本下一行就結束的話聲音會被切掉；`sounddevice.wait()` 會等到播完。
-路徑照 `file_load` 的方式讀。沒有 sounddevice 時丟出 `DependencyError`。
+路徑照 `file_load` 的方式讀。
 
 ## 底層元件 {#the-lower-level-pieces}
 
@@ -206,4 +221,23 @@ if remote.connect_remote_device("192.168.1.50", 5000):
 
 連線一開啟，伺服器就送樣本，收到文字 `stop` 時應該停止。其他指令請在 `start()` 之前用
 [`sock_send()`][kudio.core.stream.RemoteStreamReader.sock_send] 送出。分成好幾段到達的一塊會被
-拼回來，最多再讀 `break_count`（10）次。參數在 API 參考的[即時音訊](../reference/live-audio.md)。
+拼回來，最多再讀 `break_count`（10）次。
+
+## 邊界與錯誤 {#limits-and-errors}
+
+| 函式 | 拒絕 | 照做 |
+|---|---|---|
+| 所有用到 sounddevice 的函式 | 沒裝 `kudio[audio]`（[`DependencyError`][kudio.exceptions.DependencyError]）；Linux 上沒有 PortAudio 函式庫（寫明系統套件的 [`DeviceError`][kudio.exceptions.DeviceError]） | |
+| [`record`][kudio.core.stream.record]、[`StreamRecorder`][kudio.core.stream.StreamRecorder]、[`Recorder`][kudio.core.stream.Recorder] | 裝置拒絕的取樣率、啟動不了的裝置（`DeviceError`，寫明裝置和取樣率）；`StreamRecorder` 在 `stop()` 之後 `start()`，裝置回來時取樣率不同；`Recorder` 的裝置不再送資料時，在錄音該結束之後十秒 | `StreamRecorder` 沒給 `sr=` 時依序試 16000、22050、44100 Hz，再試裝置的預設值，選定的結果記在 INFO；過了 `max_seconds` 錄音不再變長，`capped` 變成真 |
+| [`CheckDevice.default_input`][kudio.util.check.CheckDevice.default_input] | 啟動不了的預設輸入（`DeviceError`） | 沒有預設輸入時，用最後一個打得開、啟動得了的輸入 |
+| [`SpectrogramStream`][kudio.core.spectrogram.SpectrogramStream] | 兩個聲道、NaN 或 inf，或大到一幀的功率 float64 放不下的區塊（[`FeatureError`][kudio.exceptions.FeatureError]） | |
+| [`play_audio`][kudio.core.stream.play_audio] | | 大部分的失敗，包括既不是 int16 也不是 float32 的陣列，都傳回一段說明而不丟例外；`None` 表示播放了 |
+| [`LocalStreamReader`][kudio.core.stream.LocalStreamReader] | | 打不開的裝置讓它維持未初始化，`get_status()` 會這樣說；`on_frame` 裡丟出的例外記進記錄，串流照常進行 |
+| [`AudioBuffer`][kudio.core.buffer.AudioBuffer]、[`FetchBuffer`][kudio.core.buffer.FetchBuffer] | `get()` 超過 `timeout`（`TimeoutError`）；`get_fixed_size_data(0)`（`ValueError`）；`FetchBuffer` 收到不是 `AudioBuffer` 的東西（`TypeError`） | |
+
+## 延伸閱讀 {#further-reading}
+
+- [降噪](enhancement.md#audio-that-is-still-arriving)：`StreamEnhancer`，以及它的輸出和離線的差多少。
+- [STFT 與特徵](features.md)：離線的頻譜圖和它的幾何設定。
+- [`kudio devices`](../cli.md#devices)：在 shell 裡列出裝置。
+- API 參考的[即時音訊](../reference/live-audio.md)：每個參數。

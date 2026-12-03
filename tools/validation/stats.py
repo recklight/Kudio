@@ -663,4 +663,5 @@ def print_table():
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    from _exit import run
+    run(main)

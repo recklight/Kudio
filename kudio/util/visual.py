@@ -8,6 +8,7 @@ from typing import Any, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
+from kudio._paths import given_path
 from kudio.core.feature import _clip
 from kudio.core.io import copy_waves, file_load
 from kudio.exceptions import DependencyError, FeatureError
@@ -48,6 +49,7 @@ def _audio(file, name: str) -> Tuple[np.ndarray, int]:
 def history_plot(history: Any, metrics: str = 'loss',
                  save_fig: Optional[str] = None) -> None:
     """Plot every history curve whose key contains *metrics* (Keras History)."""
+    save_fig = given_path(save_fig, 'save_fig', 'history_plot')
     for_legend = []
     color = ['r', 'g', 'b', 'c', 'm', 'y', 'k', 'b--', 'r:', 'c:', 'm:', 'k:', 'g--', 'y--']
     for index, key in enumerate(history.history.keys()):
@@ -127,6 +129,7 @@ class Common:
         """Save the figure when *is_save* was given: a bare name, ``loss`` or
         ``loss.png``, in *fig_dir*, and a path with a folder in it where it
         points."""
+        dir = given_path(dir, 'dir', 'Common.save')
         if self.is_save:
             target = Path(dir)
             if target.parent == Path('.'):
@@ -140,6 +143,7 @@ class Common:
     def plot_stft_w_2mfe(f: Union[str, Path], n_mels: int = 40,
                          sub_mfe_fq: int = 48000) -> None:
         """Waveform + two mel spectrograms (full band vs. ``sub_mfe_fq``)."""
+        f = given_path(f, 'f', 'Common.plot_stft_w_2mfe')
         f = Path(f)
         y, sr = _audio(f, 'plot_stft_w_2mfe')
 
@@ -206,6 +210,7 @@ class WaveVisualizer(Common):
             self.ax[idx, 1].set_xlabel("")
 
     def save(self, path: Union[str, Path]) -> None:
+        path = given_path(path, 'path', 'WaveVisualizer.save')
         path = Path(path)
         if path.exists():
             log.warning("File or path already exists: %s", path)
@@ -213,6 +218,7 @@ class WaveVisualizer(Common):
         self.plt.savefig(path)
 
     def copy_wave(self, path: Union[str, Path], wave_list: Any) -> None:
+        path = given_path(path, 'path', 'WaveVisualizer.copy_wave')
         copy_waves(path, wave_list)
 
 

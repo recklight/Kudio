@@ -452,7 +452,8 @@ def _same_track(got, want, what):
     """The same pitch and the same voicing, and the same probability of it. Below scipy
     1.12 the last is the same but for its last bits: there ``special.betainc``, which
     kudio takes the thresholds' weights from, and ``stats.beta``, which librosa does, are
-    two pieces of code, and 19 of the 100 weights are one bit apart."""
+    two pieces of code: on scipy 1.10.1, 17 of the 100 weights differ, by 1e-15 at most,
+    and 25 of the cdf values, by about 6 ulp at most."""
     _same(got[0], want[0], f"f0 of {what}")
     _same(got[1], want[1], f"voiced of {what}")
     if tuple(int(n) for n in scipy.__version__.split('.')[:2]) >= (1, 12):

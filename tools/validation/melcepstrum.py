@@ -34,7 +34,8 @@ What it checks:
    its script reads files.
 
 It prints the largest differences and exits with 1 if one is past its
-tolerance. The run takes about two minutes.
+tolerance, and with 2, having compared nothing, without pysptk or fastdtw.
+The run takes about two minutes.
 """
 from __future__ import annotations
 
@@ -114,7 +115,7 @@ def main():
     start = time.perf_counter()
     if pysptk is None:
         print("pysptk and fastdtw are needed: there is nothing to compare with")
-        return 1
+        return 2
     import scipy
     print(f"kudio {kudio.__version__} from {Path(kudio.__file__).parent}; pysptk "
           f"{pysptk.__version__}; numpy {np.__version__}, scipy {scipy.__version__}, "
@@ -161,6 +162,7 @@ def main():
 
 
 if __name__ == '__main__':
+    from _exit import run
     with warnings.catch_warnings():
         warnings.simplefilter('ignore', FutureWarning)
-        sys.exit(main())
+        run(main)

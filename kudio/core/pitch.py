@@ -7,11 +7,15 @@ moment the fundamental is weak -- which it is over a phone, through a
 high-pass, or on any male voice whose f0 sits below the first bin anyone
 bothers to draw.
 
+>>> sr = 16000
+>>> t = np.arange(2 * sr) / sr
+>>> phase = 2 * np.pi * np.cumsum(110 + 40 * t) / sr          # gliding up
+>>> y = 0.3 * sum(np.sin(k * phase) / k for k in range(1, 9)) * (t > 0.5) * (t < 1.5)
 >>> track = kudio.f0(y, sr)
->>> track.median_hz, track.voiced_ratio
-(118.3, 0.61)
->>> track.f0[track.voiced].min()                          # doctest: +SKIP
-94.2
+>>> round(track.median_hz, 1), round(track.voiced_ratio, 2)
+(150.2, 0.55)
+>>> round(float(track.f0[track.voiced].min()))
+131
 
 **Half of this is the voicing decision.** An estimator asked "what is the
 pitch of this frame" always answers, including for silence, for a door
@@ -42,9 +46,9 @@ from typing import List, Optional, Tuple
 import numpy as np
 
 from kudio._numbers import count, flag, real, within
-from kudio._samples import finite, one_channel
-from kudio.core import _yin
-from kudio.core._policy import sample_rate, warn
+from kudio._samples import finite, in_float32, one_channel
+from kudio.core import _spectral, _yin
+from kudio.core._policy import called_as, sample_rate, warn
 from kudio.exceptions import FeatureError
 
 __all__ = ['PitchTrack', 'f0']
@@ -74,6 +78,18 @@ class PitchTrack:
     :param times: centre time of each frame, in seconds.
     :param length: the tracked signal's length in samples, which ends a run
         voiced to the last frame; ``None`` for a track built without it.
+    :param sr: the rate of the signal tracked, in Hz.
+    :param fmin: the bottom of the search range it was tracked over, in Hz.
+    :param fmax: the top of it, in Hz.
+    :param hop_length: samples between frames.
+
+    >>> sr = 16000
+    >>> t = np.arange(2 * sr) / sr
+    >>> phase = 2 * np.pi * np.cumsum(110 + 40 * t) / sr          # gliding up
+    >>> y = 0.3 * sum(np.sin(k * phase) / k for k in range(1, 9)) * (t > 0.5) * (t < 1.5)
+    >>> track = kudio.f0(y, sr)
+    >>> print(track)
+    median 150.2 Hz  ·  131.5-168.6 Hz (4.3 semitones)  ·  55% voiced
     """
 
     f0: np.ndarray
@@ -94,7 +110,18 @@ class PitchTrack:
     @property
     def voiced_ratio(self) -> float:
         """Fraction of frames with a pitch. Not the same as speech: an ``f``
-        or an ``s`` is speech and has no pitch."""
+        or an ``s`` is speech and has no pitch.
+
+        :returns: from 0 to 1.
+
+        >>> sr = 16000
+        >>> t = np.arange(2 * sr) / sr
+        >>> phase = 2 * np.pi * np.cumsum(110 + 40 * t) / sr          # gliding up
+        >>> y = 0.3 * sum(np.sin(k * phase) / k for k in range(1, 9)) * (t > 0.5) * (t < 1.5)
+        >>> track = kudio.f0(y, sr)
+        >>> round(track.voiced_ratio, 2)
+        0.55
+        """
         return float(np.mean(self.voiced)) if len(self) else 0.0
 
     @property
@@ -103,6 +130,15 @@ class PitchTrack:
 
         The median and not the mean: an octave error is a factor of two, and
         one of those moves a mean far enough to matter.
+
+        :returns: Hz.
+
+        >>> sr = 16000
+        >>> t = np.arange(sr) / sr
+        >>> hz = 150 * 2 ** (np.sin(2 * np.pi * 2 * t) / 12)   # a semitone either way
+        >>> track = kudio.f0(0.3 * np.sin(2 * np.pi * np.cumsum(hz) / sr), sr)
+        >>> round(track.median_hz, 1)
+        150.2
         """
         values = self.f0[self.voiced]
         return float(np.median(values)) if values.size else float('nan')
@@ -112,6 +148,17 @@ class PitchTrack:
 
         Percentiles rather than min/max, because a single misjudged frame at
         the octave sets both extremes.
+
+        :param low: the lower percentile, 5 by default.
+        :param high: the upper one, 95 by default.
+        :returns: ``(low_hz, high_hz)``; both nan when nothing was voiced.
+
+        >>> sr = 16000
+        >>> t = np.arange(sr) / sr
+        >>> hz = 150 * 2 ** (np.sin(2 * np.pi * 2 * t) / 12)   # a semitone either way
+        >>> track = kudio.f0(0.3 * np.sin(2 * np.pi * np.cumsum(hz) / sr), sr)
+        >>> [round(hz, 1) for hz in track.range_hz()]
+        [142.6, 158.2]
         """
         values = self.f0[self.voiced]
         if not values.size:
@@ -126,6 +173,15 @@ class PitchTrack:
         60 Hz of range means something different at the bottom of a male voice
         than at the top of a female one; twelve semitones is an octave either
         way.
+
+        :returns: semitones, from the 5th to the 95th percentile.
+
+        >>> sr = 16000
+        >>> t = np.arange(sr) / sr
+        >>> hz = 150 * 2 ** (np.sin(2 * np.pi * 2 * t) / 12)   # a semitone either way
+        >>> track = kudio.f0(0.3 * np.sin(2 * np.pi * np.cumsum(hz) / sr), sr)
+        >>> round(track.semitone_range, 1)            # 2 asked, the ends trimmed
+        1.8
         """
         lo, hi = self.range_hz()
         if not (np.isfinite(lo) and np.isfinite(hi)) or lo <= 0:
@@ -133,7 +189,18 @@ class PitchTrack:
         return float(12.0 * np.log2(hi / lo))
 
     def summary(self) -> dict:
-        """Everything above as plain numbers, for a report or a CSV row."""
+        """Everything above as plain numbers, for a report or a CSV row.
+
+        :returns: ``frames``, ``voiced_ratio``, ``median_hz``, ``low_hz``,
+            ``high_hz`` and ``semitone_range``.
+
+        >>> sr = 16000
+        >>> t = np.arange(sr) / sr
+        >>> hz = 150 * 2 ** (np.sin(2 * np.pi * 2 * t) / 12)   # a semitone either way
+        >>> track = kudio.f0(0.3 * np.sin(2 * np.pi * np.cumsum(hz) / sr), sr)
+        >>> sorted(track.summary())
+        ['frames', 'high_hz', 'low_hz', 'median_hz', 'semitone_range', 'voiced_ratio']
+        """
         lo, hi = self.range_hz()
         return {
             'frames': len(self),
@@ -165,6 +232,18 @@ class PitchTrack:
         A run ends a hop after its last frame's centre, and one voiced to the
         last frame ends with the signal, :attr:`length` samples in; a hop
         after the last centre would be 3.010 s on a 3 s file.
+
+        :param min_seconds: the shortest run kept, in seconds.
+        :returns: the runs, in order.
+
+        >>> sr = 16000
+        >>> t = np.arange(sr) / sr
+        >>> hz = 150 * 2 ** (np.sin(2 * np.pi * 2 * t) / 12)   # a semitone either way
+        >>> y = 0.3 * np.sin(2 * np.pi * np.cumsum(hz) / sr)
+        >>> y[4000:12000] = 0                         # half a second of silence
+        >>> track = kudio.f0(y, sr)
+        >>> [(round(a, 2), round(b, 2)) for a, b in track.voiced_segments()]
+        [(0.0, 0.31), (0.7, 1.0)]
         """
         min_seconds = within(min_seconds, 'min_seconds', 'PitchTrack.voiced_segments',
                              FeatureError, low=0, of=' of seconds')
@@ -191,10 +270,24 @@ class PitchTrack:
 
         Saveable with :func:`kudio.save_labels`, so a pitch track can be
         opened as a label track in an editor rather than only read as numbers.
+
+        :param min_seconds: leave out voiced runs shorter than this, 0.05 s by
+            default.
+        :returns: one :class:`kudio.Label` per voiced run, ``voiced 1``,
+            ``voiced 2`` and so on.
+
+        >>> sr = 16000
+        >>> t = np.arange(2 * sr) / sr
+        >>> phase = 2 * np.pi * np.cumsum(110 + 40 * t) / sr          # gliding up
+        >>> y = 0.3 * sum(np.sin(k * phase) / k for k in range(1, 9)) * (t > 0.5) * (t < 1.5)
+        >>> track = kudio.f0(y, sr)
+        >>> track.to_labels()
+        [Label(start=0.45, end=1.56, text='voiced 1')]
         """
         from kudio.core.dataset import Label
-        return [Label(start=a, end=b, text=f"voiced {i + 1}")
-                for i, (a, b) in enumerate(self.voiced_segments(min_seconds))]
+        with called_as('PitchTrack.to_labels', 'PitchTrack.voiced_segments'):
+            spans = self.voiced_segments(min_seconds)
+        return [Label(start=a, end=b, text=f"voiced {i + 1}") for i, (a, b) in enumerate(spans)]
 
 
 def f0(y: np.ndarray, sr: int, *, fmin: float = SPEECH_FMIN,
@@ -215,6 +308,15 @@ def f0(y: np.ndarray, sr: int, *, fmin: float = SPEECH_FMIN,
     50 to 1000   12 %
     ===========  ======
 
+    A frame is judged on all of its window, 2048 samples at 16 kHz, 128 ms. A
+    pause shorter than that, digital silence included, has voice in every
+    window that covers it and comes back voiced: of 100 ms of silence in a
+    steady 200 Hz tone, all 10 frames centred in it are voiced, and of 300 ms,
+    11 of the 30, each one a frame whose window reaches the tone. librosa's
+    pYIN answers the same, frame for frame.
+
+    :param y: a mono waveform.
+    :param sr: its rate, in Hz.
     :param fmin: bottom of the search range, in Hz. Nothing below it is
         found; a voice below it is reported as something wrong above it.
     :param fmax: top of the search range. The period of a pitch within half a
@@ -242,9 +344,13 @@ def f0(y: np.ndarray, sr: int, *, fmin: float = SPEECH_FMIN,
         whole range, 73 ms of 65 to 400 Hz, and with ``center=False`` for a
         clip shorter than a frame.
 
-    >>> track = kudio.f0(y, 16000, fmin=80, fmax=300)      # doctest: +SKIP
-    >>> track.median_hz                                    # doctest: +SKIP
-    124.7
+    >>> sr = 16000
+    >>> t = np.arange(2 * sr) / sr
+    >>> phase = 2 * np.pi * np.cumsum(110 + 40 * t) / sr          # gliding up
+    >>> y = 0.3 * sum(np.sin(k * phase) / k for k in range(1, 9)) * (t > 0.5) * (t < 1.5)
+    >>> track = kudio.f0(y, sr)
+    >>> round(track.median_hz, 1), [round(v) for v in track.range_hz()]
+    (150.2, [132, 169])
     """
     center = flag(center, 'center', 'f0', FeatureError)
     sr = sample_rate(sr, 'f0', FeatureError)
@@ -252,19 +358,17 @@ def f0(y: np.ndarray, sr: int, *, fmin: float = SPEECH_FMIN,
     if y.ndim != 1:
         # reshape(-1) would read a stereo clip as one interleaved signal at
         # half its pitch: fan.wav would come back at 65 Hz instead of 126
-        raise FeatureError(f"f0 takes mono audio, got shape {y.shape}; pass "
+        raise FeatureError(f"f0(): takes mono audio, got shape {y.shape}; pass "
                            f"one channel or mix down first")
-    with np.errstate(over='ignore'):        # a float64 past float32 is inf in it
-        y = finite(y, 'f0', FeatureError).astype(np.float32, copy=False)
-    finite(y, 'f0', FeatureError)
+    y = in_float32(finite(y, 'f0', FeatureError), 'f0', FeatureError)
     low, high = real(fmin), real(fmax)
     if low is None or high is None or not 0 < low < high:
         raise FeatureError(
-            f"need 0 < fmin < fmax, got fmin={fmin!r}, fmax={fmax!r}")
+            f"f0(): need 0 < fmin < fmax, got fmin={fmin!r}, fmax={fmax!r}")
     fmin, fmax = low, high
     if fmax > sr / 2:
         raise FeatureError(
-            f"fmax={fmax} Hz is above Nyquist for sr={sr}; nothing up there "
+            f"f0(): fmax={fmax} Hz is above Nyquist for sr={sr}; nothing up there "
             f"survived sampling.")
     if hop_length is None:
         hop = max(1, int(sr // 100))
@@ -283,7 +387,7 @@ def f0(y: np.ndarray, sr: int, *, fmin: float = SPEECH_FMIN,
         frame_length = count(frame_length, 'frame_length', 'f0', FeatureError, ' of samples')
     if frame_length < needed:
         raise FeatureError(
-            f"frame_length={frame_length} is too short for fmin={fmin:g} Hz at "
+            f"f0(): frame_length={frame_length} is too short for fmin={fmin:g} Hz at "
             f"sr={sr}: two periods need {needed} samples. Raise frame_length "
             f"or raise fmin.")
 
@@ -299,6 +403,7 @@ def f0(y: np.ndarray, sr: int, *, fmin: float = SPEECH_FMIN,
                            f"{frame_length} that center=False needs")
 
     if len(y):
+        _spectral.power_fits(y, frame_length, 'f0')
         if 2 * reach > _TOO_FAR * _yin.FINE:
             limit = (_TOO_FAR + 0.5) / (12 * _yin.SPEED)
             warn(f"f0(): the hop is {hop} samples, {1000 * hop / sr:.3g} ms, and voicing is told "

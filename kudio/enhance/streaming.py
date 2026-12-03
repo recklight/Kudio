@@ -10,7 +10,15 @@ feeds the previous frame's estimate into this one, and MCRA updates its noise
 estimate a frame at a time — both are *state plus an update*, and
 :class:`StreamEnhancer` is the overlap-add machinery around them. It shares
 those objects with the offline path rather than reimplementing the maths, so
-the two cannot give different answers to the same question.
+each frame gets the same update. The frames are not the same ones: the
+offline STFT centres frame *k* on sample ``k * hop``, padding the start, and
+a stream cannot pad with audio it has not heard, so its frame *k* starts
+there. On a clip that opens with a second of noise, the first second of the
+stream differs from the offline output by 2 to 7 dB under it. ``'mcra'``
+and ``'minimum'`` forget where they started and follow the offline output
+to 30 dB and more within four seconds, ``'minimum'`` to the bit; ``'initial'``
+averages its opening frames once and keeps that, so the stream stays about
+27 dB from the offline output to the end, an SI-SDR 0.2 to 0.4 dB apart.
 
 >>> enhancer = kudio.StreamEnhancer(sr=16000, method='logmmse')
 >>> for block in microphone:                             # doctest: +SKIP
@@ -37,9 +45,9 @@ from typing import Optional
 import numpy as np
 
 from kudio._numbers import count
-from kudio._samples import one_channel
+from kudio._samples import fits, one_channel
 from kudio.core._framing import overlapped
-from kudio.core._policy import sample_rate
+from kudio.core._policy import called_as, sample_rate
 from kudio.enhance.spectral import (
     METHODS,
     RECURSIVE_METHODS,
@@ -70,7 +78,32 @@ class StreamEnhancer:
     :param n_fft: analysis frame; also the latency.
     :param hop_length: ``n_fft // 4`` when omitted, and when 0. One too long for
         the window is refused, as :func:`kudio.spectral_enhance` refuses it.
+    :param window: any window name :func:`scipy.signal.get_window` accepts,
+        ``'hann'`` by default.
+    :param noise_kwargs: settings for the noise tracker, as
+        :func:`kudio.make_noise_tracker` takes them.
     :param params: method parameters, defaulted from ``METHODS[method]``.
+    :raises FeatureError: for a *method* that does not stream, a parameter
+        the method does not take or one out of its range, a *noise* tracker
+        that cannot stream, a window it does not know, and an *n_fft* or
+        *hop_length* that is not a whole number of samples of 1 or more.
+
+    The first ``n_fft - hop_length`` samples, 384 at the defaults, 24 ms at
+    16 kHz, come back faded in. Only some of the frames over them have
+    arrived, and dividing by that share of the window energy would scale
+    them up instead, an output peak of 6.5 from an input of 0.37. The rest,
+    the end included, comes back whole where the gain is 1.
+
+    >>> rng = np.random.default_rng(0)
+    >>> t = np.arange(16000) / 16000
+    >>> noisy = 0.3 * np.sin(2 * np.pi * 220 * t) + 0.05 * rng.standard_normal(16000)
+    >>> enh = kudio.StreamEnhancer(16000)
+    >>> enh.process(noisy[:300]).shape          # less than a frame: nothing yet
+    (0,)
+    >>> parts = [enh.process(b) for b in np.array_split(noisy[300:], 40)]
+    >>> out = np.concatenate(parts + [enh.flush()])
+    >>> out.shape, enh.frames_seen
+    ((16000,), 125)
     """
 
     def __init__(self, sr: int, method: str = 'logmmse', *,
@@ -84,7 +117,7 @@ class StreamEnhancer:
             offline = "" if method not in METHODS else \
                 f" It works offline: kudio.spectral_enhance(y, sr, {method!r})."
             raise FeatureError(
-                f"{method!r} does not run on a stream: StreamEnhancer runs the "
+                f"StreamEnhancer(): {method!r} does not run on a stream: it runs the "
                 f"decision-directed rules, {', '.join(STREAMABLE_METHODS)}, "
                 f"whose state carries from one frame to the next.{offline}")
 
@@ -92,11 +125,13 @@ class StreamEnhancer:
         unknown = set(params) - set(settings)
         if unknown:
             raise FeatureError(
-                f"{method!r} does not take {', '.join(sorted(unknown))}. "
+                f"StreamEnhancer(): {method!r} does not take {', '.join(sorted(unknown))}. "
                 f"It takes: {', '.join(sorted(settings))}")
         settings.update(params)
-        from kudio.enhance.spectral import _check_ranges
-        _check_ranges(method, settings)
+        from kudio.enhance.spectral import _check_noise, _check_ranges, _settings
+        _check_ranges(method, settings, 'StreamEnhancer')
+        noise_kwargs = _settings(noise_kwargs, 'noise_kwargs', 'StreamEnhancer')
+        _check_noise(noise, noise_kwargs, 'StreamEnhancer', 'noise_kwargs')
 
         self.sr = sr
         self.method = method
@@ -105,17 +140,19 @@ class StreamEnhancer:
         self.hop_length = max(1, self.n_fft // 4) if not hop_length else \
             count(hop_length, 'hop_length', 'StreamEnhancer', FeatureError, ' of samples')
         self.settings = settings
-        self._noise_kwargs = dict(noise_kwargs or {})
+        self._noise_kwargs = noise_kwargs
         self._g_min = 10.0 ** (settings.get('gain_floor_db', -25.0) / 20.0)
 
-        self._window = _get_window(window, self.n_fft)
+        self._window = _get_window(window, self.n_fft, 'StreamEnhancer')
         _check_overlap(overlapped(self._window ** 2, self.hop_length), self.n_fft,
                        self.hop_length, 'StreamEnhancer')
-        # Analysis and synthesis both apply the window (WOLA), so what has to
-        # sum to a constant is w^2, not w. Measuring it beats assuming it: an
-        # untested COLA assumption shows up as a periodic amplitude ripple at
-        # the hop rate, which is easy to hear and hard to attribute.
-        self._wola_norm = _overlap_sum(self._window ** 2, self.hop_length)
+        # Analysis and synthesis both apply the window (WOLA), so a sample is
+        # divided by the w^2 of every frame over it. That sum is a constant
+        # only for some windows and hops -- Hann at half its length swings
+        # between 0.5 and 1 -- so it is kept for each position within a hop,
+        # not as one number: one number left a ripple at the hop rate, down
+        # to 0.667 of the input with Hann at 50% overlap and a gain of 1.
+        self._steady = _steady_sum(self._window ** 2, self.hop_length)
         self.reset()
 
     def _normalise(self, values: np.ndarray, norm: np.ndarray) -> np.ndarray:
@@ -129,26 +166,35 @@ class StreamEnhancer:
 
         Clamping the divisor at the steady state turns that into a short fade
         instead. The edges genuinely carry less information than the middle;
-        attenuating them says so, amplifying them lies about it.
+        attenuating them says so, amplifying them lies about it. *values*
+        start at a frame boundary, so the steady state of each is that of
+        its place within the hop.
         """
-        return values / np.maximum(norm, self._wola_norm)
+        steady = np.resize(self._steady, len(values))
+        return values / np.maximum(norm, steady)
 
     # ------------------------------------------------------------- properties
 
     @property
     def latency_seconds(self) -> float:
-        """How far behind the output runs: one analysis frame."""
+        """How far behind the output runs: one analysis frame, in seconds."""
         return self.n_fft / self.sr
 
     @property
     def frames_seen(self) -> int:
+        """Frames analysed since the last :meth:`reset`."""
         return self._frames
 
     # ---------------------------------------------------------------- process
 
     def reset(self) -> None:
-        """Forget every buffer and estimate, keeping the configuration."""
-        self._tracker = make_noise_tracker(self.noise, **self._noise_kwargs)
+        """Forget every buffer and estimate, keeping the configuration.
+
+        Call it between two recordings, so the noise estimate of one does not
+        start the other.
+        """
+        with called_as('StreamEnhancer', 'make_noise_tracker', 'estimate_noise_psd'):
+            self._tracker = make_noise_tracker(self.noise, **self._noise_kwargs)
         self._state = DecisionDirected(
             make_gain_rule(self.method, self.settings),
             self.settings.get('alpha', 0.98))
@@ -173,6 +219,9 @@ class StreamEnhancer:
         at the end; sample *i* of that concatenation lines up with sample *i*
         of the input.
 
+        :param block: mono samples, any length, at the rate given.
+        :returns: float32, the samples that are finished; empty until a whole
+            frame has arrived.
         :raises FeatureError: for a block that is not mono, or holds NaN or inf.
             The stream is as it was before it.
         """
@@ -180,13 +229,14 @@ class StreamEnhancer:
                            dtype=np.float64)
         if block.ndim != 1:
             # flattened, a stereo block is one interleaved signal twice as long
-            raise FeatureError(f"StreamEnhancer takes mono blocks, got shape "
+            raise FeatureError(f"StreamEnhancer.process(): takes mono blocks, got shape "
                                f"{block.shape}")
         bad = int(np.count_nonzero(~np.isfinite(block)))
         if bad:
             # in the noise estimate it would be NaN for good
-            raise FeatureError(f"StreamEnhancer.process() got {bad} sample(s) that are not finite "
+            raise FeatureError(f"StreamEnhancer.process(): got {bad} sample(s) that are not finite "
                                f"(NaN or inf); repair the block first, or feed zeros in its place")
+        fits(block, 'StreamEnhancer.process', FeatureError, works='float32', role='gives back')
         self._input = np.concatenate([self._input, block])
         self._samples_in += len(block)
 
@@ -202,6 +252,16 @@ class StreamEnhancer:
         than dropped — a stream that quietly loses its final 30 ms is the kind
         of bug that only shows up on short takes — and stops where the input
         stopped, so the whole output is as long as the whole input.
+
+        :returns: float32, the rest of the output.
+
+        >>> rng = np.random.default_rng(0)
+        >>> t = np.arange(16000) / 16000
+        >>> noisy = 0.3 * np.sin(2 * np.pi * 220 * t) + 0.05 * rng.standard_normal(16000)
+        >>> enh = kudio.StreamEnhancer(16000)
+        >>> out = np.concatenate([enh.process(noisy), enh.flush()])
+        >>> len(out) == len(noisy)
+        True
         """
         while len(self._input):
             padded = np.zeros(self.n_fft, dtype=np.float64)
@@ -260,17 +320,15 @@ class StreamEnhancer:
         return out
 
 
-def _get_window(name: str, size: int) -> np.ndarray:
-    from scipy.signal import get_window
-    return np.asarray(get_window(name, size, fftbins=True), dtype=np.float64)
+def _get_window(name: str, size: int, who: str) -> np.ndarray:
+    """The window, or kudio's refusal in the name of *who* when there is no
+    such: scipy's own ValueError named neither."""
+    from kudio.core import _spectral
+    return np.asarray(_spectral.window(name, size, who), dtype=np.float64)
 
 
-def _overlap_sum(window: np.ndarray, hop: int) -> float:
-    """The constant a windowed overlap-add converges to in the steady state."""
-    total = np.zeros(len(window))
-    for offset in range(-len(window), len(window) + 1, hop):
-        lo, hi = max(0, offset), min(len(window), offset + len(window))
-        if hi > lo:
-            total[lo:hi] += window[lo - offset:hi - offset]
-    middle = total[len(window) // 4: 3 * len(window) // 4]
-    return float(np.median(middle)) or 1.0
+def _steady_sum(window: np.ndarray, hop: int) -> np.ndarray:
+    """What a windowed overlap-add sums to at each of the *hop* positions
+    after a frame boundary, once every frame over them has arrived: the
+    window at that position, one hop on, two hops on, ..."""
+    return np.array([window[i::hop].sum() for i in range(hop)])

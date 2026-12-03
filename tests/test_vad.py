@@ -2,6 +2,7 @@
 """Voice activity detection."""
 import inspect
 import re
+import warnings
 
 import numpy as np
 import pytest
@@ -21,6 +22,90 @@ def test_finds_the_two_bursts(speech):
     assert a1 == pytest.approx(2.05, abs=0.12)
     assert b0 == pytest.approx(3.45, abs=0.12)
     assert b1 == pytest.approx(4.85, abs=0.12)
+
+
+def _voice(seconds=3.0, sr=SR):
+    t = np.arange(int(seconds * sr)) / sr
+    return t, sum(np.sin(2 * np.pi * 150 * h * t) / h for h in range(1, 20))
+
+
+def test_an_offset_is_not_level():
+    """0.03 of DC set the floor at -30 dBFS, 3 dB under a voice at -27, and
+    held the waveform off zero: 0.707 of the frames were speech, and 0.0 with
+    the offset. One that drifts is taken out frame by frame as well."""
+    t, voiced = _voice()
+    gate = np.sin(2 * np.pi * 1.5 * t) > -0.3
+    y = 0.05 * voiced * gate + 1e-4 * np.random.default_rng(0).standard_normal(t.size)
+    plain = kudio.vad_frames(y, SR)
+    assert round(float(plain.mean()), 3) == 0.707
+    for offset in (0.03, -0.5, 0.2 * np.sin(2 * np.pi * 0.3 * t)):
+        assert np.array_equal(kudio.vad_frames(y + offset, SR), plain)
+        assert kudio.vad(y + offset, SR) == kudio.vad(y, SR)
+
+
+def test_an_offset_moves_no_span_of_the_bursts(speech):
+    """The fixture's two bursts and the hiss under them, with an offset on
+    top, and the zero crossings of the hiss with it."""
+    for offset in (0.03, -0.1):
+        assert kudio.vad(speech + offset, SR) == kudio.vad(speech, SR)
+
+
+def test_an_offset_alone_is_digital_silence():
+    """What taking the mean out leaves of a constant frame is rounding, 1e-17
+    of 0.03, and not a level to measure a floor or a frame by."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for c in (0.03, 0.5, -0.2):
+            for y in (np.full(SR, c), np.full(SR, c, dtype=np.float32)):
+                assert kudio.vad(y, SR) == []
+                assert not kudio.vad_frames(y, SR).any()
+
+
+def test_a_voice_with_no_pause_in_it_comes_back_empty_and_says_so():
+    """Nothing in it is quieter than the rest, so there is no floor to stand
+    above: 2.8 dB from the loudest frame to the quietest 15%. Every frame is
+    harmonic, and the warning names the way out."""
+    t, voiced = _voice()
+    y = 0.05 * voiced * (1 - 0.15 * (1 + np.sin(2 * np.pi * 4 * t)))
+    with pytest.warns(UserWarning) as caught:
+        assert kudio.vad(y, SR) == []
+    message, = [str(w.message) for w in caught]
+    assert message == (
+        "vad(): found no speech in a clip with no quiet part to take a floor from: its "
+        "loudest frame is 2.8 dB above its quietest 15%, and a frame has to stand 8 dB "
+        "above them. 100% of its frames are harmonic. Speech with no pause in it, cut to "
+        "the words or held as a vowel, comes out this way, and so does a steady hum or fan, "
+        "which the flatness test takes for harmonic too. Leave the room tone around the "
+        "speech in the clip, or pass threshold_db=-inf to judge each frame on the flatness "
+        "test alone")
+    for name in ("vad_frames", "vad_split", "vad_trim", "speech_ratio"):
+        with pytest.warns(UserWarning, match=rf"^{name}\(\): found no speech in a clip with no "):
+            getattr(kudio, name)(y, SR)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert kudio.vad(y, SR, threshold_db=-np.inf) == [(0.0, 3.0)]
+        hiss = 1e-4 * np.random.default_rng(3).standard_normal(SR // 2)
+        assert kudio.speech_ratio(np.concatenate([hiss, y, hiss]), SR) > 0.7
+        assert kudio.vad(y, SR, threshold_db=np.inf) == []
+
+
+def test_noise_alone_warns_where_the_flatness_test_takes_it_for_harmonic():
+    """White noise is flat and says nothing. A fan is band-limited, which the
+    flatness test reads as harmonic, and it warns as a held vowel does: the
+    docstring says so."""
+    rng = np.random.default_rng(5)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert kudio.vad(0.05 * rng.standard_normal(5 * SR), SR) == []
+    fan = 0.03 * kudio.lowpass(rng.standard_normal(5 * SR), SR, cutoff=1000)
+    with pytest.warns(UserWarning, match=r"^vad\(\): found no speech in a clip with no "):
+        assert kudio.vad(fan, SR) == []
+
+
+def test_speech_with_pauses_gives_no_warning(speech):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert len(kudio.vad(speech, SR)) == 2
 
 
 def test_spans_are_ordered_and_disjoint(speech):
@@ -169,14 +254,22 @@ def _markdown_lines(doc):
 def test_the_example_output_is_fenced_not_a_link():
     """vad()'s example prints a list of tuples, and the docs choke on it.
 
-    ``[(0.31, 1.84), (2.42, 3.97)]`` alone on a line is a link to markdown,
+    ``[(0.02, 0.98), (2.02, 2.98)]`` alone on a line is a link to markdown,
     so building the docs tries to resolve it as a python identifier. Fencing
     the example keeps it literal. Escaping the bracket would please the docs
     build and leave a stray backslash in ``help(kudio.vad)``, which is why
-    the backslash is checked here too.
+    the backslash is checked here too. The output is the one the example
+    gives, run here as it is written.
     """
     doc = inspect.getdoc(kudio.vad)
-    assert '[(0.31, 1.84), (2.42, 3.97)]' in doc, "the example went missing"
+    assert '[(0.02, 0.98), (2.02, 2.98)]' in doc, "the example went missing"
+    sr = 16000
+    t = np.arange(4 * sr) / sr
+    voiced = sum(np.sin(2 * np.pi * 130 * k * t) / k for k in range(1, 12)) / 6
+    words = np.sin(2 * np.pi * 0.5 * t) > 0.3
+    y = 0.3 * voiced * words + 0.003 * np.random.default_rng(0).standard_normal(t.size)
+    assert [(round(start, 2), round(end, 2)) for start, end in kudio.vad(y, sr)] == [
+        (0.02, 0.98), (2.02, 2.98)]
     assert '\\' not in doc, "an escape leaked into the docstring"
     offenders = [line for line in _markdown_lines(doc)
                  if _SHORTCUT_REFERENCE.match(line.strip())]
@@ -211,7 +304,8 @@ def _under_an_ultrasonic_floor(seed=1):
 
 def test_a_band_finds_speech_that_an_ultrasonic_floor_hides(speech):
     y, _ = _under_an_ultrasonic_floor()
-    assert kudio.vad(y, 192000) == [], "the floor outweighs the voice"
+    with pytest.warns(UserWarning, match=r"^vad\(\): found no speech in a clip with no "):
+        assert kudio.vad(y, 192000) == [], "the floor outweighs the voice"
     found = kudio.vad(y, 192000, band=(100, 4000))
     expected = kudio.vad(speech, SR)
     assert len(found) == len(expected) == 2
@@ -238,6 +332,14 @@ def test_a_band_that_is_not_one_is_refused(speech, band):
         kudio.vad(speech, SR, band=band)
 
 
+def test_a_band_past_half_the_rate_is_refused(speech):
+    """(100, 9000) at 16 kHz was taken, and the message held low alone to 8000 Hz."""
+    with pytest.raises(FeatureError) as caught:
+        kudio.vad(speech, SR, band=(100, 9000))
+    assert str(caught.value) == ("vad(): needs a band with 0 <= low < high <= 8000 Hz, half "
+                                 "the rate, got (100, 9000)")
+
+
 # -- short clips ------------------------------------------------------------------
 def _hiss(seconds, sr=SR, seed=7):
     return 0.001 * np.random.default_rng(seed).standard_normal(int(round(seconds * sr)))
@@ -257,13 +359,18 @@ def test_a_clip_of_any_length_is_judged(sr, band):
     for seconds in (0.19, 0.0, 2.0 / sr, 0.001, 0.01, 0.0299, 0.03, 0.0399, 0.04, 0.05,
                     0.1, 0.3, 0.42, 0.43, 0.44, 0.5):
         y = word[:int(round(seconds * sr))]
-        assert kudio.vad(y, sr, band=band) == [], "nothing in it is quieter than the rest"
-        assert kudio.vad_split(y, sr, band=band) == []
-        trimmed, span = kudio.vad_trim(y, sr, band=band)
-        assert span == (0, len(y)) and len(trimmed) == len(y)
-        assert kudio.speech_ratio(y, sr, band=band) == 0.0
-        mask = kudio.vad_frames(y, sr, band=band)
-        assert mask.dtype == bool and len(mask) == 1 + len(y) // 256 and not mask.any()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            assert kudio.vad(y, sr, band=band) == [], "nothing in it is quieter than the rest"
+            assert kudio.vad_split(y, sr, band=band) == []
+            trimmed, span = kudio.vad_trim(y, sr, band=band)
+            assert span == (0, len(y)) and len(trimmed) == len(y)
+            assert kudio.speech_ratio(y, sr, band=band) == 0.0
+            mask = kudio.vad_frames(y, sr, band=band)
+            assert mask.dtype == bool and len(mask) == 1 + len(y) // 256 and not mask.any()
+        # and where there are frames to judge, it says why
+        assert all("(): found no speech in a clip with no quiet part" in str(w.message)
+                   for w in caught), [str(w.message) for w in caught]
 
 
 @pytest.mark.parametrize("lead, word", [(0.1, 0.1), (0.1, 0.2), (0.1, 0.3), (0.05, 0.15)])
@@ -296,7 +403,11 @@ def test_a_frame_of_its_own_is_its_own_floor():
     the threshold says it need not be."""
     for seconds in (0.001, 0.02, 0.0399):
         y = _word(seconds)
-        assert kudio.vad(y, SR, min_speech=0.0, pad=0.0) == []
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            assert kudio.vad(y, SR, min_speech=0.0, pad=0.0) == []
+        assert all("(): found no speech in a clip with no quiet part" in str(w.message)
+                   for w in caught)
         found = kudio.vad(y, SR, threshold_db=-1.0, min_speech=0.0, pad=0.0)
         assert found == [(0.0, len(y) / SR)]
         assert kudio.vad(y, SR, threshold_db=-1.0, min_speech=0.0, pad=0.0,
@@ -349,3 +460,9 @@ def test_a_cut_keeps_its_type_and_its_channel_axis(speech, kind):
     assert kudio.vad_trim(y, SR)[0].dtype == kind
     assert all(piece.dtype == kind for piece in kudio.vad_split(y, SR))
     assert kudio.vad_trim(y[:, None], SR)[0].shape[1:] == (1,)
+
+
+def test_the_fixture_is_made_at_11025_hz():
+    """Its second burst was a sample short of its slice there."""
+    from conftest import make_speech
+    assert len(make_speech(11025)) == 6 * 11025

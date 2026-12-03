@@ -5,6 +5,9 @@ and wavelet_low_pass_filter around it. tests/test_against_pywavelets.py holds it
 PyWavelets bit for bit."""
 from __future__ import annotations
 
+import re
+import warnings
+
 import numpy as np
 import pytest
 
@@ -188,3 +191,28 @@ def test_the_filters_are_left_to_the_first_call():
             "kudio.wavelet_low_pass_filter([0.1, -0.2] * 50); "
             "assert 'kudio.enhance._wavelet_filters' in sys.modules")
     subprocess.check_call([sys.executable, "-c", code])
+
+
+def test_float32_samples_near_their_limit_are_filtered_in_float64_where_float32_overflows():
+    """The approximation grows level by level: float32 samples at 1e38 summed
+    past what float32 holds and all 16000 came back NaN, with numpy's
+    warnings alone."""
+    t = np.arange(16000) / 16000
+    y = np.sin(2 * np.pi * 200 * t).astype(np.float32)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        loud = kudio.wavelet_low_pass_filter(y * np.float32(1e38))
+    assert loud.dtype == np.float32
+    assert np.allclose(loud / np.float32(1e38), kudio.wavelet_low_pass_filter(y), atol=1e-5)
+
+
+def test_what_comes_out_past_float32_is_refused_for_its_size():
+    t = np.arange(16000) / 16000
+    y = (np.sin(2 * np.pi * 200 * t) * 3e38).astype(np.float32)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(kudio.FeatureError) as caught:
+            kudio.wavelet_low_pass_filter(y)
+    assert re.match(r"^wavelet_low_pass_filter\(\): the samples that come out go as high as "
+                    r"\S+, and float32, which it gives them back in, holds 3\.4e\+38 at most; "
+                    r"audio runs from -1 to 1$", str(caught.value)), str(caught.value)

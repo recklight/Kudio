@@ -19,7 +19,7 @@ import pytest
 
 import kudio
 
-from conftest import make_speech
+from conftest import beside_a_thread_that_warns, make_speech
 
 SR = 16000
 #: float64, so that 1e160 of it is still finite
@@ -180,7 +180,7 @@ for _fn in (kudio.ncm, kudio.csii):
         f'{_fn.__name__}: shorter than a frame': (_fn, (CLIP[:100], CLIP[:100], SR), {}),
         f'{_fn.__name__}: silent reference': (_fn, (np.zeros(SR), CLIP[:SR], SR), {}),
     })
-# SIIB needs 5.45 s of speech, which of these signals only SPEECH (6 s) holds
+# SIIB needs 5.46 s of speech, which of these signals only SPEECH (6 s) holds
 _GAPPED = np.concatenate([CLIP, np.zeros(4 * SR)])
 for _fn in (kudio.siib, kudio.siib_gauss):
     NAN.update({
@@ -402,7 +402,8 @@ def test_a_warning_from_inside_score_names_the_line_that_called_score():
     value, caught = _caught(kudio.score, (CLIP[:100], CLIP[:100], SR, ['lsd', 'llr', 'wss']), {})
     assert all(math.isnan(v) for v in value.values())
     assert [w.filename for w in caught] == [__file__] * 3
-    assert [str(w.message).split('(')[0] for w in caught] == ['lsd', 'llr', 'wss']
+    assert [str(w.message).split(': ')[:2] for w in caught] == [
+        ['score()', name] for name in ('lsd', 'llr', 'wss')]
 
 
 @pytest.mark.parametrize("case", PANEL_READS)
@@ -412,3 +413,57 @@ def test_the_phrase_kudiostudio_reads_a_reason_from_comes_first(case):
     said = " ".join(str(w.message) for w in caught)
     first = next((p for p in PANEL_PHRASES if p in said), None)
     assert first == PANEL_READS[case], said
+
+
+# -- warnings gathered for one call, on one thread ----------------------------------------
+def test_a_gathering_block_takes_this_calls_warnings_and_no_other_threads():
+    from kudio.core._policy import collecting, warn
+
+    def gathered():
+        out = []
+        for _ in range(2000):
+            with collecting() as heard:
+                warn("x(): mine")
+            out.append(heard)
+        return out
+
+    lists, given, reached = beside_a_thread_that_warns(gathered)
+    assert lists == [["x(): mine"]] * 2000
+    assert given > 0 and reached == given
+
+
+def test_a_gathering_block_that_keeps_errors_raises_what_the_filters_make_one():
+    """Synthesizer reads headers with it: a warning the caller made an error
+    stops the run before the output folder is emptied."""
+    from kudio.core._policy import collecting, give, warn
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with collecting() as heard:
+            warn("x(): one")
+            give("x(): two", RuntimeWarning)
+        assert heard == ["x(): one", "x(): two"]
+        with pytest.raises(UserWarning, match=r"^x\(\): three$"):
+            with collecting(errors=True):
+                warn("x(): three")
+        with pytest.raises(RuntimeWarning, match=r"^x\(\): four$"):
+            with collecting(errors=True):
+                give("x(): four", RuntimeWarning)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        with collecting(errors=True) as heard:
+            warn("x(): five")
+        assert heard == ["x(): five"]
+
+
+def test_reading_the_rates_of_a_set_keeps_no_warning_from_another_thread(tmp_path):
+    """score_dataset read the headers under simplefilter('ignore'), which for
+    that while silenced every thread's warnings."""
+    from kudio.core.dataset_score import _set_rate
+    files = []
+    for i in range(30):
+        files.append(tmp_path / f"{i}.wav")
+        kudio.save_wave(files[-1], np.zeros(160), 16000)
+    rates, given, reached = beside_a_thread_that_warns(
+        lambda: [_set_rate(files, "reference") for _ in range(20)])
+    assert rates == [16000] * 20
+    assert given > 0 and reached == given

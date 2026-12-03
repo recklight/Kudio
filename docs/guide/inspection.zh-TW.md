@@ -1,15 +1,6 @@
 # 檢查錄音 {#inspecting-a-recording}
 
-現場的錄音沒有乾淨的版本可以比對。這些函式只看錄音本身：
-
-| 問題 | 用 | 需要 |
-|---|---|---|
-| 技術上有沒有毛病？ | [`audio_report`][kudio.core.report.audio_report] | 核心安裝 |
-| 有沒有突出的嗡聲或尖鳴？ | [`tonal_lines`][kudio.core.lines.tonal_lines] | 核心安裝 |
-| 聽起來多大聲？ | [`loudness`][kudio.core.loudness.loudness] 和旁邊的函式 | 核心安裝 |
-| 殘響多重？ | [`srmr`][kudio.core.srmr.srmr] | 核心安裝 |
-| 語音比雜訊高多少？ | [`wada_snr`][kudio.core.wada.wada_snr] | 核心安裝 |
-| 聽的人會怎麼說？ | [`dnsmos`][kudio.core.dnsmos.dnsmos] | `kudio[dnsmos]` 和 DNS-Challenge 的權重 |
+現場的錄音沒有乾淨的版本可以比對。這些函式只看錄音本身。
 
 範例共用一段錄音：一個 140 Hz 的聲音在嘶聲上時有時無。
 
@@ -24,6 +15,20 @@ voice = sum(np.cos(2 * np.pi * 140 * k * t) / k for k in range(1, 55))
 words = np.sin(2 * np.pi * 0.7 * t) > -0.3          # talk, pause, talk, ...
 take = 0.05 * voice * words + 0.002 * rng.standard_normal(t.size)
 ```
+
+## 什麼時候用 {#when-to-use-it}
+
+| 問題 | 用 | 需要 |
+|---|---|---|
+| 技術上有沒有毛病？ | [`audio_report`][kudio.core.report.audio_report] | 核心安裝 |
+| 有沒有突出的嗡聲或尖鳴？ | [`tonal_lines`][kudio.core.lines.tonal_lines] | 核心安裝 |
+| 聽起來多大聲？ | [`loudness`][kudio.core.loudness.loudness] 和旁邊的函式 | 核心安裝 |
+| 殘響多重？ | [`srmr`][kudio.core.srmr.srmr] | 核心安裝 |
+| 語音比雜訊高多少？ | [`wada_snr`][kudio.core.wada.wada_snr] | 核心安裝 |
+| 聽的人會怎麼說？ | [`dnsmos`][kudio.core.dnsmos.dnsmos] | `kudio[dnsmos]` 和 DNS-Challenge 的權重 |
+
+旁邊有乾淨原始錄音的，請到[品質評估](metrics.md)評分；所有頁面列在
+[依工作挑頁面](index.md#pick-a-page-by-the-job)。
 
 ## 不需參考訊號的健康檢查 {#a-health-check-with-no-reference}
 
@@ -58,7 +63,7 @@ print(report.problems())
 | `non_finite_samples` | NaN 或 inf 的樣本 | 有就列，而且只列這一項 |
 
 SNR 估計是從最安靜的一成音框讀出底噪，所以需要含雜訊的停頓：沒有停頓時會讀到大約 1 dB，
-意思是不知道，不是很差。含 NaN 或 inf 的片段照樣量，唯一的發現就是個數。全部通過只是
+意思是不知道，不是很差。全部通過只是
 技術上的結論；聽起來如何要看 [DNSMOS](#dnsmos-what-a-listener-would-say)。
 
 ### 削峰與頻寬受限 {#clipping-and-band-limits}
@@ -101,7 +106,7 @@ neighbourhood; 50.00 Hz comb, 5 lines (harmonics 1-5)`。它只說哪些頻率�
 單位 LUFS：K 加權、每 100 ms 取 400 ms 區塊的均方值、-70 LUFS 絕對門檻和低 10 LU 的相對
 門檻，最後平均。門檻把停頓排除在外：錄音後面接十秒房間底噪，RMS 從 -29.2 降到
 -30.9 dBFS，響度仍是 -29.2 LUFS。多聲道以聲道在後的方式傳入，最多五個，所以立體聲檔案要用
-`mono=False` 載入。短於一個區塊的片段會丟出指向 `block_size=` 的 `FeatureError`。
+`mono=False` 載入。
 
 ### 正規化與對齊響度 {#normalising-and-matching}
 
@@ -145,7 +150,8 @@ print(f"{kudio.loudness_range(drift, sr):.1f} LU")
 
 [`loudness_over_time`][kudio.core.loudness.loudness_over_time] 每 100 ms 量一個 3 s 的視窗，
 或用 [`MOMENTARY`][kudio.core.loudness.MOMENTARY] 量 400 ms；`times` 是視窗中心，靜音是
-`-inf`。[`loudness_range`][kudio.core.loudness.loudness_range] 是 EBU Tech 3342 定義的值。
+`-inf`。[`loudness_range`][kudio.core.loudness.loudness_range] 是 EBU Tech 3342 定義的值，
+從 3 s 的曲線算出來。
 
 ## 真峰值 {#true-peak}
 
@@ -160,7 +166,8 @@ print(f"samples {peak:.2f} dBFS, true peak {kudio.true_peak(tricky, sr):+.2f} dB
 samples -3.01 dBFS, true peak +0.02 dBTP
 ```
 
-[`true_peak`][kudio.core.loudness.true_peak] 過取樣到至少 192 kHz（BS.1770-4 附錄 2）。
+[`true_peak`][kudio.core.loudness.true_peak] 過取樣到至少 192 kHz（BS.1770-4 附錄 2），
+最多 48 倍，也就是 4 kHz 需要的倍數；`oversample=` 可以自己定倍數，1 到 48。
 EBU R 128 容許最多 -1 dBTP，而 `normalize_lufs` 只對樣本發警告，所以正規化之後要再量真峰值。
 
 ## 殘響有多重：SRMR {#how-reverberant-srmr}
@@ -200,8 +207,7 @@ for snr_db in (0, 10, 20):
 ```
 
 [`wada_snr`][kudio.core.wada.wada_snr] 從樣本分布有多尖讀出 SNR。[^wada] 20 dB 以上時語音
-本身的影響比雜訊大，所以讀到很高的值就當作「乾淨」。短於 1 s，或停頓是數位靜音的片段，
-得到 nan。
+本身的影響比雜訊大，所以讀到很高的值就當作「乾淨」。
 
 ## DNSMOS：聽的人會怎麼說 {#dnsmos-what-a-listener-would-say}
 
@@ -225,6 +231,27 @@ print(score.summary())
 `kudio report take.wav` 找到問題時結束碼是 1，`kudio loudness take.wav --target -23` 在沒達到
 目標時是 1；`kudio score` 給出整個測試集的平均 SRMR、WADA-SNR 或 DNSMOS
 （[命令列](../cli.md#score)）。
+
+## 邊界與錯誤 {#limits-and-errors}
+
+| 函式 | 拒絕 | 照做 |
+|---|---|---|
+| [`audio_report`][kudio.core.report.audio_report] | 兩個聲道、空的片段、不是正數的取樣率、大到一幀的功率 float64 放不下的樣本（[`FeatureError`][kudio.exceptions.FeatureError]） | 含 NaN 或 inf 的片段照樣量，發出警告，唯一的發現就是個數；短於 0.4 s 時 `lufs` 是 nan |
+| [`tonal_lines`][kudio.core.lines.tonal_lines] | 兩個聲道、NaN 或 inf、大到一幀的功率 float64 放不下的樣本（`FeatureError`） | |
+| [`loudness`][kudio.core.loudness.loudness] | 短於一個 400 ms 區塊的片段，訊息會指向 `block_size=`；超過五個聲道；大到一個區塊的平方和 float64 放不下的樣本（`FeatureError`） | NaN 或 inf 得到 nan 並發出警告；靜音是 `-inf` |
+| [`loudness_over_time`][kudio.core.loudness.loudness_over_time]、[`loudness_range`][kudio.core.loudness.loudness_range] | 短於 3 s 視窗的片段；大到一個區塊的平方和 float64 放不下的樣本（`FeatureError`）；`loudness_over_time` 可以給短一點的視窗量短片段 | |
+| [`normalize_lufs`][kudio.core.loudness.normalize_lufs] | 大到一個區塊的平方和 float64 放不下的樣本；float32 的片段，會被推過 3.4e38、float32 放不下的目標響度（`FeatureError`） | 被推過滿刻度的樣本照樣超過 1.0 傳回，並發出警告 |
+| [`match_loudness`][kudio.core.loudness.match_loudness] | 任一段大到一個區塊的平方和 float64 放不下；float32 的片段，會被調過 3.4e38、float32 放不下的參考（`FeatureError`） | |
+| [`true_peak`][kudio.core.loudness.true_peak] | | NaN 或 inf 得到 nan 並發出警告 |
+| [`srmr`][kudio.core.srmr.srmr]、[`wada_snr`][kudio.core.wada.wada_snr] | 兩個聲道；`srmr` 還拒絕 8 和 16 kHz 以外的取樣率（`ValueError`） | 片段太短量不了時得到 nan 並發出警告：`srmr` 是切掉靜音後不到一個 256 ms 視窗，`wada_snr` 是短於 1 s 或停頓是數位靜音 |
+| [`dnsmos`][kudio.core.dnsmos.dnsmos]、[`dnsmos_p808`][kudio.core.dnsmos.dnsmos_p808] | 找不到權重，訊息寫明去哪裡取得（`FeatureError`）；沒裝 `kudio[dnsmos]` 時丟出寫明套件組的 [`DependencyError`][kudio.exceptions.DependencyError] | |
+
+## 延伸閱讀 {#further-reading}
+
+- [品質評估](metrics.md)：有乾淨的參考訊號之後，拿它來評分。
+- [降噪](enhancement.md)：報告找到雜訊之後怎麼處理。
+- [指標驗證](../validation.md)：SRMR、WADA-SNR、DNSMOS 和響度量測各自和什麼比對過。
+- API 參考的[檢查](../reference/inspection.md)：每個參數。
 
 [^srmr]: T. H. Falk, C. Zheng and W.-Y. Chan, "A non-intrusive quality and intelligibility measure of reverberant and dereverberated speech", IEEE Trans. Audio, Speech, Lang. Process. 18(7), pp. 1766-1774, 2010, doi:10.1109/TASL.2010.2052247. The normalised variant: J. F. Santos, M. Senoussaoui and T. H. Falk, "An improved non-intrusive intelligibility metric for noisy and reverberant speech", Proc. IWAENC 2014, pp. 55-59, doi:10.1109/IWAENC.2014.6953337.
 [^bs1770]: Recommendation ITU-R BS.1770-4 (10/2015), "Algorithms to measure audio programme loudness and true-peak audio level". Annex 1 is the loudness measurement and Annex 2 the true-peak meter.

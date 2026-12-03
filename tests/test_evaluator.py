@@ -97,13 +97,13 @@ def test_score_runs_the_newer_measures_when_they_are_named():
 
 
 def test_score_runs_siib_by_name_and_says_when_the_pair_is_too_short():
-    """6 s of the test signal hold the 5.45 s of speech SIIB needs, and 5 s
+    """6 s of the test signal hold the 5.46 s of speech SIIB needs, and 5 s
     do not; through score the warning is siib's own."""
     ref, deg = _pair(6.0)
     assert kudio.score(ref, deg, 16000, ['siib', 'siib_gauss']) == {
         'siib': kudio.siib(ref, deg, 16000),
         'siib_gauss': kudio.siib_gauss(ref, deg, 16000)}
-    with pytest.warns(UserWarning, match=r"^siib_gauss\(\): the pair is 80000 samples"):
+    with pytest.warns(UserWarning, match=r"^score\(\): siib_gauss: the pair is 80000 samples"):
         got = kudio.score(ref[:80000], deg[:80000], 16000, ['siib_gauss'])
     assert np.isnan(got['siib_gauss'])
 
@@ -345,7 +345,7 @@ def test_stoi_of_digital_silence_is_nan_on_every_call(name, silent):
             value = kudio.score(ref, deg, 16000, [name])[name]
         assert np.isnan(value)
         assert [str(w.message) for w in caught] == [
-            f"{name}(): {silent} is digital silence throughout, so there is no "
+            f"score(): {name}: {silent} is digital silence throughout, so there is no "
             f"envelope to correlate; scored nan"]
         assert caught[0].filename == __file__
 
@@ -379,17 +379,65 @@ def test_the_snr_family_scores_an_ordinary_pair_by_its_definitions():
         assert got == _snr_family_written_out(ref, deg), trial
 
 
-def test_a_constant_output_scores_0_db_si_sdr_and_says_where_that_comes_from():
+def test_the_baseline_does_not_depend_on_the_order_of_eval(tmp_path, monkeypatch):
+    """The Baseline is every noisy file's mean and each method its own files',
+    whichever method was scored last; methods scored on different files say
+    so once, with each one's count."""
+    import warnings
+    from kudio import AudioEvaluate
+    paths = []
+    for i in range(4):
+        path = tmp_path / f"{i}.wav"
+        kudio.save_wave(path, np.zeros(1600, np.float32), 16000)
+        paths.append(str(path))
+    scores = {'Baseline': [1.0, 2.0, 3.0, 4.0], 'a': [5.0, 6.0, 7.0, 8.0],
+              'b': [9.0, 10.0, 11.0, float('nan')]}
+
+    def rows(self, method, files, columns, caller='eval'):
+        return [{'method': method, 'clean': c, 'noisy': n, 'file': str(f),
+                 **{col: scores[method][i] for col in columns}}
+                for i, (c, n, f) in enumerate(zip(paths, paths, files))]
+
+    monkeypatch.setattr(AudioEvaluate, "_score_rows", rows)
+    tables = []
+    for order in (('a', 'b'), ('b', 'a')):
+        ev = AudioEvaluate(paths, paths)
+        for method in order:
+            ev.eval(method, paths)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            df = ev.get_df().set_index('Enh_method')
+        said = [str(w.message) for w in caught]
+        assert len(said) == 1 and said[0].startswith("AudioEvaluate.get_df(): the methods "
+                                                     "were not scored on the same files")
+        assert "Baseline 4" in said[0] and "a 4" in said[0] and "b 3" in said[0]
+        tables.append(df.sort_index())
+    for df in tables:
+        column = df.columns[0]
+        assert df.loc['Baseline', column] == 2.5
+        assert df.loc['a', column] == 6.5 and df.loc['b', column] == 10.0
+    assert tables[0].equals(tables[1])
+
+
+@pytest.mark.parametrize("name", ["stoi", "estoi"])
+def test_stoi_at_a_rate_that_is_not_whole_is_refused_by_name(name):
+    y = np.sin(2 * np.pi * 300 * np.arange(16000) / 16000)
+    with pytest.raises(ValueError, match=rf"^score\(\): {name} cannot score this pair: "
+                                         rf"{name.upper()} needs a whole sample "
+                                         r"rate, got 16000\.5 Hz"):
+        kudio.score(y, y, 16000.5, [name])
+
+
+def test_a_constant_output_has_no_si_sdr_and_says_why():
     """Silence, or a DC offset alone, leaves nothing once its mean is out: no
-    projection on the reference and no residual, and 0 dB is what the 1e-12
-    guards make of 0 / 0. It stays a number, so an output that collapses
-    still pulls a mean down instead of dropping out of it."""
+    projection on the reference and no residual, 0 / 0. Read as 0 dB it would
+    score above a real output at -5 dB."""
     import warnings
     ref, _ = _pair()
     for deg in (np.zeros_like(ref), np.full_like(ref, 0.3)):
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            assert kudio.si_sdr(ref, deg) == 0.0
+            assert np.isnan(kudio.si_sdr(ref, deg))
         said = [str(w.message) for w in caught]
         assert len(said) == 1 and said[0].startswith("si_sdr(): deg is constant"), said
         assert caught[0].filename == __file__
@@ -434,7 +482,7 @@ def test_score_gives_nan_where_pystoi_or_bss_eval_would_raise(name, case):
         value = kudio.score(ref, deg, 16000, [name])[name]
     assert np.isnan(value)
     said = [str(w.message) for w in caught]
-    assert len(said) == 1 and said[0].startswith(f"{name}(): "), said
+    assert len(said) == 1 and said[0].startswith(f"score(): {name}: "), said
     assert said[0].endswith("; scored nan"), said
     assert caught[0].filename == __file__
 
@@ -606,3 +654,38 @@ def test_pesq_exe_refuses_a_rate_the_program_does_not_run_at(wav_dir, monkeypatc
                                          r"program runs at 8000 or 16000 Hz"):
         ev.pesq_score_exe(rate=rate)
     assert calls == []
+
+
+@pytest.mark.parametrize("metric", ["snr", "sdr", "stoi", "segsnr", "lsd", "llr"])
+def test_score_says_a_metrics_warning_in_its_own_name_with_the_metric(metric):
+    """score() is the function that was called, stoi() and sdr() are no
+    functions kudio exports, and segsnr is said segmental_snr() inside; the
+    warning names score() and the metric as it was asked for."""
+    import warnings
+    ref, deg = (s.astype(np.float64) for s in _pair())
+    with warnings.catch_warnings(record=True) as said:
+        warnings.simplefilter("always")
+        assert np.isnan(kudio.score(ref * 1e200, deg * 1e200, 16000, [metric])[metric])
+    texts = [str(w.message) for w in said if w.category is UserWarning]
+    assert texts and all(t.startswith(f"score(): {metric}: ") for t in texts), texts
+
+
+def test_eval_metrics_says_a_metrics_warning_in_its_own_name_with_the_metric():
+    import warnings
+    ref, deg = (s.astype(np.float64) for s in _pair())
+    with warnings.catch_warnings(record=True) as said:
+        warnings.simplefilter("always")
+        _, stoi, sdr = eval_metrics(16000, ref * 1e200, deg * 1e200)
+    assert stoi is None and sdr is None
+    texts = sorted(str(w.message) for w in said if w.category is UserWarning)
+    assert [t.split(":")[:2] for t in texts] == [["eval_metrics()", " sdr"],
+                                                 ["eval_metrics()", " stoi"]], texts
+
+
+def test_a_metric_called_on_its_own_still_warns_in_its_own_name():
+    import warnings
+    ref, deg = (s.astype(np.float64) for s in _pair())
+    with warnings.catch_warnings(record=True) as said:
+        warnings.simplefilter("always")
+        assert np.isnan(kudio.snr(ref * 1e200, deg * 1e200))
+    assert [str(w.message).split(":")[0] for w in said] == ["snr()"]

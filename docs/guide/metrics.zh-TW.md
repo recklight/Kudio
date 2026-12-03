@@ -1,9 +1,23 @@
 # 品質評估 {#measuring-quality}
 
-這裡的每個指標都拿處理過的錄音和它來源的乾淨錄音比；沒有乾淨錄音時，請看
-[檢查錄音](inspection.md)。SNR、SI-SDR、segmental SNR 和 SDI 拿第 *i* 個樣本和第 *i* 個樣本比，
+這裡的每個指標都拿處理過的錄音和它來源的乾淨錄音比。SNR、SI-SDR、segmental SNR 和 SDI 拿第 *i* 個樣本和第 *i* 個樣本比，
 所以只要晚一個樣本，完美的複本 SI-SDR 就掉到大約 +12 dB，而分數本身不會告訴你原因是延遲。
 挑指標之前，先把兩段對齊。
+
+## 什麼時候用 {#when-to-use-it}
+
+| 要做的事 | 用 |
+|---|---|
+| 拿處理過的音訊和它來源的乾淨錄音比對評分 | [`score`][kudio.core.evaluator.score]，或指標自己的函式 |
+| 先把兩段對齊 | [`find_delay`][kudio.core.align.find_delay]、[`align`][kudio.core.align.align] |
+| 評從一個混音分離出來的聲源 | [`si_sdr_improvement`][kudio.core.separation.si_sdr_improvement]、[`pit_si_sdr`][kudio.core.separation.pit_si_sdr]、[`bss_eval`][kudio.core.separation.bss_eval] |
+| 回報整個測試集，附信賴區間、對基準的檢定和要引用的文獻 | [`score_dataset`][kudio.core.dataset_score.score_dataset] |
+| 替自己的數字算區間或做檢定 | [`paired_ci`][kudio.core.stats.paired_ci]、[`permutation_test`][kudio.core.stats.permutation_test]、[`bootstrap_ci`][kudio.core.stats.bootstrap_ci] |
+| 寫明數字出自哪個指標、哪些設定 | [`metric_info`][kudio.core.registry.metric_info]、[`signature`][kudio.core.signature.signature]、[`cite`][kudio.core.registry.cite] |
+
+沒有乾淨版本的錄音在[檢查錄音](inspection.md)評，轉寫、語者驗證試驗和音高軌跡在
+[語音辨識、語者驗證與音高追蹤](task-metrics.md)評；所有頁面列在
+[依工作挑頁面](index.md#pick-a-page-by-the-job)。
 
 ## 第一個分數 {#a-first-score}
 
@@ -47,7 +61,8 @@ sdr      13.325
 
 [`score`][kudio.core.evaluator.score] 先收參考訊號，再收要評的訊號，傳回 dict。不給清單時算
 `snr`、`si_sdr`、`segsnr`、`sdi`、`stoi`、`estoi` 和 `sdr`，裝了 `kudio[pesq]` 且取樣率是
-8 或 16 kHz 時再加 `pesq`；頁面下方的指標要指名才會算。每個指標也都是參數順序相同的獨立函式。
+8 或 16 kHz 時再加 `pesq`；頁面下方的指標要指名才會算。除了 `stoi`、`estoi` 和 `sdr`，每個指標
+也都是參數順序相同的獨立函式；這三個要透過 `score` 用。
 不認得的名稱丟出 `ValueError`，缺套件丟出寫明套件組的
 [`DependencyError`][kudio.exceptions.DependencyError]。
 [`check_metrics_install`][kudio.core.evaluator.check_metrics_install] 傳回
@@ -80,7 +95,10 @@ leads by 5873 samples (367.1 ms), correlation 0.016, polarity inverted
 ```
 
 [`find_delay`][kudio.core.align.find_delay] 用互相關找出精確到樣本的延遲，相關係數只在重疊
-部分上正規化；`delay` 為正表示第二個訊號開始得較晚。[`align`][kudio.core.align.align] 傳回裁到
+部分上正規化；`delay` 為正表示第二個訊號開始得較晚。比另一段短很多的訊號，可能被放到較長那段
+大聲的地方，所以兩段長度不同、較短的不到 3 s 時會發出警告；實錄語音上放錯的比例見
+[API 參考][kudio.core.align.find_delay]。
+[`align`][kudio.core.align.align] 傳回裁到
 共同部分的一對，[`Alignment.apply`][kudio.core.align.Alignment.apply] 用已經量到的延遲裁之後的
 其他對。互相關一定有最大值，所以兩段不相干的訊號也會得到一個延遲：低於
 [`MIN_CORRELATION`][kudio.core.align.MIN_CORRELATION]（0.5）時 `align` 會丟出 `FeatureError`
@@ -234,8 +252,8 @@ noisy    MCD 6.85 dB
 enhanced MCD 5.40 dB
 ```
 
-[`lsd`][kudio.core.evaluator.lsd] 是對數功率比在頻率上的均方根，再對音框平均，頻譜相同時為 0；
-它看得到 SNR 家族平均掉的缺頻帶。預設給出 URGENT 2025 挑戰的數字：[^urgent] 自然對數、每 16 ms
+[`lsd`][kudio.core.evaluator.lsd] 是對數功率比在頻率上的均方根，再對音框平均，頻譜相同、而且
+遠高於 `eps` 時為 0；純音對它自己大約是 0.2，來自它周圍幾乎是空的頻點。它看得到 SNR 家族平均掉的缺頻帶。預設給出 URGENT 2025 挑戰的數字：[^urgent] 自然對數、每 16 ms
 一個 32 ms 音框、輸出先乘上最小平方增益；44.1 kHz 下 `scale="log10", n_fft=2048, hop_length=441,
 match_gain=False, eps=1e-12` 給出 NVSR 的 `ssr_eval`。[^nvsr] `ln`、`log10` 和 `db` 三種刻度只差
 一個常數倍，所以要先確認發表的數字是哪一種。
@@ -268,8 +286,8 @@ NCM.m 和 CSII.m，以 0 到 1 估計聽者還能聽懂多少語音。[^mhl09] N
 
 [`siib`][kudio.core.siib.siib] 和 [`siib_gauss`][kudio.core.siib.siib_gauss] 以每秒位元數評乾淨
 語音和輸出共有的資訊量，[^vkh18a] 用 Kraskov 估計器，[^ksg04] 或快 25 倍的高斯通道，[^vkh18b]
-照 SIIB.m 和 SIIB_Gauss.m 計算。複本得到上限 1335.76 bit/s。它們至少需要 5.45 s 的語音（作者
-建議 20 s 以上），聽得到音量，需要對齊，其他取樣率先轉成 16 kHz，所以分數要附上取樣率。
+照 SIIB.m 和 SIIB_Gauss.m 計算。複本得到上限 1335.76 bit/s。它們至少需要 5.4626 s 的語音，
+16 kHz 下是 87401 個樣本（作者建議 20 s 以上），聽得到音量，需要對齊，其他取樣率先轉成 16 kHz，所以分數要附上取樣率。
 
 ## 多個聲源：SI-SDRi、PIT 和 BSS Eval {#several-sources-si-sdri-pit-and-bss-eval}
 
@@ -314,13 +332,14 @@ SAR       22.93   22.76
 
 | 指標 | `ValueError` 的情況 | nan 加警告的情況 |
 |---|---|---|
-| `snr`、`si_sdr`、`segmental_snr`、`sdi` | NaN 或 inf 樣本、兩個聲道、音框設定錯誤 | 空的一對、靜音的參考（`si_sdr` 是任何常數參考）、大到無法平方的一對；`segmental_snr` 短於一個音框 |
+| `snr`、`si_sdr`、`segmental_snr`、`sdi` | NaN 或 inf 樣本、兩個聲道、音框設定錯誤 | 空的一對、靜音的參考（`si_sdr` 是任何常數的參考或輸出）、大到無法平方的一對；`segmental_snr` 短於一個音框 |
 | `pesq` | NaN 或 inf、兩個聲道、8 或 16 kHz 以外的取樣率、PESQ 給不出的模式與刻度組合 | 空的一邊、靜音的參考、短於 0.25 s 的一邊、找不到語句、靜音的輸出 |
-| `lsd` | NaN 或 inf、兩個聲道、錯誤的取樣率 | 空的一對、短於一個音框、靜音的參考 |
-| `llr`、`itakura_saito`、`cepstral_distance`、`wss`、`fw_segmental_snr`、`composite` | NaN 或 inf、兩個聲道、8 或 16 kHz 以外的取樣率 | 短於 37.5 ms、靜音的參考 |
-| `ncm`、`csii` | NaN 或 inf、兩個聲道、`ncm` 或 `csii` 不收的取樣率 | 空的或太短的一對、靜音的參考 |
+| `lsd` | NaN 或 inf、兩個聲道、錯誤的取樣率 | 空的一對、短於一個音框、靜音的參考、大到無法平方的一對 |
+| `mcd` | 不是單一聲道的輸入、沒給 `order` 和 `alpha` 時沒有設定的取樣率、超出範圍的設定、`match_gain` 下長度差超過 50 % | 較小的長度差會截短並發出警告；短於一個音框的一邊、靜音的參考、大到無法平方的一對 |
+| `llr`、`itakura_saito`、`cepstral_distance`、`wss`、`fw_segmental_snr`、`composite` | NaN 或 inf、兩個聲道、8 或 16 kHz 以外的取樣率 | 短於 37.5 ms、靜音的參考；大到無法平方的一對，`fw_segmental_snr` 則照滿刻度時一樣評分 |
+| `ncm`、`csii` | NaN 或 inf、兩個聲道、`ncm` 或 `csii` 不收的取樣率 | 空的或太短的一對、靜音的參考；`csii` 還有大到無法平方的一邊，`ncm` 則照滿刻度時一樣評分 |
 | `siib`、`siib_gauss` | NaN 或 inf、兩個聲道、低於 4000 Hz 或不是整數的取樣率 | 語音不到 436 個音框、靜音或常數的參考 |
-| `stoi`、`estoi`、`sdr` | 兩個聲道 | 空的一對、靜音的一邊、語音太少（STOI） |
+| `stoi`、`estoi`、`sdr` | 兩個聲道 | 空的一對、靜音的一邊、語音太少（STOI）、大到無法平方的一對 |
 | [`wer`、`cer`、`eer`、F0 指標](task-metrics.md) | 配不起來的兩邊、錯誤的標籤或數值 | 沒有東西可評 |
 
 數位靜音的輸出照樣評分，不會被拒絕，因為輸出斷掉是分數應該反映的缺陷。規則怎麼測試，見
@@ -330,7 +349,9 @@ SAR       22.93   22.76
 
 [`score_dataset`][kudio.core.dataset_score.score_dataset]，或在 shell 裡用
 [`kudio score`](../cli.md#score)，依 id 配對檔案，執行 `score` 的任何指標和不需參考訊號的指標，
-給出每個平均值和它的信賴區間、語句數、[簽章](#signing-a-result)，以及要引用的文獻：
+給出每個平均值和它的信賴區間、語句數、[簽章](#signing-a-result)，以及要引用的文獻。`testset/` 是
+[命令列](../cli.md#the-example-files)那一頁做出的資料夾，`testset/enhanced` 是那裡
+`kudio enhance` 的輸出：
 
 ```python
 import re
@@ -350,7 +371,7 @@ result.save_rows("scores.csv")       # one row per utterance
 方法，[`get_df`][kudio.core.evaluator.AudioEvaluate.get_df] 給出平均值，有雜訊的檔案是 Baseline
 那一列（需要 `kudio[data]`），[`per_file`][kudio.core.evaluator.AudioEvaluate.per_file] 每個方法
 每個檔案一列，附 `clean`、`noisy` 和 `file` 路徑，可以和 [`Synthesizer`](synthesis.md) 的
-manifest 以 `noisy` 合併。某個指標評不了的檔案在那一欄是 NaN，兩邊的平均都排除它，並發出警告。
+manifest 以 `noisy` 合併。某個指標評不了的檔案在那一欄是 NaN，只從它自己那一列的平均裡排除，並發出警告。每一列的平均都是那一列有分數的檔案，Baseline 是它評到的每個帶雜訊的檔；各列不是在同一批檔案上算的時候，`get_df` 會警告。
 
 ## 信賴區間與檢定 {#confidence-intervals-and-tests}
 
@@ -399,8 +420,8 @@ print(kudio.parse_signature(text)["lsd"])
 
 ```text
 kudio.csii high higher (0.0, 1.0) validation.md#ncm-and-csii
-kudio:5.0.0|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|lsd:n_fft=512,hop_length=256,scale=ln,match_gain=yes,eps=1e-08
-kudio:5.0.0|eer:method=linear|min_dcf:p_target=0.01,c_miss=1.0,c_fa=1.0|n:4874
+kudio:5.0.1|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|lsd:n_fft=512,hop_length=256,scale=ln,match_gain=yes,eps=1e-08
+kudio:5.0.1|eer:method=linear|min_dcf:p_target=0.01,c_miss=1.0,c_fa=1.0|n:4874
 {'n_fft': '512', 'hop_length': '256', 'scale': 'ln', 'match_gain': 'yes', 'eps': '1e-08'}
 ```
 
@@ -415,8 +436,29 @@ kudio 自己的條目排第一。
 `cut`、`limit`），以及算出數字的套件版本，包括 `pesq`。指標依登記表的順序排列，所以同一組指標和
 設定只會得到一行。單獨呼叫的指標以 dict 傳入它的關鍵字參數；`n=` 和 `ci=` 記錄評了多少項、區間
 怎麼算的，DNSMOS 會再加上模型 SHA-256 的 8 個十六進位字元。請在算出數字的那次執行裡寫簽章；
-[`parse_signature`][kudio.core.signature.parse_signature] 把它讀回來。參數在
-[指標與對齊](../reference/metrics.md)。
+[`parse_signature`][kudio.core.signature.parse_signature] 把它讀回來。
+
+## 邊界與錯誤 {#limits-and-errors}
+
+每個指標都遵守的規則，以及每個指標拒絕什麼、什麼情形給 nan，在
+[指標評不了的輸入](#input-a-metric-cannot-score)那張表；長度不同的一對在
+[長度不同時](#when-the-lengths-differ)。其餘的：
+
+| 函式 | 拒絕 | 照做 |
+|---|---|---|
+| [`find_delay`][kudio.core.align.find_delay] | 沒有樣本的一邊、負的 `max_seconds`、大到一幀的功率 float64 放不下的一邊（[`FeatureError`][kudio.exceptions.FeatureError]） | 兩段長度不同、較短的不到 3 s 時發出警告；兩段一樣長時不會 |
+| [`align`][kudio.core.align.align] | 大到一幀的功率 float64 放不下的一邊；最佳相關係數低於 [`MIN_CORRELATION`][kudio.core.align.MIN_CORRELATION]（0.5）的一對，除非 `min_correlation=` 另外指定（`FeatureError`） | |
+| [`score`][kudio.core.evaluator.score]、[`metric_info`][kudio.core.registry.metric_info]、[`signature`][kudio.core.signature.signature]、[`cite`][kudio.core.registry.cite] | 不認得的指標名稱，並列出認得的（`ValueError`）；沒裝的套件，丟出寫明套件組的 [`DependencyError`][kudio.exceptions.DependencyError] | |
+| [`score_dataset`][kudio.core.dataset_score.score_dataset] | 依 id 配不起來的兩邊，以及沒給參考訊號卻要參考訊號的指標（`ValueError`） | |
+| [`paired_ci`][kudio.core.stats.paired_ci]、[`bootstrap_ci`][kudio.core.stats.bootstrap_ci]、[`permutation_test`][kudio.core.stats.permutation_test] | NaN 或無限大的分數、配不起來的清單（`ValueError`） | 群組太少、區間或檢定沒什麼意義時發出警告（[信賴區間與檢定](#confidence-intervals-and-tests)）；完全沒有項目時區間是 nan，並發出警告 |
+| [`holm`][kudio.core.stats.holm] | 0 到 1 以外的 p 值（`ValueError`） | |
+
+## 延伸閱讀 {#further-reading}
+
+- [指標驗證](../validation.md)：每個指標的參考實作，以及 kudio 和它差多少。
+- [語音辨識、語者驗證與音高追蹤](task-metrics.md)：系統所做判斷的錯誤率。
+- [`kudio align`](../cli.md#align) 和 [`kudio score`](../cli.md#score)：在 shell 裡做同樣的事。
+- API 參考的[指標與對齊](../reference/metrics.md)：每個參數。
 
 [^sisdr]: J. Le Roux, S. Wisdom, H. Erdogan and J. R. Hershey, "SDR – half-baked or well done?", Proc. ICASSP 2019, pp. 626-630, doi:10.1109/ICASSP.2019.8683855.
 [^sdi]: J. Chen, J. Benesty, Y. Huang and S. Doclo, "New insights into the noise reduction Wiener filter", IEEE Trans. Audio, Speech, Lang. Process. 14(4), pp. 1218-1234, 2006, doi:10.1109/TSA.2005.860851. The index is their Eq. 34.

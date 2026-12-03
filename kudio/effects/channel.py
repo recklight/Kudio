@@ -9,6 +9,9 @@ throws bits away. The telephone band is a filter, but the codec and the lost
 packets cannot be written as ``y + n`` or ``y * h``, and they are what this
 module adds.
 
+>>> sr = 16000
+>>> t = np.arange(sr) / sr
+>>> speech = 0.3 * np.sin(2 * np.pi * 220 * t) * (0.5 + 0.5 * np.sin(2 * np.pi * 3 * t))
 >>> phone = kudio.telephone(speech, sr)          # 300-3400 Hz, 8 kHz, G.711
 >>> lossy = kudio.dropouts(speech, sr, loss=0.05, seed=0)
 >>> rough = kudio.bit_depth(speech, bits=8)
@@ -48,8 +51,8 @@ from typing import List, Optional, Tuple, Union
 import numpy as np
 
 from kudio._numbers import flag, generator, real, whole
-from kudio._samples import finite, one_channel
-from kudio.core._policy import sample_rate
+from kudio._samples import finite, fits, in_float32, one_channel
+from kudio.core._policy import called_as, refusals_as, sample_rate
 from kudio.exceptions import FeatureError
 
 __all__ = ['mu_law', 'a_law', 'bit_depth', 'dropouts', 'telephone',
@@ -90,10 +93,13 @@ def independent_burst(loss: float) -> float:
 
     >>> kudio.independent_burst(0.05)
     1.0526315789473684
+
+    :returns: the mean run length in packets, 1 or more; 1 for a *loss* of 0.
+    :raises FeatureError: for a *loss* outside 0 to 1.
     """
     rate = real(loss)
     if rate is None or not 0.0 <= rate < 1.0:
-        raise FeatureError(f"loss must be a fraction in [0, 1), got {loss!r}")
+        raise FeatureError(f"independent_burst(): loss must be a fraction in [0, 1), got {loss!r}")
     return 1.0 / (1.0 - rate)
 
 
@@ -124,7 +130,7 @@ def _run_lengths(packets: int, n_lost: int, burst: float,
     survivors = packets - n_lost
     if survivors < count - 1:
         raise FeatureError(
-            f"loss={n_lost / packets:.3f} in runs of {burst:g} packet(s) "
+            f"dropouts(): loss={n_lost / packets:.3f} in runs of {burst:g} packet(s) "
             f"needs about {count - 1} surviving packets to keep the runs "
             f"apart and only {survivors} survive. Either lose less or lose it "
             f"in longer runs.")
@@ -188,7 +194,7 @@ def _mono(name: str, y: np.ndarray) -> np.ndarray:
     y = one_channel(y, name, FeatureError)
     if y.ndim > 1:
         raise FeatureError(
-            f"{name}() takes mono audio, got shape {y.shape}. A channel degrades "
+            f"{name}(): takes mono audio, got shape {y.shape}. A channel degrades "
             f"each channel differently and mixing down first is a decision, "
             f"not a detail.")
     return y.astype(np.float64, copy=False).reshape(-1)
@@ -263,7 +269,16 @@ def mu_law(y: np.ndarray, *, bits: int = 8) -> np.ndarray:
     anything quiet. :func:`bit_depth` is the same number of bits spent
     linearly, and is the comparison that shows what it buys.
 
-    >>> kudio.mu_law(speech)                                 # doctest: +SKIP
+    >>> sr = 16000
+    >>> t = np.arange(sr) / sr
+    >>> speech = 0.3 * np.sin(2 * np.pi * 220 * t) * (0.5 + 0.5 * np.sin(2 * np.pi * 3 * t))
+    >>> round(kudio.snr(speech, kudio.mu_law(speech)))       # dB
+    38
+
+    :param y: a mono waveform, ±1.0 at full scale.
+    :returns: *y* quantised on the mu-law curve, float, as long as *y*.
+    :raises FeatureError: for more than one channel, NaN or inf, and *bits*
+        outside 2 to 64.
     """
     y = finite(_mono("mu_law", y), "mu_law", FeatureError)
     bits = _bits(bits, "mu_law")
@@ -285,6 +300,18 @@ def a_law(y: np.ndarray, *, bits: int = 8) -> np.ndarray:
     against 1.75e-4), and very slightly finer at the top (4.22% against
     4.29%). The difference is audible only on very quiet material; it is here
     because a corpus recorded off a European line went through this one.
+
+    :param y: a mono waveform, ±1.0 at full scale.
+    :param bits: code word size, 8 by default, as G.711.
+    :returns: *y* quantised on the A-law curve, float, as long as *y*.
+    :raises FeatureError: for more than one channel, NaN or inf, and *bits*
+        outside 2 to 64.
+
+    >>> sr = 16000
+    >>> t = np.arange(sr) / sr
+    >>> speech = 0.3 * np.sin(2 * np.pi * 220 * t) * (0.5 + 0.5 * np.sin(2 * np.pi * 3 * t))
+    >>> round(kudio.snr(speech, kudio.a_law(speech)))        # dB
+    38
     """
     y = finite(_mono("a_law", y), "a_law", FeatureError)
     bits = _bits(bits, "a_law")
@@ -312,6 +339,15 @@ def bit_depth(y: np.ndarray, bits: int = 8, *,
               dither: bool = False, seed: Optional[int] = None) -> np.ndarray:
     """Requantise *y* to *bits*, linearly.
 
+    The grid is ``k / (2**(bits-1) - 1)``: symmetric about 0 and reaching
+    ±1.0, 127 steps each side at 8 bits. A PCM file of the same depth holds
+    ``k / 2**(bits-1)``, from -1.0 to one step short of 1.0, so the result
+    written to one is quantised a second time and nearly every sample moves:
+    a 997 Hz sine at -0.9 dBFS keeps 49.0 dB of SNR out of ``bit_depth(y, 8)``
+    and 46.2 dB once written as ``PCM_U8``. Write it with a wider subtype,
+    ``PCM_16`` for 8 bits or ``PCM_24`` for 16, or as ``FLOAT``, and the
+    file keeps what it made.
+
     :param dither: add triangular (TPDF) dither two steps wide, peak to
         peak, before rounding. It raises the noise floor and makes the error's
         mean and power independent of the signal, which is what stops quiet
@@ -320,6 +356,14 @@ def bit_depth(y: np.ndarray, bits: int = 8, *,
 
     A full-scale sine comes back at about ``6.02 * bits + 1.76`` dB of SNR,
     which is the textbook figure and what the tests assert.
+
+    :returns: *y* on a grid of ``2 ** (bits - 1) - 1`` steps a side, float.
+
+    >>> sr = 16000
+    >>> t = np.arange(sr) / sr
+    >>> speech = 0.3 * np.sin(2 * np.pi * 220 * t) * (0.5 + 0.5 * np.sin(2 * np.pi * 3 * t))
+    >>> round(kudio.snr(speech, kudio.bit_depth(speech, 8)))  # dB
+    35
     """
     dither = flag(dither, 'dither', 'bit_depth', FeatureError)
     y = finite(_mono("bit_depth", y), "bit_depth", FeatureError)
@@ -370,19 +414,28 @@ def dropouts(y: np.ndarray, sr: int, *, loss: float = 0.05,
     independent draws sometimes land side by side, so ``burst=1`` asks for
     runs strictly of one and is *less* clustered than leaving it alone.
 
+    >>> sr = 16000
+    >>> t = np.arange(sr) / sr
+    >>> speech = 0.3 * np.sin(2 * np.pi * 220 * t) * (0.5 + 0.5 * np.sin(2 * np.pi * 3 * t))
     >>> lossy = kudio.dropouts(speech, sr, loss=0.05, seed=0)
     >>> bursty = kudio.dropouts(speech, sr, loss=0.05, burst=6, seed=0)
     >>> lossy, gaps = kudio.dropouts(speech, sr, loss=0.05, seed=0,
     ...                              return_spans=True)         # doctest: +SKIP
+
+    :param y: a mono waveform.
+    :param sr: its rate, in Hz.
+    :raises FeatureError: for more than one channel, a *loss* outside 0 to 1,
+        a *conceal* it does not know, and a *burst* the clip cannot hold at
+        that loss.
     """
     return_spans = flag(return_spans, 'return_spans', 'dropouts', FeatureError)
-    y = _mono("dropouts", y)
+    y = fits(_mono("dropouts", y), "dropouts", FeatureError, works='float32', role='gives back')
     sr = sample_rate(sr, "dropouts", FeatureError)
     loss = _loss(loss, "dropouts")
     packet_ms = _packet_ms(packet_ms, "dropouts")
     if conceal not in CONCEALMENT:
         raise FeatureError(
-            f"unknown concealment {conceal!r}; choose from "
+            f"dropouts(): unknown concealment {conceal!r}; choose from "
             f"{', '.join(CONCEALMENT)}")
     burst = _burst(burst, loss, "dropouts")
 
@@ -425,18 +478,39 @@ def telephone(y: np.ndarray, sr: int, *, codec: str = 'mu_law',
     :param codec: ``'mu_law'``, ``'a_law'`` or ``'none'`` for the band and the
         rate without the companding.
 
-    The bandwidth is the part that survives being measured:
-    ``kudio.audio_report`` reports content up to about 3.8 kHz afterwards --
-    the 3.4 kHz band edge plus the filter's roll-off -- and flags the file as
-    band-limited, which is exactly what it is.
+    The bandwidth is the part that survives being measured, at 11025 Hz and
+    above: ``kudio.audio_report`` flags the file as band-limited, which is
+    exactly what it is, with the content stopping at 3.55-3.85 kHz
+    (``band_edge_hz``) -- the 3.4 kHz band edge plus the filter's roll-off.
+    The way back up from 8 kHz leaves the band above 4 kHz empty. At 8 kHz
+    nothing goes back up. The companding noise then fills 3.4 kHz to Nyquist,
+    25 to 30 dB under the passband in speech and 37 to 40 dB in white noise,
+    and the edge test asks for 40. So speech at 8 kHz through ``'mu_law'`` or
+    ``'a_law'`` is not flagged and its ``band_edge_hz`` is nan, while
+    broadband noise, right at the threshold, now and then is: white noise
+    through ``'a_law'`` was flagged in 3 of 40 tries (20 seeds, peaks at 0
+    and -20 dBFS), at about 3.45 kHz, and through ``'mu_law'`` in none. With
+    ``codec='none'`` the file is flagged, the edge at about 3.45 kHz.
 
-    >>> kudio.telephone(speech, 16000)                       # doctest: +SKIP
+    >>> sr = 16000
+    >>> t = np.arange(sr) / sr
+    >>> speech = 0.3 * np.sin(2 * np.pi * 220 * t) * (0.5 + 0.5 * np.sin(2 * np.pi * 3 * t))
+    >>> phone = kudio.telephone(speech, 16000)
+    >>> len(phone) == len(speech)
+    True
+
+    :param y: a mono waveform.
+    :param sr: its rate, in Hz.
+    :param band: the passband in Hz, :data:`TELEPHONE_BAND` by default.
+    :returns: the degraded audio, at *sr* and as long as *y*.
+    :raises FeatureError: for more than one channel, NaN or inf, and a codec
+        it does not know.
     """
-    y = _mono("telephone", y)
+    y = fits(_mono("telephone", y), "telephone", FeatureError, works='float32')
     sr = sample_rate(sr, "telephone", FeatureError)
     if codec not in ('mu_law', 'a_law', 'none'):
         raise FeatureError(
-            f"unknown codec {codec!r}; choose mu_law, a_law or none")
+            f"telephone(): unknown codec {codec!r}; choose mu_law, a_law or none")
     if y.size == 0:
         return y.astype(np.float32)
 
@@ -449,13 +523,26 @@ def telephone(y: np.ndarray, sr: int, *, codec: str = 'mu_law',
         low = high = None
     if real(low) is None or real(high) is None:
         raise FeatureError(f"telephone(): band is a (low, high) pair in Hz, got {band!r}")
+    def held(samples: np.ndarray) -> np.ndarray:
+        # the filter and the resampler ring past the clip's own peak: a clip
+        # just under 3.4e38 went past it inside, and mu_law() was the one
+        # to call the samples not finite
+        if not np.isfinite(samples).all():
+            raise FeatureError(f"telephone(): the samples go as high as "
+                               f"{float(np.max(np.abs(y))):g}, and band-limited and resampled "
+                               f"in float32, which it works in, they go past what it holds; "
+                               f"audio runs from -1 to 1")
+        return samples
+
     # Band-limit at the original rate first: the anti-alias filter of the
     # resampler is not the telephone's passband, and doing it afterwards would
     # measure the resampler rather than the line.
-    narrow = bandpass(y.astype(np.float32), sr, low=low,
-                      high=min(high, sr / 2 * 0.99))
+    with called_as('telephone', 'bandpass'), np.errstate(over='ignore', invalid='ignore'):
+        narrow = held(bandpass(y.astype(np.float32), sr, low=low,
+                               high=min(high, sr / 2 * 0.99)))
     if sr != TELEPHONE_SR:
-        narrow = resample(narrow, sr, TELEPHONE_SR)
+        with np.errstate(over='ignore', invalid='ignore'):
+            narrow = held(resample(narrow, sr, TELEPHONE_SR))
 
     if codec == 'mu_law':
         narrow = mu_law(narrow)
@@ -463,7 +550,8 @@ def telephone(y: np.ndarray, sr: int, *, codec: str = 'mu_law',
         narrow = a_law(narrow)
 
     if sr != TELEPHONE_SR:
-        narrow = resample(narrow, TELEPHONE_SR, sr)
+        with np.errstate(over='ignore', invalid='ignore'):
+            narrow = held(resample(narrow, TELEPHONE_SR, sr))
     # resampling twice rarely lands on the same sample count
     out = np.zeros(len(y), dtype=np.float32)
     keep = min(len(out), len(narrow))
@@ -513,13 +601,17 @@ def channel_spec(spec: Optional[Union[str, dict]]) -> dict:
     'mu_law'
     >>> kudio.channel_spec({'preset': 'voip', 'loss': 0.1})['loss']
     0.1
+
+    :raises FeatureError: for a preset or setting it does not know, a loss
+        outside 0 to 1, bits not from 2 to 64, a *burst* under 1, and anything
+        that is not one finite number.
     """
     if spec is None:
         return {}
     if isinstance(spec, str):
         if spec not in CHANNEL_PRESETS:
             raise FeatureError(
-                f"unknown channel {spec!r}; choose from "
+                f"channel_spec(): unknown channel {spec!r}; choose from "
                 f"{', '.join(sorted(CHANNEL_PRESETS))}, or pass a dict")
         spec = dict(CHANNEL_PRESETS[spec])
     elif isinstance(spec, dict):
@@ -531,27 +623,27 @@ def channel_spec(spec: Optional[Union[str, dict]]) -> dict:
             spec = base
     else:
         raise FeatureError(
-            f"channel must be a preset name, a dict or None, got "
+            f"channel_spec(): channel must be a preset name, a dict or None, got "
             f"{type(spec).__name__}")
 
     unknown = set(spec) - set(CHANNEL_DEFAULTS)
     if unknown:
         raise FeatureError(
-            f"unknown channel setting(s) {', '.join(sorted(unknown))}; "
+            f"channel_spec(): unknown channel setting(s) {', '.join(sorted(unknown))}; "
             f"known: {', '.join(sorted(CHANNEL_DEFAULTS))}")
 
     out = dict(CHANNEL_DEFAULTS)
     out.update(spec)
     if out['codec'] not in ('mu_law', 'a_law', 'none'):
         raise FeatureError(
-            f"unknown codec {out['codec']!r}; choose mu_law, a_law or none")
+            f"channel_spec(): unknown codec {out['codec']!r}; choose mu_law, a_law or none")
     if not (isinstance(out['band'], (bool, np.bool_)) or out['band'] in (None, 0, 1)):
         # any text is true, and 'no' would be the telephone band
         raise FeatureError(f"channel_spec(): band is True for the telephone band or False, got "
                            f"{out['band']!r}")
     if out['conceal'] not in CONCEALMENT:
         raise FeatureError(
-            f"unknown concealment {out['conceal']!r}; choose from "
+            f"channel_spec(): unknown concealment {out['conceal']!r}; choose from "
             f"{', '.join(CONCEALMENT)}")
     # all of it here rather than on the first file, so Synthesizer(channel=...)
     # refuses a bad link when it is built
@@ -569,6 +661,7 @@ def channel_spec(spec: Optional[Union[str, dict]]) -> dict:
     return out
 
 
+@refusals_as('channel_tag', 'channel_spec')
 def channel_tag(spec: Optional[Union[str, dict]]) -> str:
     """A short, stable description of *spec*, for a manifest or a filename.
 
@@ -579,6 +672,9 @@ def channel_tag(spec: Optional[Union[str, dict]]) -> str:
     'telephone'
     >>> kudio.channel_tag({'codec': 'mu_law', 'loss': 0.05, 'burst': 4})
     'mu_law+loss5%x4'
+
+    :returns: a short tag for file names and manifests, ``''`` for no channel.
+    :raises FeatureError: for what :func:`channel_spec` refuses.
     """
     spec = channel_spec(spec)
     if not spec:
@@ -603,6 +699,8 @@ def channel_tag(spec: Optional[Union[str, dict]]) -> str:
     return '+'.join(parts)
 
 
+@refusals_as('apply_channel', 'telephone', 'bandpass', 'channel_spec', 'mu_law', 'a_law',
+             'bit_depth', 'dropouts')
 def apply_channel(y: np.ndarray, sr: int, spec: Optional[Union[str, dict]],
                   seed: Optional[int] = None) -> np.ndarray:
     """Run *y* through a whole link in the order a link does it.
@@ -611,13 +709,23 @@ def apply_channel(y: np.ndarray, sr: int, spec: Optional[Union[str, dict]],
     packets are lost from the encoded signal, not from the microphone, so the
     loss goes last. Same length and same rate as it went in.
 
-    >>> kudio.apply_channel(mix, sr, 'telephone')          # doctest: +SKIP
+    >>> sr = 16000
+    >>> t = np.arange(sr) / sr
+    >>> mix = 0.3 * np.sin(2 * np.pi * 220 * t) * (0.5 + 0.5 * np.sin(2 * np.pi * 3 * t))
+    >>> link = kudio.apply_channel(mix, sr, 'telephone')
     >>> kudio.apply_channel(mix, sr, {'preset': 'voip', 'loss': 0.1}, seed=7)
     ...                                                    # doctest: +SKIP
+
+    :param sr: the rate of *y*, in Hz.
+    :param spec: a preset name, a dict of :data:`CHANNEL_DEFAULTS` keys, or a
+        preset with overrides, as :func:`channel_spec` takes it.
+    :returns: the degraded audio, at *sr* and as long as *y*.
+    :raises FeatureError: for what :func:`channel_spec` refuses, before any
+        audio goes through, and for more than one channel or NaN or inf.
     """
     sr = sample_rate(sr, 'apply_channel', FeatureError)
     spec = channel_spec(spec)
-    out = _mono("apply_channel", y).astype(np.float32)
+    out = in_float32(_mono("apply_channel", y), "apply_channel", FeatureError)
     if not spec:
         return out
     if spec['band']:

@@ -13,7 +13,7 @@ from __future__ import annotations
 import numpy as np
 
 from kudio._numbers import within
-from kudio._samples import finite, one_channel
+from kudio._samples import finite, fits, one_channel
 from kudio.core._policy import sample_rate
 from kudio.enhance import _dwt
 from kudio.exceptions import FeatureError
@@ -33,18 +33,32 @@ def wavelet_low_pass_filter(y: np.ndarray, thres: float = 0.8,
     2(L - 1) samples for a filter of L taps: 6 for db2), come back as they went
     in, as a copy.
 
+    :param y: mono audio.
+    :param thres: the threshold as a fraction of the peak, 0 or more; 0.8 by
+        default.
     :param wavelet: a discrete wavelet by name, in any case: ``haar``,
         ``db1`` to ``db38``, ``sym2`` to ``sym20``, ``coif1`` to ``coif17``,
         ``bior1.1`` to ``bior6.8``, ``rbio1.1`` to ``rbio6.8`` or ``dmey``,
         106 in all, with PyWavelets' filters and its results to the bit; or a
         ``pywt.Wavelet``.
     :raises ValueError: for a name that is none of those.
+    :returns: the filtered clip, as long as *y*.
+    :raises ValueError: for a name that is none of those.
     :raises TypeError: for no name, or a value that is neither a name nor a
         wavelet.
+    :raises FeatureError: for anything but mono audio, samples that are not
+        finite, and a *thres* under 0.
+
+    >>> rng = np.random.default_rng(0)
+    >>> t = np.arange(16000) / 16000
+    >>> noisy = 0.3 * np.sin(2 * np.pi * 220 * t) + 0.05 * rng.standard_normal(16000)
+    >>> smooth = kudio.wavelet_low_pass_filter(noisy, thres=0.1)
+    >>> smooth.shape, smooth.dtype
+    ((16000,), dtype('float64'))
     """
     y = one_channel(y, 'wavelet_low_pass_filter', FeatureError)
     if y.ndim != 1:
-        raise FeatureError(f"wavelet_low_pass_filter() takes mono audio, got shape {y.shape}")
+        raise FeatureError(f"wavelet_low_pass_filter(): takes mono audio, got shape {y.shape}")
     finite(y, 'wavelet_low_pass_filter', FeatureError)
     thres = within(thres, 'thres', 'wavelet_low_pass_filter', FeatureError, low=0)
     bank = _dwt.filter_bank(wavelet, 'wavelet_low_pass_filter')
@@ -54,9 +68,34 @@ def wavelet_low_pass_filter(y: np.ndarray, thres: float = 0.8,
     if not level > 0:
         # a threshold of zero divides zero by zero below: NaN everywhere
         return y.copy()
+    with np.errstate(over='ignore', invalid='ignore'):
+        out = _soft_threshold(y, bank, level)
+    if out is None:
+        return y.copy()
+    if np.isfinite(out).all():
+        return out
+    # the approximation grows by up to the sum of the low-pass taps a level,
+    # so float32 samples near 3.4e38 summed past it and came back NaN. float64
+    # holds those sums; the float32 path stays as it is, to the bit of
+    # PyWavelets'
+    if out.dtype != np.float64:
+        with np.errstate(over='ignore', invalid='ignore'):
+            wide = _soft_threshold(y.astype(np.float64), bank, level)
+        if np.isfinite(wide).all():
+            return fits(wide, 'wavelet_low_pass_filter', FeatureError, works=out.dtype.name,
+                        what='the samples that come out', role='gives them back in'
+                        ).astype(out.dtype)
+    raise FeatureError(f"wavelet_low_pass_filter(): the samples go as high as "
+                       f"{float(np.max(np.abs(y))):g}, and the wavelet coefficients of them are "
+                       f"past what float64 holds; audio runs from -1 to 1")
+
+
+def _soft_threshold(y: np.ndarray, bank, level: float):
+    """*y* taken down, every detail coefficient moved *level* towards zero, and
+    put back together; None for a clip too short for a single level."""
     coeff = _dwt.wavedec(y, bank)
     if len(coeff) == 1:
-        return y.copy()
+        return None
     for k in range(1, len(coeff)):
         magnitude = np.absolute(coeff[k])
         with np.errstate(divide='ignore'):
@@ -72,20 +111,35 @@ def trad_enhance(y: np.ndarray, sr: int) -> np.ndarray:
     """Enhance waveform *y* using spectral subtraction with MCRA noise
     estimation and a Wiener-style gain function.
 
-    Returns float32 of the same length as *y*. The last partial frame, under
-    256 samples, has no frame of its own and comes back silent.
+    Returns float32 of the same length as *y*. The clip is padded with zeros
+    to a whole number of 256-sample hops first and cut back after, so its
+    last samples are enhanced like the rest instead of coming back silent.
 
+    :param y: mono audio.
+    :param sr: its rate, in Hz.
     :raises FeatureError: for anything but mono audio, or a clip shorter than
         one 512-sample frame, which would come back as silence.
+
+    >>> rng = np.random.default_rng(0)
+    >>> t = np.arange(16000) / 16000
+    >>> noisy = 0.3 * np.sin(2 * np.pi * 220 * t) + 0.05 * rng.standard_normal(16000)
+    >>> clean = kudio.trad_enhance(noisy, 16000)
+    >>> clean.shape, clean.dtype
+    ((16000,), dtype('float32'))
     """
     sample_rate(sr, 'trad_enhance', FeatureError)
     y = np.asarray(one_channel(y, 'trad_enhance', FeatureError), dtype=np.float64)
     if y.ndim != 1:
-        raise FeatureError(f"trad_enhance() takes mono audio, got shape {y.shape}")
+        raise FeatureError(f"trad_enhance(): takes mono audio, got shape {y.shape}")
     finite(y, 'trad_enhance', FeatureError)
+    fits(y, 'trad_enhance', FeatureError, works='float32', role='gives back')
     if len(y) < 512:
-        raise FeatureError(f"trad_enhance() needs at least one 512-sample frame, "
+        raise FeatureError(f"trad_enhance(): needs at least one 512-sample frame, "
                            f"got {len(y)} samples")
+    n_in = len(y)
+    # up to a whole hop: the frames stop at the last one, and what lay past it
+    # came back as len(y) % 256 zeros
+    y = np.concatenate([y, np.zeros(-n_in % 256)])
     len_ = 512           # frame size in samples
     PERC = 50            # window overlap as percent of frame
     len1 = len_ * PERC // 100
@@ -164,7 +218,7 @@ def trad_enhance(y: np.ndarray, sr: int) -> np.ndarray:
     out = np.zeros(len(y), dtype=np.float32)
     n = min(len(y), len(xfinal))
     out[:n] = winGain * xfinal[:n]
-    return out
+    return out[:n_in]
 
 
 class INIT:

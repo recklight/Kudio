@@ -1,16 +1,7 @@
 # Inspecting a recording
 
 A recording from the field has no clean copy to compare with. These functions
-judge it on its own:
-
-| Question | Use | Needs |
-|---|---|---|
-| Is it technically sound? | [`audio_report`][kudio.core.report.audio_report] | the core install |
-| Does a hum or a whine stand out? | [`tonal_lines`][kudio.core.lines.tonal_lines] | the core install |
-| How loud does it sound? | [`loudness`][kudio.core.loudness.loudness] and the functions beside it | the core install |
-| How reverberant is it? | [`srmr`][kudio.core.srmr.srmr] | the core install |
-| How far is the speech above its noise? | [`wada_snr`][kudio.core.wada.wada_snr] | the core install |
-| What would a listener say? | [`dnsmos`][kudio.core.dnsmos.dnsmos] | `kudio[dnsmos]` and the DNS-Challenge weights |
+judge it on its own.
 
 The examples share one take: a 140 Hz voice switched on and off over hiss.
 
@@ -25,6 +16,21 @@ voice = sum(np.cos(2 * np.pi * 140 * k * t) / k for k in range(1, 55))
 words = np.sin(2 * np.pi * 0.7 * t) > -0.3          # talk, pause, talk, ...
 take = 0.05 * voice * words + 0.002 * rng.standard_normal(t.size)
 ```
+
+## When to use it
+
+| Question | Use | Needs |
+|---|---|---|
+| Is it technically sound? | [`audio_report`][kudio.core.report.audio_report] | the core install |
+| Does a hum or a whine stand out? | [`tonal_lines`][kudio.core.lines.tonal_lines] | the core install |
+| How loud does it sound? | [`loudness`][kudio.core.loudness.loudness] and the functions beside it | the core install |
+| How reverberant is it? | [`srmr`][kudio.core.srmr.srmr] | the core install |
+| How far is the speech above its noise? | [`wada_snr`][kudio.core.wada.wada_snr] | the core install |
+| What would a listener say? | [`dnsmos`][kudio.core.dnsmos.dnsmos] | `kudio[dnsmos]` and the DNS-Challenge weights |
+
+A recording that has its clean original beside it is scored on
+[Measuring quality](metrics.md);
+[Pick a page by the job](index.md#pick-a-page-by-the-job) lists every page.
 
 ## A health check with no reference
 
@@ -61,8 +67,7 @@ stereo file a channel at a time.
 
 The SNR estimate reads the floor off the quietest tenth of the frames, so it
 needs pauses that hold noise: without them it reads about 1 dB, which means
-unknown, not bad. A clip with NaN or inf is measured, and the count is its only
-finding. Passing everything is a technical verdict only;
+unknown, not bad. Passing everything is a technical verdict only;
 [DNSMOS](#dnsmos-what-a-listener-would-say) judges how it sounds.
 
 ### Clipping and band limits
@@ -110,8 +115,7 @@ LUFS, to ITU-R BS.1770-4:[^bs1770] K-weighting, the mean square over 400 ms
 blocks every 100 ms, the -70 LUFS and relative -10 LU gates, then the average.
 The gates keep pauses out: ten seconds of room tone after the take lower its RMS
 from -29.2 to -30.9 dBFS and leave its loudness at -29.2 LUFS. Several channels
-go in channels last, up to five, so load a stereo file with `mono=False`. A clip
-shorter than one block raises a `FeatureError` that points at `block_size=`.
+go in channels last, up to five, so load a stereo file with `mono=False`.
 
 ### Normalising and matching
 
@@ -156,7 +160,8 @@ print(f"{kudio.loudness_range(drift, sr):.1f} LU")
 [`loudness_over_time`][kudio.core.loudness.loudness_over_time] measures a 3 s
 window, or 400 ms with [`MOMENTARY`][kudio.core.loudness.MOMENTARY], every 100 ms;
 `times` are window centres and silence reads `-inf`.
-[`loudness_range`][kudio.core.loudness.loudness_range] is EBU Tech 3342's figure.
+[`loudness_range`][kudio.core.loudness.loudness_range] is EBU Tech 3342's figure,
+taken from the 3 s curve.
 
 ## True peak
 
@@ -172,7 +177,8 @@ samples -3.01 dBFS, true peak +0.02 dBTP
 ```
 
 [`true_peak`][kudio.core.loudness.true_peak] oversamples to at least 192 kHz
-(BS.1770-4 Annex 2). EBU R 128 allows -1 dBTP, and `normalize_lufs` warns only
+(BS.1770-4 Annex 2), by 48 times at most, which is what 4 kHz takes;
+`oversample=` sets the factor, 1 to 48. EBU R 128 allows -1 dBTP, and `normalize_lufs` warns only
 about samples, so measure the true peak after normalising.
 
 ## How reverberant: SRMR
@@ -214,7 +220,7 @@ for snr_db in (0, 10, 20):
 
 [`wada_snr`][kudio.core.wada.wada_snr] reads the SNR off how peaked the samples
 are.[^wada] Above 20 dB the speech decides more than the noise, so read high
-values as "clean". A clip under 1 s, or with digitally silent pauses, gets nan.
+values as "clean".
 
 ## DNSMOS: what a listener would say
 
@@ -240,6 +246,30 @@ later spectrogram ([How the metrics are checked](../validation.md#dnsmos)).
 `kudio report take.wav` exits 1 when it finds a problem, `kudio loudness
 take.wav --target -23` when the file misses the target; `kudio score` gives a
 test set's mean SRMR, WADA-SNR or DNSMOS ([Command line](../cli.md#score)).
+
+## Limits and errors
+
+| Function | Refuses | Goes on |
+|---|---|---|
+| [`audio_report`][kudio.core.report.audio_report] | two channels, an empty clip, a rate that is not a positive number, samples so large that the power of a frame is past what float64 holds ([`FeatureError`][kudio.exceptions.FeatureError]) | NaN or inf samples are measured anyway, with a warning, and their count is the only finding; `lufs` is nan under 0.4 s |
+| [`tonal_lines`][kudio.core.lines.tonal_lines] | two channels, NaN or inf, samples so large that the power of a frame is past what float64 holds (`FeatureError`) | |
+| [`loudness`][kudio.core.loudness.loudness] | a clip shorter than one 400 ms block, pointing at `block_size=`; more than five channels; samples so large that the sum of their squares over a block is past what float64 holds (`FeatureError`) | NaN or inf give nan, with a warning; silence reads `-inf` |
+| [`loudness_over_time`][kudio.core.loudness.loudness_over_time], [`loudness_range`][kudio.core.loudness.loudness_range] | a clip shorter than the 3 s window; samples so large that the sum of their squares over a block is past what float64 holds (`FeatureError`); `loudness_over_time` takes a shorter window for a shorter clip | |
+| [`normalize_lufs`][kudio.core.loudness.normalize_lufs] | samples so large that the sum of their squares over a block is past what float64 holds; for a float32 clip, a target that would take it past 3.4e38, which float32 cannot hold (`FeatureError`) | samples it pushes past full scale come back past 1.0, with a warning |
+| [`match_loudness`][kudio.core.loudness.match_loudness] | either clip so large that the sum of its squares over a block is past what float64 holds; for a float32 clip, a reference that would take it past 3.4e38, which float32 cannot hold (`FeatureError`) | |
+| [`true_peak`][kudio.core.loudness.true_peak] | | NaN or inf give nan, with a warning |
+| [`srmr`][kudio.core.srmr.srmr], [`wada_snr`][kudio.core.wada.wada_snr] | two channels; for `srmr`, a rate other than 8 or 16 kHz (`ValueError`) | nan, with a warning, for a clip too short to measure: under one 256 ms window once the silence is cut for `srmr`, under 1 s or with digitally silent pauses for `wada_snr` |
+| [`dnsmos`][kudio.core.dnsmos.dnsmos], [`dnsmos_p808`][kudio.core.dnsmos.dnsmos_p808] | weights it cannot find, saying where to get them (`FeatureError`); no `kudio[dnsmos]`, with a [`DependencyError`][kudio.exceptions.DependencyError] naming the extra | |
+
+## Further reading
+
+- [Measuring quality](metrics.md): scores against a clean reference, once
+  there is one.
+- [Denoising](enhancement.md): what to do about the noise a report finds.
+- [How the metrics are checked](../validation.md): what SRMR, WADA-SNR, DNSMOS
+  and the loudness meter were compared with.
+- [Inspection](../reference/inspection.md) in the API reference: every
+  parameter.
 
 [^srmr]: T. H. Falk, C. Zheng and W.-Y. Chan, "A non-intrusive quality and intelligibility measure of reverberant and dereverberated speech", IEEE Trans. Audio, Speech, Lang. Process. 18(7), pp. 1766-1774, 2010, doi:10.1109/TASL.2010.2052247. The normalised variant: J. F. Santos, M. Senoussaoui and T. H. Falk, "An improved non-intrusive intelligibility metric for noisy and reverberant speech", Proc. IWAENC 2014, pp. 55-59, doi:10.1109/IWAENC.2014.6953337.
 [^bs1770]: Recommendation ITU-R BS.1770-4 (10/2015), "Algorithms to measure audio programme loudness and true-peak audio level". Annex 1 is the loudness measurement and Annex 2 the true-peak meter.

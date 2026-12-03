@@ -40,7 +40,7 @@ from typing import TYPE_CHECKING, Optional
 import numpy as np
 
 from kudio._numbers import count, real, whole
-from kudio._samples import finite, one_channel
+from kudio._samples import finite, fits, one_channel
 from kudio.core import _mel
 from kudio.core._policy import sample_rate
 from kudio.exceptions import FeatureError
@@ -76,6 +76,17 @@ class SpectrogramStream:
     :param fmin: where the lowest mel band starts, ignored when *n_mels* is 0.
     :param fmax: where the highest one ends; Nyquist when omitted.
     :raises FeatureError: for a setting that is not a number, or out of its range.
+
+    >>> spec = kudio.SpectrogramStream(16000, n_fft=512, seconds=1.0)
+    >>> spec.n_columns, spec.n_bins, spec.latency_seconds, spec.column_seconds
+    (125, 257, 0.032, 0.008)
+    >>> tone = np.sin(2 * np.pi * 1000 * np.arange(16000) / 16000)
+    >>> spec.push(tone[:300]).shape            # not a whole frame yet
+    (0, 257)
+    >>> spec.push(tone[300:]).shape, spec.filled
+    ((122, 257), 122)
+    >>> float(spec.freqs[np.argmax(spec.latest())])
+    1000.0
     """
 
     def __init__(self, sr: int, *, n_fft: int = 512,
@@ -115,7 +126,7 @@ class SpectrogramStream:
             self.fmin = float(fmin)
             self.fmax = float(fmax) if fmax is not None else self.sr / 2.0
 
-        self._window = _get_window(window, self.n_fft)
+        self._window = _get_window(window, self.n_fft, 'SpectrogramStream')
         wsum = float(np.sum(self._window)) or 1.0
         # Single-sided amplitude scaling. Every bin except DC and Nyquist has a
         # mirror holding half the energy, so those get the factor of two and
@@ -142,7 +153,8 @@ class SpectrogramStream:
 
     @property
     def n_bins(self) -> int:
-        """Rows in a column: mel bands, or linear frequency bins."""
+        """Rows in a column: mel bands, or linear frequency bins,
+        ``n_fft // 2 + 1`` of them."""
         return self.n_mels or (self.n_fft // 2 + 1)
 
     @property
@@ -152,17 +164,19 @@ class SpectrogramStream:
 
     @property
     def floor_db(self) -> float:
-        """What an empty column holds, and the clamp applied to every other."""
+        """What an empty column holds, and the clamp applied to every other:
+        ``-top_db``, in dB."""
         return -self.top_db
 
     @property
     def latency_seconds(self) -> float:
-        """How long before the first column exists: one analysis frame."""
+        """How long before the first column exists: one analysis frame, in
+        seconds."""
         return self.n_fft / self.sr
 
     @property
     def column_seconds(self) -> float:
-        """Time between columns."""
+        """Time between columns, in seconds."""
         return self.hop_length / self.sr
 
     @property
@@ -189,6 +203,12 @@ class SpectrogramStream:
         reproducing a moment from the file afterwards -- with the caveat at the
         top of this module: the offline transform centres its frames and this
         does not.
+
+        :returns: an STFT with this *sr*, *n_fft*, *hop_length* and *window*,
+            the window as long as the frame.
+
+        >>> kudio.SpectrogramStream(16000).to_stft()
+        STFT(sr=16000, n_fft=512, hop_length=128, win_length=512, window='hann')
         """
         from kudio.core.stft import STFT
         return STFT(sr=self.sr, n_fft=self.n_fft, hop_length=self.hop_length,
@@ -197,7 +217,15 @@ class SpectrogramStream:
     # ------------------------------------------------------------------ feed
 
     def reset(self) -> None:
-        """Empty the window and the part-filled frame, keeping the settings."""
+        """Empty the window and the part-filled frame, keeping the settings.
+
+        >>> spec = kudio.SpectrogramStream(16000, n_fft=512, seconds=1.0)
+        >>> tone = np.sin(2 * np.pi * 1000 * np.arange(16000) / 16000)
+        >>> _ = spec.push(tone)
+        >>> spec.reset()
+        >>> spec.filled, spec.frames_seen
+        (0, 0)
+        """
         self._buffer = np.full((self.n_columns, self.n_bins), self.floor_db,
                                dtype=np.float32)
         self._write = 0
@@ -221,17 +249,29 @@ class SpectrogramStream:
             block did not complete a frame. More than :attr:`n_columns` of them
             when the block was longer than the window -- all are returned, only
             the last :attr:`n_columns` are kept.
+        :param block: mono samples, any length, at the rate given.
         :raises FeatureError: for a block that is not mono, or holds NaN or inf.
             The window is as it was before it.
+
+        Chopped into 37 blocks, a second of audio gives the columns it gives
+        in one piece:
+
+        >>> spec = kudio.SpectrogramStream(16000, n_fft=512, seconds=1.0)
+        >>> tone = np.sin(2 * np.pi * 1000 * np.arange(16000) / 16000)
+        >>> pieces = [spec.push(b) for b in np.array_split(tone, 37)]
+        >>> whole = kudio.SpectrogramStream(16000, n_fft=512, seconds=1.0).push(tone)
+        >>> np.array_equal(np.concatenate(pieces), whole)
+        True
         """
         block = one_channel(block, 'SpectrogramStream.push', FeatureError)
         if block.ndim > 1:
             raise FeatureError(
-                f"SpectrogramStream takes mono audio, got shape {block.shape}. "
+                f"SpectrogramStream.push(): takes mono audio, got shape {block.shape}. "
                 f"Mix down first (y.mean(axis=1)) -- flattening interleaved "
                 f"channels would analyse a signal that does not exist.")
         block = finite(block, 'SpectrogramStream.push', FeatureError)
         block = block.astype(np.float64, copy=False).reshape(-1)
+        fits(block, 'SpectrogramStream.push', FeatureError, power=self.n_fft)
         # a hop longer than the frame: what lies between two columns and had not
         # arrived with the first of them
         between = min(self._skip, block.size)
@@ -259,6 +299,15 @@ class SpectrogramStream:
         arrived. A display that grows from nothing rescales its own time axis
         on every frame, which reads as the picture jittering rather than as the
         recording starting.
+
+        :returns: float32 dB, :attr:`n_columns` rows of :attr:`n_bins`.
+
+        >>> spec = kudio.SpectrogramStream(16000, n_fft=512, seconds=1.0)
+        >>> tone = np.sin(2 * np.pi * 1000 * np.arange(16000) / 16000)
+        >>> _ = spec.push(tone[:4000])
+        >>> image = spec.columns()
+        >>> image.shape, float(image[0].max())         # the left still empty
+        ((125, 257), -80.0)
         """
         if self._filled >= self.n_columns:
             return np.concatenate([self._buffer[self._write:],
@@ -273,6 +322,8 @@ class SpectrogramStream:
 
         A single column is a spectrum: this is what an instantaneous frequency
         readout draws.
+
+        :returns: float32 dB, :attr:`n_bins` of them, a copy.
         """
         if not self._filled:
             return np.full(self.n_bins, self.floor_db, dtype=np.float32)
@@ -312,6 +363,8 @@ class SpectrogramStream:
                 f"{self.window_seconds:.2f}s window)")
 
 
-def _get_window(name: str, size: int) -> np.ndarray:
-    from scipy.signal import get_window
-    return np.asarray(get_window(name, size, fftbins=True), dtype=np.float64)
+def _get_window(name: str, size: int, who: str) -> np.ndarray:
+    """The window, or kudio's refusal in the name of *who* when there is no
+    such: scipy's own ValueError named neither."""
+    from kudio.core import _spectral
+    return np.asarray(_spectral.window(name, size, who), dtype=np.float64)

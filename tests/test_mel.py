@@ -242,7 +242,7 @@ def test_samples_that_are_not_finite_are_refused_by_name(name, bad):
     y[7:9] = bad
     with pytest.raises(kudio.FeatureError) as caught:
         BANDS[name](y)
-    assert str(caught.value) == (f"{name}() got 2 sample(s) that are not finite (NaN or inf); "
+    assert str(caught.value) == (f"{name}(): got 2 sample(s) that are not finite (NaN or inf); "
                                  f"repair the clip first")
 
 
@@ -331,7 +331,7 @@ def test_the_cut_of_each_file(wav_file):
 def test_no_files_and_files_of_two_lengths_are_said(tmp_path, wav_file, sine):
     for call in (lambda: kudio.mfcc_from_files([]),
                  lambda: kudio.logspec_from_files([], False, 0, False)):
-        with pytest.raises(kudio.FeatureError, match=r"_from_files\(\) got no files$"):
+        with pytest.raises(kudio.FeatureError, match=r"_from_files\(\): got no files$"):
             call()
     short = tmp_path / "short.wav"
     kudio.save_wave(short, sine[:8000], SR)
@@ -339,6 +339,41 @@ def test_no_files_and_files_of_two_lengths_are_said(tmp_path, wav_file, sine):
         kudio.mfcc_from_files([wav_file, short])
     assert str(caught.value) == (f"mfcc_from_files(): {short} gives 16 frames and the first file 32, "
                                  f"and they are stacked; cut every file to one length")
+
+
+def test_log_spectrograms_of_two_lengths_are_said_as_mfccs_are(tmp_path, wav_file, sine):
+    """With sequence=True numpy said it: all the input array dimensions except
+    for the concatenation axis must match exactly."""
+    short = tmp_path / "short.wav"
+    kudio.save_wave(short, sine[:8000], SR)
+    with pytest.raises(kudio.FeatureError) as caught:
+        kudio.logspec_from_files([wav_file, short], True, 0, False)
+    assert str(caught.value) == (f"logspec_from_files(): {short} gives 32 frames and the first "
+                                 f"file 63, and they are stacked; cut every file to one length")
+    assert kudio.logspec_from_files([wav_file, short], False, 0, False).shape == (95, 257)
+
+
+@pytest.mark.parametrize("call", ["mfcc", "logspec rows", "logspec sequences"])
+def test_files_at_two_rates_are_not_stacked(tmp_path, call):
+    """A 3 kHz tone at 16 and at 8 kHz came back as two rows of one matrix,
+    peaking in bin 96 in one and bin 192 in the other, with no word said."""
+    files = []
+    for sr in (16000, 16000, 8000):
+        t = np.arange(sr) / sr
+        files.append(tmp_path / f"{len(files)}_{sr // 1000}k.wav")
+        kudio.save_wave(files[-1], 0.3 * np.sin(2 * np.pi * 3000 * t), sr)
+    run = {"mfcc": lambda: kudio.mfcc_from_files(files, desired_samples=8000),
+           "logspec rows": lambda: kudio.logspec_from_files(files, False, 0, False),
+           "logspec sequences": lambda: kudio.logspec_from_files(files, True, 0, False,
+                                                                 desired_samples=8000)}[call]
+    with pytest.raises(kudio.FeatureError) as caught:
+        run()
+    where = "mfcc_from_files" if call == "mfcc" else "logspec_from_files"
+    assert str(caught.value) == (
+        f"{where}(): {files[2]} is at 8000 Hz and the first file, {files[0]}, at 16000 Hz; "
+        f"a frequency bin is not the same frequency at the two rates, and they are stacked. "
+        f"Bring the files to one rate first, kudio.convert_folder(src, dst, sr=16000) for one")
+    assert kudio.mfcc_from_files(files[:2]).shape[0] == 2
 
 
 # -- the stream ------------------------------------------------------------------------------
@@ -376,7 +411,7 @@ def test_a_block_that_is_not_finite_is_refused_and_forgotten(bad):
     out = [stream.push(y[:2000])]
     block = y[2000:2300].copy()
     block[3] = bad
-    with pytest.raises(kudio.FeatureError, match=r"^SpectrogramStream\.push\(\) got 1 sample\(s\)"):
+    with pytest.raises(kudio.FeatureError, match=r"^SpectrogramStream\.push\(\): got 1 sample\(s\)"):
         stream.push(block)
     out.append(stream.push(y[2000:]))
     assert np.array_equal(np.concatenate(out), want)

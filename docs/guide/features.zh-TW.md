@@ -11,8 +11,22 @@ sr = 16000
 y = (0.1 * np.random.default_rng(0).standard_normal(2 * sr)).astype(np.float32)
 ```
 
-還在進來的音訊有 [`SpectrogramStream`][kudio.core.spectrogram.SpectrogramStream]
-（[錄音與即時檢視](live-audio.md)），它的分框方式不同，單位是 dB。
+## 什麼時候用 {#when-to-use-it}
+
+| 要做的事 | 用 |
+|---|---|
+| 取得對數功率頻譜圖，每個音框一列 | [`waveform_to_spectrogram`][kudio.core.feature.waveform_to_spectrogram] |
+| 把 STFT 設定放在一個物件裡，並能轉回波形 | [`STFT`][kudio.core.stft.STFT] |
+| 取得梅爾頻譜圖或 MFCC | [`melspectrogram`][kudio.core.feature.melspectrogram]、[`mfcc`][kudio.core.feature.mfcc] |
+| 把每個音框和前後的音框接在一起 | [`stack_context`][kudio.core.feature.stack_context]、[`ContextFrames`][kudio.core.feature.ContextFrames] |
+| 把矩陣切成固定音框數的視窗 | [`frame_windows`][kudio.core.feature.frame_windows] |
+| 用訓練集的平均和標準差標準化 | [`Standardizer`][kudio.core.feature.Standardizer] |
+| 把模型改過的頻譜圖轉回音訊 | [`STFT.inverse`][kudio.core.stft.STFT.inverse]、[`spectrogram_to_waveform`][kudio.core.feature.spectrogram_to_waveform] |
+| 取得一串檔案的特徵 | [`logspec_from_files`][kudio.core.feature.logspec_from_files]、[`mfcc_from_files`][kudio.core.feature.mfcc_from_files] |
+
+還在進來的音訊請用 [`SpectrogramStream`][kudio.core.spectrogram.SpectrogramStream]
+（[錄音與即時檢視](live-audio.md)），它的分框方式不同，單位是 dB。所有頁面列在
+[依工作挑頁面](index.md#pick-a-page-by-the-job)。
 
 ## 列就是音框 {#rows-are-frames}
 
@@ -52,8 +66,8 @@ print(stft.frame_times(3), spec.shape, spec.dtype)
 ```
 
 窗函數預設是 Hamming，`win_length` 預設等於 `n_fft`。轉換是置中的：第 *t* 個音框以第
-`t * hop_length` 個樣本為中心。它只收一個聲道；`(frames, channels)` 陣列會被
-[`FeatureError`][kudio.exceptions.FeatureError] 拒絕。這個物件不可變。
+`t * hop_length` 個樣本為中心。它只收一個聲道，這個物件也不可變；會拒絕的情形見
+[邊界與錯誤](#limits-and-errors)。
 
 ## 對數功率，以及 `norm=True` 做了什麼 {#log-power-and-what-normtrue-does}
 
@@ -148,8 +162,7 @@ print(windows.shape, np.array_equal(windows.reshape(-1, 257)[:len(spec)], spec))
 (2, 64, 257) True
 ```
 
-記下 `len(spec)`：損失函數要跳過補上的音框，轉回音訊時也要把它們切掉。沒有音框的矩陣會
-丟出 `FeatureError`。
+記下 `len(spec)`：損失函數要跳過補上的音框，轉回音訊時也要把它們切掉。
 
 ## 用訓練集的統計量標準化 {#standardising-with-the-training-sets-statistics}
 
@@ -195,14 +208,18 @@ print(out.shape, out.dtype, round(float(change[:, stft.n_bins // 2:].mean()), 3)
 (32000,) float32 -1.987
 ```
 
-每一列都必須是同一組幾何設定下的 log10 功率，參考波形的每個音框一列；堆疊過前後文的列，
-或還帶著補值的視窗，會丟出寫明兩邊形狀的 `FeatureError`。輸出剛好 `len(y)` 個樣本；沒改過
-的頻譜圖來回一趟，誤差最多 6e-8。[`save_spectrogram_as_wave`][kudio.core.feature.save_spectrogram_as_wave]
+每一列都必須是同一組幾何設定下的 log10 功率，參考波形的每個音框一列，不能堆疊前後文，
+也不能帶著視窗的補值。輸出剛好 `len(y)` 個樣本。反轉換用
+float32 做，所以沒改過的頻譜圖來回一趟，誤差就是 float32 的捨入：2,096 段長 256 到 48,000 個樣本
+的雜訊，中位數 1.8e-7，最多是振幅的 2.1e-6，和 librosa 處理同一段 float32 片段逐樣本相同。[`save_spectrogram_as_wave`][kudio.core.feature.save_spectrogram_as_wave]
 從檔案做同樣的事，寫成 16 位元 PCM。
 
 要相位本身的話，[`analyse`][kudio.core.stft.STFT.analyse] 給出複數頻譜，
 [`synthesise`][kudio.core.stft.STFT.synthesise] 把它轉回去；請傳 `length=len(y)`，不然會停在
-最後一個完整的跳距。
+最後一個完整的跳距。兩者不管輸入是什麼都用 float32 算，和 librosa 處理 float32 複本逐位元相同。
+最後幾個樣本只被一個窗的尾巴蓋到時（Hann 或 Blackman 重疊 50%），捨入誤差會除以那裡接近 0 的窗值：
+512/256、標準差 0.3 的雜訊，Hann 最多 1.6e-4、Blackman 3.1e-4；Hann 跳距 128 是 2.4e-7，Hamming
+跳距 256 是 9.5e-7。
 
 ## 一次處理很多檔案 {#many-files-at-once}
 
@@ -225,5 +242,24 @@ print(rows.shape, seqs.shape, coeffs.shape)
 
 [`logspec_from_files`][kudio.core.feature.logspec_from_files] 和
 [`mfcc_from_files`][kudio.core.feature.mfcc_from_files] 把各檔案的結果疊起來；3-D 的結果需要
-每個檔案的音框數一樣，沒有檔案比 `desired_samples` 短時它就能做到。每個檔案以自己的取樣率
-讀取。完整的參數在 [STFT 與特徵](../reference/features.md)。
+每個檔案的音框數一樣，沒有檔案比 `desired_samples` 短時它就能做到。清單裡的檔要是同一個
+取樣率；讀到不同的就拒絕，因為同一個 bin 在兩個取樣率代表不同的頻率。先用
+`kudio.convert_folder(src, dst, sr=16000)` 統一。
+
+## 邊界與錯誤 {#limits-and-errors}
+
+| 函式 | 拒絕 | 照做 |
+|---|---|---|
+| [`waveform_to_spectrogram`][kudio.core.feature.waveform_to_spectrogram]、[`STFT.forward`][kudio.core.stft.STFT.forward]、[`melspectrogram`][kudio.core.feature.melspectrogram]、[`mfcc`][kudio.core.feature.mfcc] | 兩個聲道、NaN 或 inf 樣本、大到一幀的功率它的型別（float32 或 float64）放不下的樣本、空的片段（[`FeatureError`][kudio.exceptions.FeatureError]）；`melspectrogram` 收到陣列卻沒給 `sr=`，或超過 3.4e38、float32（它計算用的型別）放不下的樣本；`mfcc` 的 `n_mfcc` 比 `n_mels` 多 | 短於一個音框的片段照樣轉換，轉的大多是它周圍補的零，並發出警告 |
+| [`STFT`][kudio.core.stft.STFT] | 超出範圍的設定，例如 `n_fft=0`，以及 `from_dict` 裡不認得或缺少的鍵（`ValueError`）；對欄位賦值，因為這個物件不可變 | |
+| [`stack_context`][kudio.core.feature.stack_context]、[`frame_windows`][kudio.core.feature.frame_windows]、[`ContextFrames`][kudio.core.feature.ContextFrames] | 不是 2-D 的矩陣、負的 `context`、`"edge"` 和 `"zero"` 以外的 `pad`；`frame_windows` 還拒絕沒有音框的矩陣和小於 1 的 `n_frames`（`FeatureError`） | |
+| [`Standardizer`][kudio.core.feature.Standardizer] | 拿 2-D 以外的矩陣 `fit`、還沒 `fit` 就 `transform`、寬度不同的音框（`FeatureError`） | |
+| [`STFT.inverse`][kudio.core.stft.STFT.inverse]、[`spectrogram_to_waveform`][kudio.core.feature.spectrogram_to_waveform] | 不是參考波形每個音框一列的頻譜圖：堆疊過前後文的列、還帶著補值的視窗、別組幾何設定（`FeatureError`，寫明兩邊形狀）；超過 3.4e38、float32（它們計算用的型別）放不下的參考波形（`FeatureError`） | |
+| [`STFT.analyse`][kudio.core.stft.STFT.analyse] | 超過 3.4e38、float32（它計算用的型別）放不下的樣本，以及一幀的頻譜 float32 放不下的樣本，`n_fft=512` 時大約從 6.6e35 起（`FeatureError`） | |
+| [`logspec_from_files`][kudio.core.feature.logspec_from_files]、[`mfcc_from_files`][kudio.core.feature.mfcc_from_files] | 結果是 3-D 時，音框數不一樣的檔案，以及取樣率和第一個檔不同的檔案（[`FeatureError`][kudio.exceptions.FeatureError]，寫出是哪個檔和兩邊的音框數或取樣率） | |
+
+## 延伸閱讀 {#further-reading}
+
+- [錄音與即時檢視](live-audio.md)：還在進來的音訊的頻譜圖。
+- [建立含雜訊資料集](synthesis.md)：模型訓練用的含雜訊與乾淨配對。
+- API 參考的 [STFT 與特徵](../reference/features.md)：每個參數。

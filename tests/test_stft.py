@@ -1,10 +1,57 @@
 # -*- coding: utf-8 -*-
 """STFT geometry object: shapes, round trip, and storage."""
+import re
+
 import numpy as np
 import pytest
 
-from kudio import STFT, waveform_to_spectrogram
+import kudio
+
+from kudio import STFT, FeatureError, waveform_to_spectrogram
 from conftest import SR, make_sine
+
+
+@pytest.mark.parametrize("n_fft, hop, win", [(512, 512, 256), (512, 384, 256), (256, 256, None)])
+def test_every_inverse_refuses_a_hop_that_leaves_samples_under_no_window(n_fft, hop, win):
+    """spectrogram_to_waveform and STFT.inverse gave those samples back as
+    zeros, 4047 of 8000 at 512/512/256, where STFT.synthesise refused."""
+    y = (0.3 * np.random.default_rng(0).standard_normal(8000)).astype(np.float32)
+    stft = STFT(n_fft=n_fft, hop_length=hop, win_length=win, window="hann")
+    spec = stft.forward(y)
+    calls = {
+        "STFT.synthesise": lambda: stft.synthesise(stft.analyse(y), length=len(y)),
+        "STFT.inverse": lambda: stft.inverse(y, spec),
+        "spectrogram_to_waveform": lambda: kudio.spectrogram_to_waveform(
+            y, spec, n_fft=n_fft, hop_length=hop, win_length=win, window="hann"),
+    }
+    for name, call in calls.items():
+        with pytest.raises(FeatureError, match=rf"^{re.escape(name)}\(\): with "
+                                               rf"hop_length={hop} some samples are under "
+                                               r"no part of a \d+-sample 'hann' window"):
+            call()
+
+
+@pytest.mark.parametrize("n_fft, hop, win, n", [(1024, 512, 819, 3481), (2048, 1024, None, 7166)])
+def test_the_tail_warning_counts_only_what_comes_back_as_zeros(n_fft, hop, win, n):
+    """Blackman's last value is 1.9e-34 squared: the inverse rebuilds that
+    sample, and the warning counted it as one that comes back as 0."""
+    import warnings
+    y = (0.1 * np.random.default_rng(n).standard_normal(n)).astype(np.float32)
+    stft = STFT(n_fft=n_fft, hop_length=hop, win_length=win, window="blackman")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        back = stft.synthesise(stft.analyse(y), length=n)
+    assert back[-1] != 0
+
+
+def test_a_window_there_is_not_is_refused_when_the_stft_is_made():
+    with pytest.raises(FeatureError, match=r"^STFT\(\): 'bogus' is not a window "
+                                           r"scipy knows"):
+        STFT(window='bogus')
+    with pytest.raises(FeatureError, match=r"^STFT\(\): the window has 3 values, "
+                                           r"and 512 are needed"):
+        STFT(window=np.ones(3))
+    assert STFT(window=('kaiser', 8.0)).n_bins == 257
 
 
 def test_win_length_defaults_to_n_fft():
@@ -159,7 +206,7 @@ def test_a_spectrum_of_the_wrong_kind_is_not_inverted(sine, wrong, said):
     from kudio.exceptions import FeatureError
     stft = STFT(sr=SR, n_fft=512, hop_length=256)
     spec = stft.analyse(sine)
-    with pytest.raises(FeatureError, match=r"^STFT\.synthesise\(\) .*" + said):
+    with pytest.raises(FeatureError, match=r"^STFT\.synthesise\(\): .*" + said):
         stft.synthesise(wrong(spec), length=len(sine))
 
 
@@ -203,7 +250,7 @@ def test_a_spectrum_with_nan_in_it_is_not_inverted(sine):
     spec[7, 3] = np.nan
     with pytest.raises(FeatureError) as caught:
         stft.synthesise(spec)
-    assert str(caught.value) == ("STFT.synthesise() got 1 value(s) that are not finite (NaN or "
+    assert str(caught.value) == ("STFT.synthesise(): got 1 value(s) that are not finite (NaN or "
                                  "inf)")
 
 

@@ -106,6 +106,7 @@ from kudio.core.separation import (
     si_sdr_improvement,
 )
 from kudio.core.room import (
+    MIN_TAIL_DB,
     Reverberation,
     apply_rir,
     rir,
@@ -227,7 +228,7 @@ __all__ = [
     # pitch
     'PitchTrack', 'f0',
     # rooms: describe one, apply it, measure what it did
-    'rir', 'apply_rir', 'rt60', 'Reverberation', 'schroeder_curve',
+    'rir', 'apply_rir', 'rt60', 'Reverberation', 'schroeder_curve', 'MIN_TAIL_DB',
     # voice activity
     'vad', 'vad_split', 'vad_trim', 'vad_frames', 'speech_ratio',
     # dataset manifests and labels
