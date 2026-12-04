@@ -618,7 +618,8 @@ def test_the_synthesizer_looks_at_the_header_of_one_first(tmp_path, ffmpeg):
         warnings.simplefilter("always")
         with pytest.raises(kudio.FeatureError) as caught:
             syx.syn(seed=0)
-    assert str(caught.value) == f"{mixture}: {expected.value}"
+    assert str(caught.value) == (f"Synthesizer.syn(): {mixture}: "
+                                 f"{str(expected.value)[len('dropouts(): '):]}")
     assert not said, "what there is to warn about is said when the file is mixed"
     assert [p.name for p in out.iterdir()] == ["keep.txt"]
     syx = kudio.Synthesizer(str(tmp_path / "take.wav"), str(noise), out, snr_ratio=0)
