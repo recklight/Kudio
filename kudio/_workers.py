@@ -14,6 +14,7 @@ import traceback
 from multiprocessing import connection, get_context
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple, Type
 
+from kudio import _fast
 from kudio.exceptions import KudioError
 
 __all__ = ['Workers', 'chunk_of', 'most']
@@ -64,11 +65,13 @@ def _say(mine: Any, answer: Any) -> bool:
     return True
 
 
-def _serve(mine: Any, theirs: Sequence[Any]) -> None:
+def _serve(mine: Any, theirs: Sequence[Any], fast: Optional[str] = None) -> None:
     """A worker's whole life: say hello, and answer what comes down its pipe until there
-    is no more."""
+    is no more. *fast* is what :func:`kudio.use_fast` was given where the work comes
+    from: a process started afresh imports kudio again and would not have it."""
     for end in theirs:                       # a forked one holds the pipes of the rest
         end.close()
+    _fast._given = fast
     answer: Any = _HELLO
     while _say(mine, answer):
         try:
@@ -115,7 +118,8 @@ class Workers:
             for _ in range(self.n):
                 ours, theirs = self._context.Pipe()
                 ends = [worker.pipe for worker in self._team] + [ours] if forked else []
-                process = self._context.Process(target=_serve, args=(theirs, ends), daemon=True)
+                process = self._context.Process(target=_serve, args=(theirs, ends, _fast._given),
+                                                daemon=True)
                 process.start()
                 theirs.close()
                 self._team.append(_Worker(process, ours))

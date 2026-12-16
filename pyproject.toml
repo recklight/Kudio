@@ -50,6 +50,13 @@ eval = []
 # is why it is an extra of its own and not part of [eval] or [all], which
 # would otherwise stop installing on a machine without one.
 pesq = ["pesq>=0.0.4"]
+# compiled loops for the frame-by-frame enhancement (kudio/_fast.py).
+# Wheels for Windows x64, macOS x86_64 and arm64 and manylinux x86_64 and
+# aarch64; anywhere else pip would build it from source and need Rust, which
+# is why it stays out of [all] as [pesq] does. kudio-fast changes its interface
+# number only with a new minor version, so the cap keeps kudio on the series
+# whose interface it knows rather than on one it would warn about and not use.
+fast = ["kudio-fast>=0.1,<0.2"]
 dnsmos = ["onnxruntime>=1.15"]      # DNSMOS P.835 (weights are NOT bundled --
                                     # see kudio.find_dnsmos_model)
 viz = ["matplotlib>=3.7"]                              # plotting helpers
@@ -57,7 +64,7 @@ data = ["pandas>=2.0", "openpyxl>=3.1"]                # Excel / dataframe expor
 # m4a, aac, webm and the rest of what soundfile does not read, with ffmpeg, which
 # pip does not install. audioread 3.0 imports modules that Python 3.13 has not got.
 compressed = ["audioread>=3.0", "audioread>=3.1; python_version >= '3.13'"]
-# every runtime extra except [pesq], which compiles. [check], [dev] and [docs]
+# every runtime extra except [pesq] and [fast], which may compile. [check], [dev] and [docs]
 # are for working on kudio rather than using it, so they stay out too.
 all = ["kudio[audio,eval,dnsmos,viz,data,compressed]"]
 dev = ["pytest>=7.0", "kudio[data]"]   # [data] lets the full test suite run

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from kudio import _fast
 from kudio._numbers import within
 from kudio._samples import finite, fits, one_channel
 from kudio.core._policy import sample_rate
@@ -144,11 +145,25 @@ def trad_enhance(y: np.ndarray, sr: int) -> np.ndarray:
     PERC = 50            # window overlap as percent of frame
     len1 = len_ * PERC // 100
     len2 = len_ - len1
-    Expnt = 2.0          # 1.0: magnitude domain, 2.0: power domain
-    beta = 0.002
     win = np.hamming(len_)
     winGain = len2 / sum(win)
-    nFFT = 2 * 2 ** 8
+
+    fast = _fast.kernels()
+    xfinal = fast.trad_frames(y, win) if fast else _frames(y, win)
+    out = np.zeros(len(y), dtype=np.float32)
+    n = min(len(y), len(xfinal))
+    out[:n] = winGain * xfinal[:n]
+    return out[:n_in]
+
+
+def _frames(y: np.ndarray, win: np.ndarray) -> np.ndarray:
+    """The frame loop of :func:`trad_enhance` over *y*, padded to whole hops:
+    the overlap-added frames before the window gain."""
+    len_ = len(win)      # the frame trad_enhance chose, 512
+    len1 = len2 = len_ // 2
+    Expnt = 2.0          # 1.0: magnitude domain, 2.0: power domain
+    beta = 0.002
+    nFFT = len_
 
     k = 1
     x_old = np.zeros(len1)
@@ -215,10 +230,7 @@ def trad_enhance(y: np.ndarray, sr: int) -> np.ndarray:
     # dropped, it would leave the final 256 samples at zero
     if Nframes > 0:
         xfinal[k - 1: k - 1 + len1] = x_old
-    out = np.zeros(len(y), dtype=np.float32)
-    n = min(len(y), len(xfinal))
-    out[:n] = winGain * xfinal[:n]
-    return out[:n_in]
+    return xfinal
 
 
 class INIT:

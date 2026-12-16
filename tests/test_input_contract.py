@@ -309,6 +309,7 @@ EXEMPT = {
     'channel_spec': "a preset or a dict of settings: test_channel.py and test_settings.py",
     'channel_tag': "a preset or a dict of settings: test_channel.py",
     # neither samples nor settings
+    'use_fast': "a mode, refused when unknown: test_fast.py", 'fast_info': "takes nothing",
     'Timer': "runs a function later", 'timer': "a decorator", 'map_waves': "the caller's function",
     'find_duplicate': "any names", 'lowercase': "text", 'uppercase': "text",
 }

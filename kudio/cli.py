@@ -58,9 +58,36 @@ _PATH_OPTIONS = {
 }
 
 
-def build_parser() -> argparse.ArgumentParser:
-    from kudio._version import __version__
+class _Version(argparse.Action):
+    """``--version``: kudio's, then a line on kudio-fast. Worked out when it is
+    asked for, not when the parser is built: it imports kudio-fast."""
 
+    def __call__(self, parser, namespace, values, option_string=None):
+        from kudio._version import __version__
+        print(f"kudio {__version__}")
+        print(_fast_line())
+        parser.exit()
+
+
+def _fast_line() -> str:
+    """``kudio-fast 0.1.0 (auto)``, or why it is not used:
+    ``kudio-fast not used: not installed (auto)``. For one that does not
+    import, what stopped it follows: --version is answered before the log is
+    set up, so the warning that names it goes nowhere."""
+    from kudio import _fast
+    try:
+        info = _fast.fast_info()
+    except ValueError as e:                 # a KUDIO_FAST kudio does not know
+        return f"kudio-fast: {e}"
+    version = f" {info['version']}" if info['version'] else ""
+    unused = f" not used: {info['reason']}" if info['reason'] else ""
+    line = f"kudio-fast{version}{unused} ({info['mode']})"
+    if info['reason'] == 'does not import':
+        line += f"; {_fast._missing[1]}"
+    return line
+
+
+def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="kudio",
         description="kudio's command line, for the jobs that need no script. "
@@ -69,7 +96,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-v", "--verbose", action="store_true",
                    help="DEBUG logging, and the traceback above the one-line "
                         "error; it goes before the command")
-    p.add_argument("--version", action="version", version=f"kudio {__version__}")
+    p.add_argument("--version", action=_Version, nargs=0, default=argparse.SUPPRESS,
+                   help="kudio's version, and kudio-fast's with whether it is used")
     sub = p.add_subparsers(dest="command", required=True)
 
     sub.add_parser("devices", help="every audio device with its index, host API "

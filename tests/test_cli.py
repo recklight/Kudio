@@ -756,11 +756,14 @@ def test_a_corrupt_file_exits_2_on_one_line(tmp_path, capsys, command):
 
 
 def test_version_prints_the_installed_version(capsys):
+    """And a line on kudio-fast; tests/test_fast.py has what that line says."""
     import kudio
     with pytest.raises(SystemExit) as done:
         main(["--version"])
     assert done.value.code == 0
-    assert capsys.readouterr().out == f"kudio {kudio.__version__}\n"
+    first, second = capsys.readouterr().out.splitlines()
+    assert first == f"kudio {kudio.__version__}"
+    assert second.startswith("kudio-fast")
 
 
 # -- nothing left is not a result --------------------------------------------------

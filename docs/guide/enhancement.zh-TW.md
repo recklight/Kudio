@@ -219,6 +219,68 @@ Theory and Practice》的一個配方：512 樣本的 Hamming 音框、50 % 重�
 `kudio compare in.wav --reference clean.wav --noises all` 在 shell 裡做同樣的事
 （[命令列](../cli.md)）。
 
+## 編譯版迴圈 {#compiled-loops}
+
+`pip install "kudio[fast]"` 會加裝 [kudio-fast](https://pypi.org/project/kudio-fast/)，
+也就是逐幀那些迴圈的編譯版：`mcra`、`minimum`、`initial` 三個追蹤器，四種 decision-directed
+規則，`specsub` 和 `multiband`，[`StreamEnhancer`][kudio.enhance.streaming.StreamEnhancer]
+的每一幀，以及 [`trad_enhance`][kudio.enhance.traditional.trad_enhance] 的每一幀。呼叫方式完全
+不變，所有檢查和拒絕也還是 kudio 自己做。在一台 Intel Core i5-13600K、Windows 11，配 Python 3.13.9、
+numpy 2.5.5、scipy 1.18.1 上，十秒、16 kHz 的音訊，`spectral_enhance` 用 log-MMSE 從 54 ms 變成
+25 ms，`StreamEnhancer` 以 10 ms 區塊從 80 ms 變成 26 ms，`trad_enhance` 從 47 ms 變成 7.4 ms。
+離線路徑除了 `mmse_stsa` 都和 kudio 逐位元相同；numpy 或 scipy 的 exp、log10、power
+不是 C 函式庫的時候（有 AVX-512 的處理器上的 numpy，scipy 1.13 和 1.10 的 Windows wheel），
+`logmmse`、`omlsa` 和 `multiband` 也會例外。這些、串流和 `trad_enhance` 每個樣本最多差一個
+float32 ulp，低於片段峰值 1e-15 的捨入雜訊不算（[kudio 和 kudio-fast](../validation.md#kudio-and-kudio-fast)）。
+裝了就會用，不用另外開；要和沒裝時算出來的逐位元相同，用下面講的 `use_fast('off')` 換回 kudio 自己的 Python。
+
+`StreamEnhancer` 和沒裝 kudio-fast 時一樣可以 `copy.deepcopy`、可以 pickle（`omlsa` 的串流例外：
+可以複製，但和 5.0.1 一樣不能 pickle，裝不裝 kudio-fast 都是），串流做到一半也行；在同一台機器
+上，副本接下去的輸出和原本的逐位元相同。numpy 和 kudio-fast 有些程式會依處理器選用，換一台機
+器，捨入可能不一樣。從 5.1 起，同一個主版本內，舊版存的 `StreamEnhancer` 新版讀得回來、接著算；
+反方向不保證。kudio 5.0.0 和 5.0.1 pickle 的串流讀回來以後用 Python 接著算，裝不裝 kudio-fast 都
+一樣，直到它自己 `reset()`；算出來的和走 Python 的新串流從頭餵同一段音訊一樣。在同一台機器上、用存
+的時候那版 numpy 和 scipy 讀回來，就逐位元相同；版本不同時，它帶來的視窗和累加值可能和新串流差在最
+後幾位（scipy 1.10 和 1.18 算出來的 Kaiser 視窗就差幾個 ulp），比過的例子輸出都還是逐位元相同，但
+這點不保證。kudio-fast 跑著的時候 pickle 的串流，讀回來的地方也要裝 kudio-fast，
+而且要 kudio 5.1 以上；kudio 5.0.1 讀得進來，湊不滿一幀的 `process()` 也照常回空陣列，但到下一個整
+幀或 `flush()` 就會丟 TypeError。
+
+[`use_fast`][kudio._fast.use_fast] 決定整個行程用不用；程式裡沒有設時，環境變數 `KUDIO_FAST` 做同一件事：
+
+| 模式 | 做什麼 |
+|---|---|
+| `auto` | 預設：裝了而且能用就用 kudio-fast，否則用 Python |
+| `off` | 用 kudio 自己的 Python，和沒裝 kudio-fast 時逐位元相同 |
+| `require` | 一定用 kudio-fast，不然就報錯：用不了時丟 `DependencyError`；某個呼叫 kudio-fast 沒辦法照 kudio 的做法跑時，丟 `FeatureError` |
+
+程式裡設的蓋過環境變數，`use_fast(None)` 把決定交回環境變數。`KUDIO_FAST` 收 `auto`、`off`、`0`（等於
+off）和 `require`，大小寫都可以，設成空字串或只有空白就當作沒設；其他的值，第一個讀到它的呼叫就丟
+`ValueError`，`1` 也一樣，因為它分不出是 auto 還是 require。kudio 自己開的子行程，`Synthesizer`、
+`load_waves`、`map_waves` 和 `score_dataset` 的 workers，也會拿到程式裡設的值。
+
+`spectral_enhance`、`estimate_noise_psd` 和 `trad_enhance` 每次呼叫都看一次模式；`StreamEnhancer` 只在
+建立和 `reset()` 時看，在那之前一直用當初選的迴圈。複製出來的串流，或從 pickle 讀回來的，不算新建立：
+不管現在是哪個模式，都沿用原本那條串流的迴圈，直到它自己 `reset()`。所以在 `off` 之下，kudio-fast 跑著時
+pickle 的串流讀回來還是用 kudio-fast；在 `require` 之下，原本用 Python 跑的讀回來還是 Python。要確定的話，
+看 [`StreamEnhancer.backend`][kudio.enhance.streaming.StreamEnhancer.backend]。
+
+`require` 只管 kudio-fast 有的那幾個迴圈：`mcra`、`minimum`、`initial` 三個追蹤器，四種
+decision-directed 規則，`specsub`、`multiband`，`StreamEnhancer` 的每一幀和 `trad_enhance` 的每一幀。
+quantile 的雜訊估計、`spectral_gate` 的增益，以及增強以外的所有東西，在哪個模式下都用 Python 跑。直接
+呼叫 `make_noise_tracker` 給的追蹤器或 `DecisionDirected` 的 `update()` 也一樣：kudio-fast 換掉的是外
+面逐幀的那層迴圈，不是這兩個類別。在 kudio-fast 有的迴圈裡，設定給的是 numpy 純量時，例如 `omlsa` 的
+`q=np.float32(0.4)`，`auto` 會讓那個迴圈留在 Python：這時 numpy 有些步驟會換成另一種精度，編譯版迴圈不
+照這個走。`require` 時則丟 `FeatureError` 講明原因。kudio 自己轉成整數的那幾個，`n_frames`、`minimum`
+追蹤器的 `window` 和 `bands`，照樣交出去。
+
+[`fast_info()`][kudio._fast.fast_info] 回傳現在的模式、kudio-fast 能不能用、它的版本，不能用時還有原因：
+`'not installed'`、`'no compiled module'`、`'does not import'` 或 `'other interface'`。`kudio --version`
+的第二行印的是同樣的內容，例如 `kudio-fast 0.1.0 (auto)` 或 `kudio-fast not used: not installed (auto)`。
+裝了 kudio-fast 卻匯入不了，或是這個 kudio 不認得它的介面，記錄裡會有一次警告，增強改用 Python 跑。不含
+編譯迴圈的 kudio-fast，也就是純 Python 的 wheel，則不警告，安靜地不用。`[fast]` 只裝 kudio-fast 0.1.x，
+是因為 kudio-fast 只在次版本變動時才改介面。
+
 ## 邊界與錯誤 {#limits-and-errors}
 
 | 函式 | 拒絕 | 照做 |

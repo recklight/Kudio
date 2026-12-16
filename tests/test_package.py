@@ -38,6 +38,8 @@ TOP_LEVEL_NAMES = [
     # separation
     'si_sdr_improvement', 'sdr_improvement', 'pit_si_sdr', 'PitScore',
     'bss_eval', 'BssEval',
+    # whether the enhancement hands its loops to kudio-fast
+    'use_fast', 'fast_info',
     # calibration of a verifier's scores
     'cllr', 'min_cllr', 'act_dcf', 'c_primary',
     # mel-cepstral distortion
@@ -174,7 +176,7 @@ DECLARED = {
     'numpy': ('numpy', None), 'scipy': ('scipy', None), 'soundfile': ('soundfile', None),
     'soxr': ('soxr', None), 'yaml': ('PyYAML', None), 'tqdm': ('tqdm', None),
     'sounddevice': ('sounddevice', 'audio'),
-    'pesq': ('pesq', 'pesq'),
+    'pesq': ('pesq', 'pesq'), 'kudio_fast': ('kudio-fast', 'fast'),
     'onnxruntime': ('onnxruntime', 'dnsmos'), 'matplotlib': ('matplotlib', 'viz'),
     'pandas': ('pandas', 'data'), 'openpyxl': ('openpyxl', 'data'),
     'audioread': ('audioread', 'compressed'),
@@ -321,6 +323,12 @@ def test_the_extra_for_compressed_files_is_one_that_imports():
     assert 'compressed' in extras['all'][0]
     steps = _workflow()['jobs']['compressed']['steps']
     assert any('compressed' in _installed_extras(step.get('run', '')) for step in steps)
+
+
+def test_the_fast_extra_takes_only_the_series_whose_interface_kudio_knows():
+    """kudio-fast changes its interface number only with a minor version; one
+    past 0.1 kudio would warn about and not use."""
+    assert _extras()['fast'] == ["kudio-fast>=0.1,<0.2"]
 
 
 def test_librosa_is_there_to_be_measured_against_and_for_nothing_else():

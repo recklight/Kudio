@@ -351,6 +351,52 @@ ESTOI 的差全是 pystoi 的雜訊造成的：同樣的 20 次呼叫，pystoi �
 STOI 和 ESTOI 都查，也做出上表那兩列呼叫 20 次的配對；它先設定 numpy 全域亂數的種子，所以
 每次跑都得到這些數字。
 
+## kudio 和 kudio-fast {#kudio-and-kudio-fast}
+
+裝了 [kudio-fast](https://pypi.org/project/kudio-fast/)，雜訊追蹤器、decision-directed 規則、
+`specsub`、`multiband`、`StreamEnhancer` 和 `trad_enhance` 的迴圈就改用編譯版跑
+（[降噪](guide/enhancement.md#compiled-loops)）。這一節的數字都來自同一台機器：Intel Core i5-13600K、
+Windows 11（x64，沒有 AVX-512），配三組套件：Python 3.13.9 加 numpy 2.5.5、scipy 1.18.1；Python 3.9.13
+加 numpy 2.0.2、scipy 1.13.1；Python 3.9.13 加 numpy 1.24.4、scipy 1.10.1。只在其中幾組成立的數字會寫明
+是哪幾組。Linux、macOS 和有 AVX-512 的處理器都還沒有量過。每一個迴圈都照 kudio 的順序和精度做
+kudio 的運算：numpy 用 float32 的地方就用 float32，頻帶加總照 numpy 的 pairwise 加法，numpy 每次只加一個 8192
+個元素的 buffer 時也照做（2.0 和 1.24 是這樣，頻帶比這寬才看得出來），E1 照 scipy 的算法，Euler
+常數跟著裝的 scipy 走（1.15 以後用最接近的那個 double，之前的版本用低一位的那個）。有兩部分算法
+不同。`mmse_stsa` 的 I0 和 I1 用冪級數和漸近級數算，不走 AMOS。在測試用的網格上每 20 點取一點，和算到
+60 位的值比，這裡的在 9 ulp 以內；scipy 的在 5 以內，但 I1 在 1 以下最多差 27 ulp。在測試用的頻譜圖上，
+增益和 kudio 的最多差 14 ulp：float32 在三版 scipy 都是 13，float64 在 scipy 1.18.1 和 1.13.1 是 12、
+在 1.10.1 是 14。在迴圈裡改呼叫 scipy 的 `ive`，就要付它在這裡的代價。MMSE-STSA 串流用 Python 跑時每幀
+呼叫它兩次，I0、I1 各一次，各 257 個 bin，單獨計時這兩次呼叫每幀 42.9 µs（三次的中位數；Python
+3.13.9、numpy 2.5.5、scipy 1.18.1）。kudio-fast 的速度表在同一台機器、同一組套件上量，這條串流一整幀用
+kudio-fast 是 14.2 µs，用 Python 是 95.1 µs（1250 幀共 17.7 和 118.9 ms）。光這兩次呼叫就是 14.2 的 3
+倍，從 Rust 呼叫只會更多，所以改用 scipy 的 `ive`，串流最多只比 Python 快 2.2 倍，速度表上是 6.7 倍；
+這個上限是從這幾個數字算出來的，不是量的。串流和 `trad_enhance` 的 FFT 用 realfft，不是 numpy 的。
+kudio-fast 的 exp、log10 和 power 用 C 函式庫的；沒有 AVX-512 的處理器上 numpy 也是，有 AVX-512 時
+numpy 用自己的版本，這時 `logmmse`、`omlsa` 和 `multiband` 的增益也可能差最後一位。scipy 的 E1
+也是：Windows 上的 scipy 1.18.1 用 C 函式庫，scipy 1.13.1 和 1.10.1 的 Windows wheel 算 exp(-x)
+用的 exp，在 x 大於 1 時約每七個 x 有一個差一個 ulp，所以 E1 最多差 2 ulp；在測試用的頻譜圖上，
+`logmmse` 的增益最多差 4 ulp、`omlsa` 差 8。下表在 numpy 2.0.2、scipy 1.13.1 重跑時，這兩個每個案例的
+float32 輸出仍然逐位元相同。kudio-fast 的 `tools/compare_with_kudio.py` 把每個呼叫在同一份輸入上兩種
+方式各跑一次：8 到 192 kHz 的七種取樣率，類語音片段、白雜訊、數位靜音、1e-30 的雜訊、削峰的雜訊和
+單一個 click，float32 或 float64，八種音框配置，1 到 3000 個樣本的區塊，
+以及 0 到 4097 個樣本的 16 種長度。seed 5 在 Python 3.13.9、numpy 2.5.5、scipy 1.18.1 的結果：
+
+| 和 `KUDIO_FAST=off` 比 | 案例 | 差異 |
+|---|---|---|
+| `spectral_enhance` 的 `specsub`、`multiband`、`wiener`、`logmmse`、`omlsa` 和 `spectral_gate`，各配四種雜訊估計器 | 各 488 | 0 |
+| `spectral_enhance` 的 `mmse_stsa` | 488 | 13 個不同，都是 click：最多峰值的 2.4e-16 |
+| `StreamEnhancer`，每種規則配三種追蹤器 | 各 370 | 66 或 67 個不同：某個樣本差一個 float32 ulp，最多峰值的 9.9e-11；或是低於峰值 1e-15 的捨入雜訊，最多移動峰值的 3.3e-16 |
+| `trad_enhance` | 58 | 7 個不同，都是 click：最多峰值的 1.4e-16 |
+| 短於一個音框、`spectral_enhance` 和 `trad_enhance` 會拒絕的片段 | 64 | 0：型別和訊息都相同 |
+
+kudio-fast 的 `tests/test_with_kudio.py` 另外測了 22 種拒絕，從 NaN 樣本到不存在的雜訊估計器，結果也
+一樣；不逐位元相同的路徑，它要求每個輸出樣本和 kudio 的差在一個 float32 ulp 以內，是捨入雜訊的樣本
+則在片段峰值的 2e-15 以內。`tests/test_fast.py` 在每種安裝下都會檢查交接：用 kudio 自己的程式寫一個
+代替 kudio-fast 的 Python 模組，看哪些呼叫交出去、帶哪些設定、numpy 純量的設定會留在 Python，以及
+`auto`、`off`、`require` 各自怎麼處理這些呼叫。裝了 kudio-fast 的話，也拿真正的 kudio-fast 對上面的
+界限，並檢查串流做到一半複製或 pickle 後逐位元相同；`KUDIO_REQUIRE_FAST=1` 時，只要 kudio 用不了
+kudio-fast，不論是 `kudio.fast_info()` 給的哪一種原因，就停下來。
+
 ## 執行這些腳本 {#running-the-scripts}
 
 在 checkout 的最上層執行：

@@ -212,6 +212,8 @@ REST = {
     'make_noise_tracker': 'float(kudio.make_noise_tracker() is not None)',
     'make_gain_rule': 'kudio.make_gain_rule("wiener")(np.ones(4), np.full(4, 2.0)).sum()',
     'trad_enhance': 'kudio.trad_enhance(clip, sr).sum()',
+    'use_fast': 'float(kudio.use_fast(None) is None)',
+    'fast_info': 'float(len(kudio.fast_info()))',
     'wavelet_low_pass_filter': 'kudio.wavelet_low_pass_filter(clip).sum()',
     'frame_windows': 'kudio.frame_windows(kudio.mfcc(clip, sr)[0], 5).sum()',
     'stack_context': 'kudio.stack_context(kudio.mfcc(clip, sr)[0], 2).sum()',

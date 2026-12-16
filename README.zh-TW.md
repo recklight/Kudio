@@ -24,7 +24,7 @@ pip install "kudio[audio,viz]"    # extras go in brackets, by name
 ```
 
 需要 Python 3.9 以上。核心安裝讀得了 WAV、FLAC、OGG、MP3 和 AIFF；錄音、PESQ、DNSMOS、繪圖、
-資料表和 m4a 屬於套件組，列在[入門](https://recklight.github.io/Kudio/zh-TW/getting-started/#extras)。
+資料表、m4a 和降噪的編譯版迴圈屬於套件組，列在[入門](https://recklight.github.io/Kudio/zh-TW/getting-started/#extras)。
 
 ## 快速上手
 

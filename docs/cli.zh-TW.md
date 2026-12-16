@@ -46,7 +46,9 @@ python -m kudio.cli info take.wav   # when the kudio script is not on PATH
   不動；`synth` 會先清空輸出資料夾。
 - 結果寫到標準輸出；錯誤、記錄、警告和進度條寫到標準錯誤。請檢查結束碼，不要檢查輸出。
 - `-v` 放在子指令之前（`kudio -v report take.wav`）：DEBUG 記錄，錯誤時在那一行訊息之前先印出
-  traceback，結束碼照樣是 2。`kudio --version` 印出安裝的版本。
+  traceback，結束碼照樣是 2。`kudio --version` 印出安裝的版本，第二行是 kudio-fast 的版本和模式，
+  或是沒用它的原因：`kudio-fast 0.1.0 (auto)`、`kudio-fast not used: not installed (auto)`。裝了
+  kudio-fast 卻匯入不了時，這一行最後會接上匯入失敗的錯誤。
 
 ## 範例檔案 {#the-example-files}
 

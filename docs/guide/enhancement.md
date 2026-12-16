@@ -242,6 +242,97 @@ times the peak, which acts as a heavy low-pass at the default 0.8.
 `kudio compare in.wav --reference clean.wav --noises all` do the same from a
 shell ([Command line](../cli.md)).
 
+## Compiled loops
+
+`pip install "kudio[fast]"` adds
+[kudio-fast](https://pypi.org/project/kudio-fast/), the loops that go frame by
+frame compiled: the `mcra`, `minimum` and `initial` trackers, the four
+decision-directed rules, `specsub` and `multiband`, the frames of
+[`StreamEnhancer`][kudio.enhance.streaming.StreamEnhancer] and those of
+[`trad_enhance`][kudio.enhance.traditional.trad_enhance]. Nothing about the
+calls changes, and every check and refusal is still kudio's. On ten seconds at
+16 kHz, on an Intel Core i5-13600K under Windows 11 with Python 3.13.9, numpy
+2.5.5 and scipy 1.18.1, `spectral_enhance` with log-MMSE takes 25 ms instead of
+54, `StreamEnhancer` in 10 ms blocks 26 ms instead of 80, and `trad_enhance`
+7.4 ms instead of 47. The offline paths give kudio's results to the bit except
+`mmse_stsa`, and where numpy or scipy compute exp, log10 or power otherwise than
+the C library (numpy on processors with AVX-512, the Windows wheels of scipy
+1.13 and 1.10) except `logmmse`, `omlsa` and `multiband` too; those, the stream
+and `trad_enhance` come within one float32 ulp of every sample, apart from
+rounding noise under 1e-15 of the clip's peak
+([kudio and kudio-fast](../validation.md#kudio-and-kudio-fast)). Installed, it
+is used without being asked for; where a result has to match one made without
+it to the bit, `use_fast('off')`, below, gives kudio's own Python back.
+
+A `StreamEnhancer` copies with `copy.deepcopy` and pickles as it does without
+kudio-fast (one running `omlsa` copies but, as in 5.0.1, does not pickle either
+way), part way through a stream too, and on the same machine the copy goes on
+to the bit as the original would: numpy and kudio-fast pick some of their
+code by the processor, and on another machine the rounding can differ. From 5.1,
+a `StreamEnhancer` pickled by an earlier release of the same major version loads
+and goes on; the other way round is not promised. One pickled by 5.0.0 or 5.0.1
+goes on in Python, kudio-fast installed or not, until its own `reset()`, and
+gives what a new stream running in Python would give fed the same audio from the
+start. Loaded on the same machine with the numpy and scipy it was pickled with,
+that is to the bit. With others, the window and sums it brings can differ from a
+new stream's in the last bits (scipy 1.10 and 1.18 give a Kaiser window a few
+ulps apart); the output was still the same to the bit in every case compared,
+but that is not promised. One pickled while kudio-fast ran its frames needs
+kudio-fast installed where it is loaded, and kudio 5.1 or later: kudio 5.0.1
+loads it, and a `process()` too short to fill a frame still returns an empty
+array, but its next whole frame or `flush()` stops with a TypeError.
+
+[`use_fast`][kudio._fast.use_fast] chooses for the whole process, and
+`KUDIO_FAST` in the environment does the same where nothing was given in code:
+
+| Mode | What it does |
+|---|---|
+| `auto` | the default: kudio-fast where it is installed and works, Python elsewhere |
+| `off` | kudio's own Python, to the bit as if kudio-fast were not installed |
+| `require` | kudio-fast or an error: a `DependencyError` where it cannot be used, and a `FeatureError` from a call it would not run as kudio does |
+
+What is given in code beats the environment, and `use_fast(None)` hands the
+choice back to it. `KUDIO_FAST` takes `auto`, `off`, `0` for off, and `require`,
+in any case, and set to nothing or only white space it is as if not set;
+anything else is a `ValueError` from the first call that reads it, `1` too,
+which could mean either auto or require. The worker processes kudio starts,
+those of `Synthesizer`, `load_waves`, `map_waves` and `score_dataset`, are
+given the setting made in code as well.
+
+`spectral_enhance`, `estimate_noise_psd` and `trad_enhance` look at the mode on
+every call; a `StreamEnhancer` when it is made and on `reset()`, and keeps the
+loops it took until then. A copy, or a stream read back from a pickle, is not
+made: it keeps the loops of the one it came from until its own `reset()`,
+whatever the mode. Under `off`, then, a stream pickled while kudio-fast ran its
+frames goes on with kudio-fast, and under `require` one that ran in Python goes
+on in Python.
+[`StreamEnhancer.backend`][kudio.enhance.streaming.StreamEnhancer.backend] says
+which, for code that has to be sure.
+
+`require` covers the loops kudio-fast has and no others: the `mcra`, `minimum`
+and `initial` trackers, the four decision-directed rules, `specsub`,
+`multiband`, the frames of `StreamEnhancer` and those of `trad_enhance`. The
+quantile noise estimate, the gains of `spectral_gate` and everything outside the
+enhancement run in Python under every mode. So does `update()` called directly
+on a tracker from `make_noise_tracker` or on a `DecisionDirected`: kudio-fast
+takes over the loop over the frames, not these classes. In the loops it has,
+a setting given as a numpy scalar, such as `q=np.float32(0.4)` for `omlsa`,
+keeps the loop in Python under `auto`: numpy then works some steps in another
+precision, which the compiled loops do not follow. Under `require` it is a
+`FeatureError` that says so. The counts kudio turns into ints itself,
+`n_frames`, the `minimum` tracker's `window` and `bands`, go over all the same.
+
+[`fast_info()`][kudio._fast.fast_info] gives the mode in force, whether
+kudio-fast can be used, its version and, where it cannot be, why:
+`'not installed'`, `'no compiled module'`, `'does not import'` or
+`'other interface'`. `kudio --version` prints the same on its second line,
+`kudio-fast 0.1.0 (auto)` or `kudio-fast not used: not installed (auto)`. A
+kudio-fast that is installed and does not import, or is of an interface this
+kudio does not know, gets one warning in the log, and the enhancement runs in
+Python. A build of kudio-fast without its compiled loops, which comes as a
+pure-Python wheel, is left out without one. `[fast]` installs kudio-fast 0.1.x
+because kudio-fast changes its interface only with a new minor version.
+
 ## Limits and errors
 
 | Function | Refuses | Goes on |

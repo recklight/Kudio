@@ -18,6 +18,7 @@ plotting (`kudio.util.visual`, needs ``kudio[viz]``), Excel export
 """
 import logging as _logging
 
+from kudio._fast import fast_info, use_fast
 from kudio._version import __author__, __version__
 from kudio.config import KC, KudioConfig
 from kudio.exceptions import (
@@ -53,7 +54,7 @@ from kudio.util import (  # noqa: E402
 _logging.getLogger(__name__).addHandler(_logging.NullHandler())
 
 __all__ = [
-    '__version__', '__author__', 'KudioConfig', 'KC',
+    '__version__', '__author__', 'KudioConfig', 'KC', 'use_fast', 'fast_info',
     # exceptions
     'KudioError', 'AudioIOError', 'UnsupportedFormatError', 'DeviceError',
     'FeatureError', 'SynthesisError', 'DependencyError',

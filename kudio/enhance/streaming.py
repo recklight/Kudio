@@ -44,6 +44,7 @@ from typing import Optional
 
 import numpy as np
 
+from kudio import _fast
 from kudio._numbers import count
 from kudio._samples import fits, one_channel
 from kudio.core._framing import overlapped
@@ -53,6 +54,9 @@ from kudio.enhance.spectral import (
     RECURSIVE_METHODS,
     DecisionDirected,
     _check_overlap,
+    _gain_rule,
+    _plain,
+    _tracker_settings,
     make_gain_rule,
     make_noise_tracker,
 )
@@ -155,6 +159,33 @@ class StreamEnhancer:
         self._steady = _steady_sum(self._window ** 2, self.hop_length)
         self.reset()
 
+    def __setstate__(self, state: dict) -> None:
+        """A stream read back from a pickle, or copied.
+
+        The pickle holds what the kudio that wrote it had: the stream's own
+        attributes, and with them its noise tracker and its DecisionDirected
+        with the gain function that one calls, which pickle keeps by name.
+        Whatever 5.x has added to the stream since gets its value here, worked
+        out from the stream's own settings, so a stream pickled by an earlier
+        5.x loads and goes on; tests/test_stream_pickles.py holds streams that
+        5.0.0 and 5.0.1 pickled. An attribute added later needs its value here
+        too: a stream pickled before it would load without it and fail the
+        first time the attribute is used. One added to the trackers or to
+        DecisionDirected does the same, with no __setstate__ of theirs to
+        catch it, and a gain function renamed or moved keeps such a stream
+        from loading at all.
+        """
+        state = dict(state)
+        if '_steady' not in state:
+            # from 5.0.1; 5.0.0 divided by the overlap or by one number for
+            # the whole hop, _wola_norm, whichever was larger
+            state.pop('_wola_norm', None)
+            state['_steady'] = _steady_sum(state['_window'] ** 2, state['hop_length'])
+        # kudio-fast's stream core, from 5.1. Without one the stream goes on
+        # in Python from the sums it brought along, until its own reset()
+        state.setdefault('_core', None)
+        self.__dict__.update(state)
+
     def _normalise(self, values: np.ndarray, norm: np.ndarray) -> np.ndarray:
         """Undo the windowing, **never amplifying**.
 
@@ -185,6 +216,18 @@ class StreamEnhancer:
         """Frames analysed since the last :meth:`reset`."""
         return self._frames
 
+    @property
+    def backend(self) -> str:
+        """``'kudio-fast'`` or ``'python'``: which runs this stream's frames.
+
+        Settled when the stream is made and on :meth:`reset`, by
+        :func:`~kudio.use_fast` or ``KUDIO_FAST`` as they were then. A copy, or
+        a stream read back from a pickle, keeps the backend of the stream it
+        came from until its own :meth:`reset`, whatever the mode, so code that
+        has to know asks here rather than of :func:`~kudio.fast_info`.
+        """
+        return 'python' if self._core is None else 'kudio-fast'
+
     # ---------------------------------------------------------------- process
 
     def reset(self) -> None:
@@ -193,6 +236,10 @@ class StreamEnhancer:
         Call it between two recordings, so the noise estimate of one does not
         start the other.
         """
+        # first: if _compiled() raises below, a MemoryError importing
+        # kudio-fast or a core refusing the settings, the stream is left reset
+        # and running in Python, not half reset with the old core
+        self._core = None
         with called_as('StreamEnhancer', 'make_noise_tracker', 'estimate_noise_psd'):
             self._tracker = make_noise_tracker(self.noise, **self._noise_kwargs)
         self._state = DecisionDirected(
@@ -209,6 +256,30 @@ class StreamEnhancer:
         self._frames = 0
         self._samples_in = 0
         self._samples_out = 0
+        self._core = self._compiled()
+        if self._core is not None:
+            # the core does its own overlap-add, so these two go. A kudio with
+            # no hand-over, 5.0.1, that loads a pickle of this stream then stops
+            # with a TypeError at its next frame or flush(), where it would
+            # have gone on, wrong, from sums that never moved
+            self._acc = self._norm = None
+
+    def _compiled(self):
+        """kudio-fast's run of these frames, or None where it is switched off,
+        not installed or would not do them as :meth:`_consume_frame` does;
+        under require, the error that says why it cannot."""
+        fast = _fast.kernels()
+        if fast is None:
+            return None
+        tracker = _tracker_settings('StreamEnhancer', self._tracker)
+        rule = _gain_rule('StreamEnhancer', self._state.gain_fn)
+        # read from the setting: DecisionDirected keeps a float whatever it was given
+        given = self.settings.get('alpha', 0.98)
+        if tracker is None or rule is None or not _plain('StreamEnhancer', given, self._g_min):
+            return None
+        name, q, g_min = rule
+        return fast.StreamCore(self._window, self.hop_length, self._steady, *tracker,
+                               name, self._state.alpha, self._g_min, q=q, g_min=g_min)
 
     def process(self, block: np.ndarray) -> np.ndarray:
         """Feed a block in; get the enhanced audio that is finished back.
@@ -240,6 +311,14 @@ class StreamEnhancer:
         self._input = np.concatenate([self._input, block])
         self._samples_in += len(block)
 
+        if self._core is not None:
+            done = self._core.consume(self._input)
+            frames = len(done) // self.hop_length
+            if frames:
+                self._pending.append(done)
+                self._frames += frames
+                self._input = self._input[frames * self.hop_length:]
+            return self._emit()
         while len(self._input) >= self.n_fft:
             self._consume_frame(self._input[:self.n_fft])
             self._input = self._input[self.hop_length:]
@@ -273,12 +352,17 @@ class StreamEnhancer:
 
         # drain whatever the accumulator still holds, up to the last sample any
         # frame actually reached
-        covered = int(np.count_nonzero(self._norm > 1e-8))
-        if covered:
-            tail = self._normalise(self._acc[:covered], self._norm[:covered])
-            self._pending.append(tail.astype(np.float32))
-        self._acc[:] = 0.0
-        self._norm[:] = 0.0
+        if self._core is not None:
+            tail = self._core.drain()
+            if len(tail):
+                self._pending.append(tail)
+        else:
+            covered = int(np.count_nonzero(self._norm > 1e-8))
+            if covered:
+                tail = self._normalise(self._acc[:covered], self._norm[:covered])
+                self._pending.append(tail.astype(np.float32))
+            self._acc[:] = 0.0
+            self._norm[:] = 0.0
         out = self._emit()
         # what lies past the last input sample came out of the zero padding;
         # left on, 16000 samples in would come back as 16383
@@ -291,6 +375,10 @@ class StreamEnhancer:
     # ---------------------------------------------------------------- internal
 
     def _consume_frame(self, samples: np.ndarray) -> None:
+        if self._core is not None:
+            self._pending.append(self._core.consume(samples))
+            self._frames += 1
+            return
         windowed = samples * self._window
         spectrum = np.fft.rfft(windowed, n=self.n_fft)
         power = np.maximum(np.abs(spectrum) ** 2, _EPS)

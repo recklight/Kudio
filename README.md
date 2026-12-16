@@ -27,7 +27,8 @@ pip install "kudio[audio,viz]"    # extras go in brackets, by name
 ```
 
 Python 3.9 or newer. The core install reads WAV, FLAC, OGG, MP3 and AIFF;
-recording, PESQ, DNSMOS, plots, dataframes and m4a come as extras, listed under
+recording, PESQ, DNSMOS, plots, dataframes, m4a and the compiled denoising loops
+come as extras, listed under
 [Getting started](https://recklight.github.io/Kudio/getting-started/#extras).
 
 ## Quick start

@@ -53,6 +53,9 @@ ALLOWED = {
         "said is '<name>(): <the samples> go as high as <peak>, '; fits, in_float32 and "
         "times are called with a name everywhere in kudio, and so is to_float, whose name "
         "its narrow passes on",
+    ('_fast.py', '_mode', 'KUDIO_FAST={}: '):
+        "an environment variable, read by whichever call gets to it first: it names the "
+        "variable and the value, which is what has to change",
     ('core/_policy.py', 'signal', '{}{} '):
         "who is '<name>(): ' whenever a metric calls it. AudioEvaluate passes none for "
         "one file of a run, and the message is then the reason inside its warning, "

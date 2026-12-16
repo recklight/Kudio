@@ -4,6 +4,70 @@ All notable changes to **Kudio** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `pip install "kudio[fast]"` adds kudio-fast 0.1.x, compiled loops for the
+  enhancement that goes frame by frame: the `mcra`, `minimum` and `initial`
+  trackers, the four decision-directed rules, `specsub`, `multiband`, the frames
+  of `StreamEnhancer` and those of `trad_enhance`. kudio uses it when it is
+  installed and keeps every check and refusal its own. On ten seconds at 16 kHz,
+  on an Intel Core i5-13600K under Windows 11 with Python 3.13.9, numpy 2.5.5
+  and scipy 1.18.1, `spectral_enhance` with log-MMSE takes 25 ms instead of 54,
+  `StreamEnhancer` in 10 ms blocks 26 ms instead of 80 and `trad_enhance` 7.4 ms
+  instead of 47.
+  The offline paths give the same results to the bit except `mmse_stsa`, which,
+  like the stream and `trad_enhance`, comes within one float32 ulp of each
+  sample, apart from rounding noise under 1e-15 of the clip's peak; so do
+  `logmmse`, `omlsa` and `multiband` where numpy or scipy compute exp, log10 or
+  power otherwise than the C library, as numpy does on processors with AVX-512
+  and the Windows wheels of scipy 1.13 and 1.10 do for E1. `docs/validation.md`
+  has the comparison. A `StreamEnhancer` copies and pickles as it does without
+  kudio-fast (one running `omlsa` copies but, as in 5.0.1, does not pickle
+  either way), part way through a stream too, and on the same machine the copy
+  goes on to the bit as the original would. One pickled while kudio-fast ran its
+  frames works only where kudio-fast is installed and kudio is 5.1 or later;
+  kudio 5.0.1 loads it but stops with a TypeError at its next whole frame or
+  `flush()`. One pickled by an earlier 5.x has no core of its own and goes on in
+  Python, kudio-fast installed or not, until its own `reset()`.
+- `use_fast('auto' | 'off' | 'require')` chooses whether kudio hands those
+  loops to kudio-fast, for the whole process and the worker processes kudio
+  starts; `KUDIO_FAST` in the environment does the same where nothing was given
+  in code, and takes `auto`, `off`, `0` and `require` (anything else, `1`
+  included, is a `ValueError`). `off` is kudio's own Python, to the bit.
+  `require` stops with a `DependencyError` where kudio-fast cannot be used, and
+  with a `FeatureError` from a call that would go to Python, one given a
+  setting as a numpy scalar say, where `auto` runs it in Python. Calls with no
+  compiled loop run in Python under every mode. `spectral_enhance`,
+  `estimate_noise_psd` and `trad_enhance` look on every call, a
+  `StreamEnhancer` when it is made and on `reset()`; a copy, or a stream read
+  back from a pickle, keeps the loops of the one it came from until its own
+  `reset()`, whatever the mode.
+- `fast_info()` gives the mode in force and whether kudio-fast can be used, its
+  version, and why not: `'not installed'`, `'no compiled module'`,
+  `'does not import'` or `'other interface'`. `StreamEnhancer.backend` says
+  which runs a stream's frames, and `kudio --version` prints a second line on
+  kudio-fast. A kudio-fast that is installed and does not import, or is of
+  another interface, gets one warning in the log, and kudio goes on in Python;
+  a build of kudio-fast without its compiled loops, a pure-Python wheel, is left
+  out without one.
+
+### Fixed
+
+- From 5.1, a `StreamEnhancer` pickled by an earlier release of the same major
+  version loads and goes on; the other way round is not promised. One pickled by
+  5.0.0 loads in 5.0.1 but stops with an AttributeError the first time it has
+  audio to give back, `reset()` or not: 5.0.1 divides by the window overlap at
+  each position of the hop and looks for it on the stream. From 5.1 that overlap
+  is worked out from the stream's own window when it loads, and a stream pickled
+  by 5.0.0 or 5.0.1 goes on by 5.1's arithmetic, as a new stream running in
+  Python would fed the same audio from the start. 5.0.0 divided each sample by
+  its overlap or by one number for the whole hop, whichever was larger. Where
+  the window's squares did not overlap to a constant, about half of each hop
+  fell short of that number, which left a ripple at the hop rate; a stream it
+  pickled goes on without it.
+
 ## [5.0.1] - 2026-12-04
 
 ### Added
@@ -378,5 +442,6 @@ later.
   index every recording function takes.
 - `kudio.cite()` gives the Zenodo concept DOI, 10.5281/zenodo.24219274.
 
+[Unreleased]: https://github.com/recklight/Kudio/compare/v5.0.1...HEAD
 [5.0.1]: https://github.com/recklight/Kudio/releases/tag/v5.0.1
 [5.0.0]: https://github.com/recklight/Kudio/releases/tag/v5.0.0

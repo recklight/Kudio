@@ -26,12 +26,13 @@ pip install "kudio[audio,viz]"
 |---|---|---|
 | `audio` | sounddevice | [`record`][kudio.core.stream.record]、[`StreamRecorder`][kudio.core.stream.StreamRecorder]、[`play_audio`][kudio.core.stream.play_audio]、[`list_devices`][kudio.util.check.list_devices]；Linux 上要有系統的 PortAudio，Debian 和 Ubuntu 是 `libportaudio2` |
 | `pesq` | pesq | PESQ（ITU-T P.862 和 P.862.2），[`composite`][kudio.core.quality.composite] 裡也用到；PyPI 上只有原始碼，所以要有 C 編譯器，Windows 上是 MSVC Build Tools |
+| `fast` | kudio-fast | 雜訊追蹤器、decision-directed 規則、`specsub` 和 `multiband`、[`StreamEnhancer`][kudio.enhance.streaming.StreamEnhancer] 和 [`trad_enhance`][kudio.enhance.traditional.trad_enhance] 的編譯版迴圈（[降噪](guide/enhancement.md#compiled-loops)）；Windows x64，以及 x86_64 和 arm64 的 macOS 與 glibc Linux（manylinux）都有 wheel；其他平台，包括 Alpine 這類 musl Linux，要有 Rust 才能建置 |
 | `dnsmos` | onnxruntime | [`dnsmos`][kudio.core.dnsmos.dnsmos] 和 [`dnsmos_p808`][kudio.core.dnsmos.dnsmos_p808]；權重是 Microsoft 的，把 DNS-Challenge 的 repository clone 下來，再把裡面的 DNSMOS 資料夾傳給 `model_dir=`，或設 `KUDIO_DNSMOS_DIR` |
 | `viz` | matplotlib | [`kudio.util.visual`][kudio.util.visual] 裡的畫圖工具 |
 | `data` | pandas、openpyxl | [`AudioEvaluate.get_df`][kudio.core.evaluator.AudioEvaluate.get_df]、[`per_file`][kudio.core.evaluator.AudioEvaluate.per_file]、[`data2xlsx`][kudio.util.conv.data2xlsx] |
 | `compressed` | audioread | m4a、aac、webm，以及 ffmpeg 能解碼的其他格式（[音訊檔案](guide/audio-files.md#formats-soundfile-does-not-read)）；ffmpeg 要在 PATH 上 |
 | `eval` | 不裝任何東西 | 空的套件組：STOI、ESTOI 和 SDR 只用核心安裝就能算 |
-| `all` | `audio`、`eval`、`dnsmos`、`viz`、`data`、`compressed` | `pesq` 以外的所有執行期套件組，`pesq` 要編譯器 |
+| `all` | `audio`、`eval`、`dnsmos`、`viz`、`data`、`compressed` | `pesq` 和 `fast` 以外的所有執行期套件組；`pesq` 要編譯器，`fast` 在沒有 wheel 的平台也要 |
 
 `[dev]`、`[check]` 和 `[docs]` 是開發 kudio 本身用的。
 

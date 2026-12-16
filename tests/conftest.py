@@ -185,10 +185,13 @@ def pytest_sessionstart(session):
     ``KUDIO_REQUIRE_LIBROSA=0.11`` with no librosa, or with another one. Every
     such test skips where librosa is missing, and a CI job of nothing but skips
     passes. The same for PyWavelets, ``KUDIO_REQUIRE_PYWAVELETS=1``, and
-    mir_eval, ``KUDIO_REQUIRE_MIR_EVAL=1``, and pystoi, ``KUDIO_REQUIRE_PYSTOI=1``."""
+    mir_eval, ``KUDIO_REQUIRE_MIR_EVAL=1``, pystoi, ``KUDIO_REQUIRE_PYSTOI=1``, and
+    kudio-fast, ``KUDIO_REQUIRE_FAST=1``, which must also be of the interface
+    kudio hands its loops to."""
     _required("KUDIO_REQUIRE_PYWAVELETS", "pywt")
     _required("KUDIO_REQUIRE_MIR_EVAL", "mir_eval")
     _required("KUDIO_REQUIRE_PYSTOI", "pystoi")
+    _fast_required()
     wanted = os.environ.get("KUDIO_REQUIRE_LIBROSA")
     if not wanted:
         return
@@ -212,6 +215,24 @@ def _required(variable, module):
         __import__(module)
     except ImportError as e:
         raise pytest.UsageError(f"{variable}=1, and {module} does not import: {e}") from e
+
+
+def _fast_required():
+    """``KUDIO_REQUIRE_FAST=1``: the run stops where kudio cannot hand its loops
+    to kudio-fast, for any of the reasons kudio.fast_info() gives; the tests of
+    the real one would otherwise skip and pass."""
+    if os.environ.get("KUDIO_REQUIRE_FAST") != "1":
+        return
+    import kudio
+    from kudio import _fast
+    try:
+        info = kudio.fast_info()
+    except ValueError as e:                 # a KUDIO_FAST kudio does not know
+        raise pytest.UsageError(f"KUDIO_REQUIRE_FAST=1, and {e}") from e
+    if not info["available"]:
+        found = _fast._missing[1]
+        raise pytest.UsageError(f"KUDIO_REQUIRE_FAST=1, and kudio-fast is not used: "
+                                f"{info['reason']}" + (f" ({found})" if found else ""))
 
 
 @pytest.fixture(scope="session")

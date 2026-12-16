@@ -423,6 +423,75 @@ score can be 1e-5 or less and so 1e-5 cannot say that the pair was too short.
 and 48 kHz, for STOI and ESTOI, and makes the pairs of the two rows of 20 calls;
 it seeds numpy's global random state, so a run gives these numbers again.
 
+## kudio and kudio-fast
+
+With [kudio-fast](https://pypi.org/project/kudio-fast/) installed, the loops of
+the noise trackers, the decision-directed rules, `specsub`, `multiband`,
+`StreamEnhancer` and `trad_enhance` run compiled
+([Denoising](guide/enhancement.md#compiled-loops)). The figures in this section
+come from one machine, an Intel Core i5-13600K under Windows 11 (x64, no
+AVX-512), and three sets of packages: Python 3.13.9 with numpy 2.5.5
+and scipy 1.18.1; Python 3.9.13 with numpy 2.0.2 and scipy 1.13.1; and
+Python 3.9.13 with numpy 1.24.4 and scipy 1.10.1. A figure that holds
+for only some of these says which. Linux, macOS and processors with
+AVX-512 have not been measured. Each loop does kudio's arithmetic in
+kudio's order and precision: float32 where numpy works in float32, numpy's
+pairwise summation for the band sums, a buffer of 8192 elements at a time where
+numpy sums that way (2.0 and 1.24 do; it shows in bands wider than that), and E1
+as scipy computes it, with the Euler constant of the scipy installed (1.15 and
+later take the double nearest it, earlier releases the one below). Two parts are
+computed differently. I0 and I1 for `mmse_stsa` come from their power and
+asymptotic series instead of AMOS. Against values worked out to 60 digits, on
+every twentieth point of the test grids, they are within 9 ulps, where scipy's
+are within 5 except I1 under 1, up to 27 ulps off; on the test spectrograms the
+gains come within 14 ulps of kudio's, 13 in float32 with all three scipy
+releases, and in float64 12 with scipy 1.18.1 and 1.13.1 and 14 with 1.10.1.
+Calling scipy's `ive` from the loop instead would cost what it costs here. The
+MMSE-STSA stream in Python calls it twice a frame, for I0 and I1 at 257 bins
+each, and those two calls, timed on their own, take 42.9 µs a frame (the middle
+of three runs, with Python 3.13.9, numpy 2.5.5 and scipy 1.18.1). In
+kudio-fast's speed table, on the same machine and packages, a whole frame of
+that stream takes 14.2 µs with kudio-fast and 95.1 µs in Python (17.7 and
+118.9 ms for 1250 frames). The two calls take three times the 14.2, and calling
+them from Rust only adds to that, so with scipy's `ive` the stream could be at
+most 2.2 times as fast as in Python, where the table has 6.7: a bound worked out
+from these figures, not measured. And the stream and `trad_enhance`
+take their FFT from realfft rather than numpy. kudio-fast takes exp, log10 and
+power from the C library, as numpy does on processors without AVX-512; with
+AVX-512 numpy has versions of its own, and `logmmse`, `omlsa` and `multiband`
+can then differ in the last bit of a gain as well. scipy's E1 does too in scipy
+1.18.1 on Windows; the Windows wheels of scipy 1.13.1 and 1.10.1 take its
+exp(-x) from an exp an ulp off the C library's for about one x in seven above 1,
+which puts E1 up to 2 ulps off and, on the test spectrograms, the `logmmse`
+gains up to 4 ulps and the `omlsa` gains up to 8. The float32 outputs of those
+two in the table below were still equal to the bit when it was run again with
+numpy 2.0.2 and scipy 1.13.1. kudio-fast's `tools/compare_with_kudio.py` runs
+every call both ways on the same input: seven sample rates from 8 to 192 kHz,
+speech-like clips, white noise, digital silence, noise at 1e-30, clipped noise
+and a single click in float32 or float64, eight frame geometries, blocks of 1 to
+3000 samples and 16 lengths from 0 to 4097 samples. With seed 5, Python 3.13.9,
+numpy 2.5.5 and scipy 1.18.1:
+
+| Compared with `KUDIO_FAST=off` | Cases | Difference |
+|---|---|---|
+| `spectral_enhance` with `specsub`, `multiband`, `wiener`, `logmmse`, `omlsa` and `spectral_gate`, each over the four noise estimators | 488 each | 0 |
+| `spectral_enhance` with `mmse_stsa` | 488 | 13 differ, all the click: at most 2.4e-16 of the peak |
+| `StreamEnhancer`, each rule over the three trackers | 370 each | 66 or 67 differ: one float32 ulp of a sample, at most 9.9e-11 of the peak, or rounding noise under 1e-15 of the peak that moves by up to 3.3e-16 of it |
+| `trad_enhance` | 58 | 7 differ, all the click: at most 1.4e-16 of the peak |
+| clips shorter than a frame, which `spectral_enhance` and `trad_enhance` refuse | 64 | 0: the same type and message |
+
+kudio-fast's `tests/test_with_kudio.py` adds 22 other refusals, from NaN samples
+to an unknown noise estimator, with the same result, and holds each output
+sample of the paths that are not equal to the bit to one float32 ulp of kudio's,
+or to 2e-15 of the clip's peak where the sample is rounding noise.
+`tests/test_fast.py` checks the hand-over on every install, with a stand-in for
+kudio-fast written in Python on kudio's own code: which calls go over, with
+which settings, that numpy-scalar settings stay in Python, and what `auto`,
+`off` and `require` each do with them. Where kudio-fast is installed it also
+holds the real one to the bounds above, and a stream copied or pickled part way
+through to the bit; `KUDIO_REQUIRE_FAST=1` stops the run where kudio cannot use
+kudio-fast, for any of the reasons `kudio.fast_info()` gives.
+
 ## Running the scripts
 
 From the top of a checkout:

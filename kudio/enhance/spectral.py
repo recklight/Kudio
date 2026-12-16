@@ -83,6 +83,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
+from kudio import _fast
 from kudio._paths import PATHS, given_path
 from kudio._numbers import count, flag, real, within
 from kudio._samples import as_float, finite, fits, one_channel
@@ -315,6 +316,7 @@ class NoiseTracker:
         return np.asarray(power, dtype=np.float64)
 
 
+# StreamEnhancer pickles these trackers; see its __setstate__ before adding or renaming attributes
 class _MCRATracker(NoiseTracker):
     """Minima-controlled recursive averaging."""
 
@@ -525,11 +527,16 @@ def estimate_noise_psd(power: np.ndarray, method: str = 'mcra',
         return np.tile(level, (power.shape[0], 1))
 
     tracker = make_noise_tracker(method, **kwargs)
+    fast = _fast.kernels()
+    compiled = _tracker_settings('estimate_noise_psd', tracker) if fast else None
+    if compiled is not None:
+        return fast.track_noise(power, *compiled)
     return np.stack([tracker.update(frame) for frame in power])
 
 
 # ----------------------------------------------------------------- gain rules
 
+# StreamEnhancer pickles this and the _gain_* functions by name; see its __setstate__
 class DecisionDirected:
     """The a priori SNR estimator of Ephraim & Malah, as state plus an update.
 
@@ -589,8 +596,18 @@ class DecisionDirected:
 
 def _decision_directed(power: np.ndarray, noise: np.ndarray, alpha: float,
                        gain_fn) -> np.ndarray:
-    """The offline path: a loop over :class:`DecisionDirected`."""
+    """The offline path: a loop over :class:`DecisionDirected`, compiled where
+    kudio-fast is installed."""
+    # made first either way, so that its checks refuse what they refuse with
+    # kudio-fast installed or not
     state = DecisionDirected(gain_fn, alpha)
+    fast = _fast.kernels()
+    usable = (fast and _plain('spectral_enhance', alpha)
+              and _arrays('spectral_enhance', power, noise))
+    rule = _gain_rule('spectral_enhance', gain_fn) if usable else None
+    if rule is not None:
+        name, q, g_min = rule
+        return fast.decision_directed(power, noise, name, state.alpha, q=q, g_min=g_min)
     return np.stack([state.update(power[n], noise[n])
                      for n in range(power.shape[0])])
 
@@ -647,6 +664,7 @@ def _gain_omlsa_factory(q: float, g_min: float):
         lsa = _gain_logmmse(xi, gamma)
         p = 1.0 / (1.0 + ratio * (1.0 + xi) * np.exp(-v))
         return np.clip(lsa, _EPS, None) ** p * (g_min ** (1.0 - p))
+    gain.omlsa = (q, g_min)         # what kudio-fast needs to run the same rule
     return gain
 
 
@@ -654,6 +672,10 @@ def _subtraction_gains(power: np.ndarray, noise: np.ndarray,
                        over_subtraction: float,
                        spectral_floor: float) -> np.ndarray:
     """Power spectral subtraction, expressed as a gain so it composes."""
+    fast = _fast.kernels()
+    if (fast and _plain('spectral_enhance', over_subtraction, spectral_floor)
+            and _arrays('spectral_enhance', power, noise)):
+        return fast.subtraction_gains(power, noise, over_subtraction, spectral_floor)
     estimate = power - over_subtraction * noise
     estimate = np.maximum(estimate, spectral_floor * power)
     return np.sqrt(estimate / np.maximum(power, _EPS))
@@ -678,6 +700,10 @@ def _multiband_gains(power: np.ndarray, noise: np.ndarray, bands: int,
     """Spectral subtraction with a separate factor per frequency band."""
     n_frames, n_bins = power.shape
     edges = np.linspace(0, n_bins, int(bands) + 1).astype(int)
+    fast = _fast.kernels()
+    if (fast and _plain('spectral_enhance', spectral_floor)
+            and _arrays('spectral_enhance', power, noise)):
+        return fast.multiband_gains(power, noise, edges, spectral_floor)
     estimate = np.empty_like(power)
     for lo, hi in zip(edges[:-1], edges[1:]):
         if hi <= lo:
@@ -786,6 +812,72 @@ def make_gain_rule(method: str, settings: Optional[dict] = None
     return {'wiener': _gain_wiener,
             'mmse_stsa': _gain_mmse_stsa,
             'logmmse': _gain_logmmse}[method]
+
+
+# ------------------------------------------------------- what kudio-fast takes
+#
+# Each says whether kudio-fast would run a loop as kudio does. Where it would
+# not, the loop stays in Python, and under use_fast('require') kudio._fast.unused
+# makes that a FeatureError naming *where*, the function that was called.
+
+def _plain(where: str, *values) -> bool:
+    """Every one a Python int or float. A numpy scalar among the settings
+    changes the dtype numpy works some steps in, which the compiled loops do
+    not follow, so the loop it goes into stays in Python."""
+    odd = sorted({f"{type(v).__module__}.{type(v).__name__}" for v in values
+                  if type(v) not in (int, float)})
+    if not odd:
+        return True
+    _fast.unused(where, f"takes the settings only as Python ints and floats "
+                        f"(got {', '.join(odd)}); give Python numbers")
+    return False
+
+
+def _arrays(where: str, power, noise) -> bool:
+    """Power in float32 or float64 and noise in float64, of one shape: what
+    kudio's own paths hand the loops, and all that kudio-fast takes."""
+    if (power.dtype in (np.float32, np.float64) and noise.dtype == np.float64
+            and power.ndim == 2 and power.shape == noise.shape):
+        return True
+    _fast.unused(where, f"takes power in float32 or float64 and noise in float64, of one "
+                        f"shape (got {power.dtype} {power.shape} and {noise.dtype} {noise.shape})")
+    return False
+
+
+def _tracker_settings(where: str, tracker):
+    """The settings of one of kudio's trackers in the order kudio-fast takes
+    them, or None for a tracker it does not run or a setting it would not
+    take the same way."""
+    kind = type(tracker)
+    if kind is _MCRATracker:
+        name, values = 'mcra', [tracker.ass, tracker.ad, tracker.ap, tracker.delta, tracker.window]
+    elif kind is _InitialTracker:
+        name, values = 'initial', [tracker.n_frames]
+    elif kind is _MinimumTracker:
+        name, values = 'minimum', [tracker.window, tracker.bias, tracker.smoothing]
+    else:
+        return _fast.unused(where, f"runs only kudio's own noise trackers (got {kind.__name__})")
+    if not _plain(where, *values):
+        return None
+    return name, values
+
+
+def _gain_rule(where: str, gain_fn):
+    """``(name, q, g_min)`` for one of the gain rules :func:`make_gain_rule`
+    returns, or None for any other function."""
+    for rule, name in ((_gain_wiener, 'wiener'),
+                       (_gain_mmse_stsa, 'mmse_stsa'),
+                       (_gain_logmmse, 'logmmse')):
+        if gain_fn is rule:
+            return name, 0.0, 0.0
+    omlsa = getattr(gain_fn, 'omlsa', None)
+    if omlsa is None:
+        name = getattr(gain_fn, '__qualname__', type(gain_fn).__name__)
+        return _fast.unused(where, f"runs only the gain rules make_gain_rule() returns "
+                                   f"(got {name})")
+    if not _plain(where, *omlsa):
+        return None
+    return ('omlsa',) + tuple(omlsa)
 
 
 # -------------------------------------------------------------------- the API

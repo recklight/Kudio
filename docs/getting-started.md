@@ -27,12 +27,13 @@ pip install "kudio[audio,viz]"
 |---|---|---|
 | `audio` | sounddevice | [`record`][kudio.core.stream.record], [`StreamRecorder`][kudio.core.stream.StreamRecorder], [`play_audio`][kudio.core.stream.play_audio], [`list_devices`][kudio.util.check.list_devices]; on Linux it needs the system's PortAudio, `libportaudio2` on Debian and Ubuntu |
 | `pesq` | pesq | PESQ (ITU-T P.862 and P.862.2), also inside [`composite`][kudio.core.quality.composite]; PyPI has it as source only, so it needs a C compiler, the MSVC Build Tools on Windows |
+| `fast` | kudio-fast | compiled loops for the noise trackers, the decision-directed rules, `specsub` and `multiband`, [`StreamEnhancer`][kudio.enhance.streaming.StreamEnhancer] and [`trad_enhance`][kudio.enhance.traditional.trad_enhance] ([Denoising](guide/enhancement.md#compiled-loops)); wheels for Windows x64, and for macOS and glibc Linux (manylinux) on x86_64 and arm64; anywhere else, Alpine and other musl Linux among them, it needs Rust to build |
 | `dnsmos` | onnxruntime | [`dnsmos`][kudio.core.dnsmos.dnsmos] and [`dnsmos_p808`][kudio.core.dnsmos.dnsmos_p808]; the weights are Microsoft's, so clone the DNS-Challenge repository and pass its DNSMOS folder as `model_dir=`, or set `KUDIO_DNSMOS_DIR` |
 | `viz` | matplotlib | the plotting helpers in [`kudio.util.visual`][kudio.util.visual] |
 | `data` | pandas, openpyxl | [`AudioEvaluate.get_df`][kudio.core.evaluator.AudioEvaluate.get_df], [`per_file`][kudio.core.evaluator.AudioEvaluate.per_file], [`data2xlsx`][kudio.util.conv.data2xlsx] |
 | `compressed` | audioread | m4a, aac, webm and whatever else ffmpeg decodes ([Audio files](guide/audio-files.md#formats-soundfile-does-not-read)); ffmpeg has to be on the PATH |
 | `eval` | nothing | an empty extra: STOI, ESTOI and SDR need nothing beyond the core |
-| `all` | `audio`, `eval`, `dnsmos`, `viz`, `data`, `compressed` | every runtime extra except `pesq`, which needs a compiler |
+| `all` | `audio`, `eval`, `dnsmos`, `viz`, `data`, `compressed` | every runtime extra except `pesq`, which needs a compiler, and `fast`, which needs one where it has no wheel |
 
 `[dev]`, `[check]` and `[docs]` are for working on kudio itself.
 
