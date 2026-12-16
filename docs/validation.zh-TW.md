@@ -353,6 +353,10 @@ STOI 和 ESTOI 都查，也做出上表那兩列呼叫 20 次的配對；它先�
 
 ## kudio 和 kudio-fast {#kudio-and-kudio-fast}
 
+這一節講的是增強。kudio-fast 也有 `wer` 和 `cer` 的編輯距離，那從頭到尾都是整數，兩個套件的測試都
+要求次數和 kudio 的相等。`min_cllr` 的區塊合併也是整數，測試要求區塊相等，算出來的值逐位元相同。`f0` 的
+搜尋是 float64 的加法和比大小，順序照 numpy，測試要求音高、有聲無聲的判斷和機率都逐位元相同。
+
 裝了 [kudio-fast](https://pypi.org/project/kudio-fast/)，雜訊追蹤器、decision-directed 規則、
 `specsub`、`multiband`、`StreamEnhancer` 和 `trad_enhance` 的迴圈就改用編譯版跑
 （[降噪](guide/enhancement.md#compiled-loops)）。這一節的數字都來自同一台機器：Intel Core i5-13600K、

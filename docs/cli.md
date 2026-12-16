@@ -58,7 +58,7 @@ python -m kudio.cli info take.wav   # when the kudio script is not on PATH
   and the traceback above the one-line error, which still exits 2.
   `kudio --version` prints the installed version, and on a second line
   kudio-fast's and the mode, or why it is not used:
-  `kudio-fast 0.1.0 (auto)`, `kudio-fast not used: not installed (auto)`. Where
+  `kudio-fast 0.2.0 (auto)`, `kudio-fast not used: not installed (auto)`. Where
   kudio-fast is installed and does not import, the line ends with what stopped it.
 
 ## The example files
@@ -467,8 +467,8 @@ kudio score testset/enhanced --reference testset/clean --baseline testset/noisy 
 | STOI | higher | 0.720 [0.694, 0.740] | 0.732 [0.700, 0.758] | +0.012 [+0.005, +0.022] | 0.0181 | 0.0181 | 24 | 0 |
 | SI-SDR (dB) | higher | 5.00 [4.99, 5.01] | 12.00 [11.90, 12.10] | +7.00 [+6.90, +7.10] | 0.0005 | 0.00098 | 24 | 0 |
 
-Signature for the means and the baselines: kudio:5.0.1|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|n:24|ci:kind=bootstrap_ci,method=bca,confidence=0.95,n_resamples=10000,seed=0,groups=12
-Signature for the differences: kudio:5.0.1|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|n:24|ci:kind=paired_ci,method=bca,confidence=0.95,n_resamples=10000,seed=0,groups=12
+Signature for the means and the baselines: kudio:5.2.0|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|n:24|ci:kind=bootstrap_ci,method=bca,confidence=0.95,n_resamples=10000,seed=0,groups=12
+Signature for the differences: kudio:5.2.0|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|n:24|ci:kind=paired_ci,method=bca,confidence=0.95,n_resamples=10000,seed=0,groups=12
 References: kudio, taal2011stoi, leroux2019sdr, luo2019convtasnet
 wrote 24 row(s) to scores.csv
 ```

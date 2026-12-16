@@ -38,7 +38,7 @@ TOP_LEVEL_NAMES = [
     # separation
     'si_sdr_improvement', 'sdr_improvement', 'pit_si_sdr', 'PitScore',
     'bss_eval', 'BssEval',
-    # whether the enhancement hands its loops to kudio-fast
+    # whether kudio hands its loops to kudio-fast
     'use_fast', 'fast_info',
     # calibration of a verifier's scores
     'cllr', 'min_cllr', 'act_dcf', 'c_primary',
@@ -60,8 +60,8 @@ TOP_LEVEL_NAMES = [
 ]
 
 
-def test_the_version_is_5_0_1():
-    assert kudio.__version__ == "5.0.1"
+def test_the_version_is_5_2_0():
+    assert kudio.__version__ == "5.2.0"
 
 
 def test_top_level_names_present():
@@ -212,7 +212,9 @@ def test_librosa_is_not_needed(folder):
                 'pooch', 'lazy_loader', 'msgpack', 'decorator'} & set(found)
 
 
-@pytest.mark.parametrize("args", [('soxr',), ('pesq', 'pesq')])
+@pytest.mark.parametrize("args", [('soxr',), ('pesq', 'pesq'),
+                                  ('kudio-fast', 'fast', 'RuntimeError: the loader said no'),
+                                  ('kudio-fast', None, None, '>=0.2,<0.3', '0.1.0')])
 def test_a_dependency_error_crosses_a_process_boundary_intact(args):
     """A pool worker hands its exception back pickled, and the first call to
     soxr can happen in a Synthesizer worker."""
@@ -222,8 +224,7 @@ def test_a_dependency_error_crosses_a_process_boundary_intact(args):
     raised = DependencyError(*args)
     back = pickle.loads(pickle.dumps(raised))
     assert type(back) is DependencyError
-    assert (str(back), back.package, back.extra) == (str(raised), raised.package,
-                                                     raised.extra)
+    assert str(back) == str(raised) and vars(back) == vars(raised)
 
 
 # =========================================================== packaging
@@ -326,9 +327,43 @@ def test_the_extra_for_compressed_files_is_one_that_imports():
 
 
 def test_the_fast_extra_takes_only_the_series_whose_interface_kudio_knows():
-    """kudio-fast changes its interface number only with a minor version; one
-    past 0.1 kudio would warn about and not use."""
-    assert _extras()['fast'] == ["kudio-fast>=0.1,<0.2"]
+    """kudio-fast changes its interface number only with a minor version, so
+    one past 0.2 could be one kudio would warn about and not use. The message
+    that says how to install it asks for the same ones."""
+    from kudio import _fast
+    spec, = _extras()['fast']
+    assert spec.partition(';')[0] == "kudio-fast>=0.2,<0.3" == f"kudio-fast{_fast.VERSIONS}"
+
+
+def test_all_leaves_kudio_fast_out():
+    """Where it has no wheel and the marker cannot tell, pip would build it."""
+    assert not any('fast' in spec for spec in _extras()['all'])
+
+
+@pytest.mark.parametrize("python,platform,machine,wheel", [
+    ('cpython', 'win32', 'AMD64', True), ('cpython', 'linux', 'x86_64', True),
+    ('cpython', 'linux', 'aarch64', True), ('cpython', 'darwin', 'arm64', False),
+    ('cpython', 'darwin', 'x86_64', False), ('cpython', 'win32', 'ARM64', False),
+    ('cpython', 'linux', 'ppc64le', False), ('pypy', 'win32', 'AMD64', False),
+    ('pypy', 'linux', 'x86_64', False),
+])
+def test_the_fast_extra_asks_for_kudio_fast_only_where_it_has_a_wheel(python, platform, machine,
+                                                                      wheel):
+    """Elsewhere pip would build it, and kudio[fast] would not install without
+    Rust. A marker that is wrong the other way leaves it out without a word."""
+    from packaging.requirements import Requirement      # pytest needs it too
+    spec, = _extras()['fast']
+    where = {'implementation_name': python, 'sys_platform': platform,
+             'platform_machine': machine}
+    assert Requirement(spec).marker.evaluate(where) is wheel
+
+
+def test_the_suite_runs_with_the_kudio_fast_the_extra_brings():
+    """On the other legs the tests of the real one skip."""
+    job = _workflow()['jobs']['fast']
+    assert job['env']['KUDIO_REQUIRE_FAST'] == '1'
+    assert any('fast' in _installed_extras(step.get('run', '')) for step in job['steps'])
+    assert {name.split('-')[0] for name in job['strategy']['matrix']['os']} == {'ubuntu', 'windows'}
 
 
 def test_librosa_is_there_to_be_measured_against_and_for_nothing_else():
@@ -398,7 +433,7 @@ def test_a_release_waits_for_every_job_that_runs_the_suite():
     suites = {name for name, job in jobs.items()
               if any('pytest' in step.get('run', '') for step in job.get('steps', []))}
     assert suites == set(jobs['publish']['needs']) == {'test', 'oldest', 'librosa', 'backends',
-                                                       'compressed'}
+                                                       'compressed', 'fast'}
 
 
 def test_kudio_is_compared_with_both_librosas():
@@ -540,6 +575,7 @@ def test_the_release_checks_the_artifacts_before_uploading_them():
     assert 'twine check --strict' in before
     assert 'walk_packages' in before, "the built wheel is never import-walked"
     assert 'GITHUB_REF' in before, "the tag is never compared with _version.py"
+    assert 'date-released' in before, "nothing looks whether the release day is filled in"
 
 
 # -- helpers leaving the top level ----------------------------------------------

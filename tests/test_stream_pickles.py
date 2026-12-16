@@ -15,6 +15,12 @@ FFT, and there the loaded state parts from a new stream's by under 1e-15 of
 each array's peak; the test then holds the state within 1e-12 and each output
 sample within one float32 ulp, or 1e-9 of the peak. Under numpy 2.0 and 2.5
 the outputs still came out the same to the bit.
+
+The window comes with the pickle as well, and reset() keeps it. The pickles were
+written on Windows; on Linux x86_64, under numpy 2.5 and scipy 1.18, 10 of the
+512 values of a new stream's Hann window are another number, by up to 2 ulp.
+After reset() a loaded stream is held to a new one's bits where the windows are
+the same, and otherwise to the bounds above.
 """
 import io
 import os
@@ -26,6 +32,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from scipy.signal import get_window
 
 import kudio
 from kudio import _fast
@@ -118,8 +125,8 @@ class StandIn(types.ModuleType):
 
     def StreamCore(self, window, hop, steady, tracker, settings, rule, alpha, floor, *,
                    q=0.0, g_min=0.0):
-        self.made.append((window.tobytes(), hop, steady.tobytes(), tracker, list(settings),
-                          rule, alpha, floor, q, g_min))
+        self.made.append(([window.copy(), steady.copy()],
+                          (hop, tracker, list(settings), rule, alpha, floor, q, g_min)))
         return _Core(len(window), hop)
 
 
@@ -221,12 +228,17 @@ def goes_on(path, fast):
 
     loaded.reset()
     new = made()
+    # kudio's own window, off in its last bits, is not another machine's rounding
+    assert np.array_equal(new._window, get_window('hann', 512, fftbins=True))
     y = np.concatenate([head, rest])
     after, new_one = (np.concatenate([s.process(y), s.flush()]) for s in (loaded, new))
-    assert np.array_equal(after, new_one)
+    alike = np.array_equal(loaded._window, new._window)
+    assert np.array_equal(after, new_one) if alike else rounded_apart(after, new_one)
     if takes_it_up:
         assert loaded._core is not None and len(stand_in.made) == 2
-        assert stand_in.made[0] == stand_in.made[1]
+        (window, settings), (new_window, new_settings) = stand_in.made
+        assert same(window, new_window, 0.0 if alike else 1e-12)
+        assert settings == new_settings
     else:
         assert loaded._core is None and (stand_in is None or stand_in.made == [])
 

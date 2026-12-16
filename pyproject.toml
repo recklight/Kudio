@@ -50,13 +50,18 @@ eval = []
 # is why it is an extra of its own and not part of [eval] or [all], which
 # would otherwise stop installing on a machine without one.
 pesq = ["pesq>=0.0.4"]
-# compiled loops for the frame-by-frame enhancement (kudio/_fast.py).
-# Wheels for Windows x64, macOS x86_64 and arm64 and manylinux x86_64 and
-# aarch64; anywhere else pip would build it from source and need Rust, which
-# is why it stays out of [all] as [pesq] does. kudio-fast changes its interface
-# number only with a new minor version, so the cap keeps kudio on the series
-# whose interface it knows rather than on one it would warn about and not use.
-fast = ["kudio-fast>=0.1,<0.2"]
+# compiled loops for the frame-by-frame enhancement, the word and character
+# error rates, min C_llr and the pitch search of f0 (kudio/_fast.py).
+# Asked for only where it has a wheel, CPython on Windows x64 and on manylinux
+# x86_64 and aarch64: elsewhere pip would build it from source and stop for want
+# of Rust, so there kudio[fast] is kudio alone, on its own Python. A marker
+# cannot tell musl Linux from glibc, a 32-bit Python on 64-bit Windows or Linux
+# from a 64-bit one, nor the free-threaded build of CPython 3.14 from the usual
+# one. There pip does build it, which is why it stays out of [all] as [pesq] does.
+# kudio-fast changes its interface number only with a new minor version, so the
+# cap keeps kudio on the series whose interface it knows rather than on one it
+# would warn about and not use.
+fast = ["kudio-fast>=0.2,<0.3; implementation_name == 'cpython' and ((sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')))"]
 dnsmos = ["onnxruntime>=1.15"]      # DNSMOS P.835 (weights are NOT bundled --
                                     # see kudio.find_dnsmos_model)
 viz = ["matplotlib>=3.7"]                              # plotting helpers

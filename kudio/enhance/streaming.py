@@ -181,7 +181,7 @@ class StreamEnhancer:
             # the whole hop, _wola_norm, whichever was larger
             state.pop('_wola_norm', None)
             state['_steady'] = _steady_sum(state['_window'] ** 2, state['hop_length'])
-        # kudio-fast's stream core, from 5.1. Without one the stream goes on
+        # kudio-fast's stream core, from 5.2. Without one the stream goes on
         # in Python from the sums it brought along, until its own reset()
         state.setdefault('_core', None)
         self.__dict__.update(state)

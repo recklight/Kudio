@@ -41,10 +41,10 @@ What it compares:
    (src/jiwer/transformations.py and transforms.py), each written here from
    that source, or for sclite from its manual. The pairs the module notes
    quote are among them.
-7. Speed, on a simulated corpus of 100,000 words in 5,000 utterances with
-   about 10% of the words wrong, on the two fills around the size where
-   kudio switches between them, and on single pairs of 10,000 and of
-   100,000 words (the last takes about half a minute).
+7. Speed of kudio's Python, on a simulated corpus of 100,000 words in 5,000
+   utterances with about 10% of the words wrong, on the two fills around the
+   size where kudio switches between them, and on single pairs of 10,000 and
+   of 100,000 words (the last takes about half a minute).
 
 Every count is an integer, so the table printed at the end should hold
 nothing but zeros. Rates are compared to 1e-15.
@@ -61,6 +61,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+import kudio  # noqa: E402
 from kudio.core.wer import cer, char_errors, wer, word_errors  # noqa: E402
 
 # the module, for its private parts: once kudio.core exports the function wer,
@@ -559,6 +560,7 @@ def timed(fn, *args, repeats=1):
 
 
 def check_speed(refs, hyps):
+    kudio.use_fast('off')               # the times the module notes give are Python's
     lines = []
     counts, took = timed(word_errors, refs, hyps)
     lines.append(f"  word_errors, {len(refs)} utterances, {counts.reference_length} words: "

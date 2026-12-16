@@ -45,6 +45,7 @@ from typing import List, Optional, Tuple
 
 import numpy as np
 
+from kudio import _fast
 from kudio._numbers import count, flag, real, within
 from kudio._samples import finite, in_float32, one_channel
 from kudio.core import _spectral, _yin
@@ -409,7 +410,8 @@ def f0(y: np.ndarray, sr: int, *, fmin: float = SPEECH_FMIN,
             warn(f"f0(): the hop is {hop} samples, {1000 * hop / sr:.3g} ms, and voicing is told "
                  f"by how little a pitch moves in one: from about {1000 * limit:.0f} ms up, the "
                  f"longer the hop the more of a pause comes back voiced")
-        values, voiced, chance = _yin.track(y, sr, fmin, fmax, frame_length, hop, bool(center))
+        values, voiced, chance = _yin.track(y, sr, fmin, fmax, frame_length, hop, bool(center),
+                                            _fast.kernel('search_pitch'))
         least = 2 * sr / len(y)
         if least > fmin:
             # ten samples of anything would come back as fmin, voiced

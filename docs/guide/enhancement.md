@@ -264,11 +264,31 @@ rounding noise under 1e-15 of the clip's peak
 is used without being asked for; where a result has to match one made without
 it to the bit, `use_fast('off')`, below, gives kudio's own Python back.
 
+kudio-fast also has the edit distance behind
+[`wer`][kudio.core.wer.wer], [`cer`][kudio.core.wer.cer],
+[`word_errors`][kudio.core.wer.word_errors] and
+[`char_errors`][kudio.core.wer.char_errors]. The counts are whole numbers and
+come out the same. kudio-fast also pools the trials of
+[`min_cllr`][kudio.core.verification.min_cllr] into blocks, whole numbers again
+and the same ones, and runs the search of [`f0`][kudio.core.pitch.f0] for the
+likeliest course through the frames, with the pitch, the voicing and the
+probability the same to the bit.
+
+It has wheels for CPython on Windows x64 and on glibc Linux (manylinux), x86_64
+and arm64, and `[fast]` asks for it only there. On any other platform, macOS
+included, `pip install "kudio[fast]"` installs kudio alone, without an error, and
+the loops run in Python, no faster than without the extra. `[fast]` cannot tell
+some machines from one with a wheel, and has pip build kudio-fast from source
+there, which needs Rust: musl Linux, Alpine for one, on those two processors; a
+32-bit Python on 64-bit Windows or Linux; and the free-threaded build of CPython
+3.14. `pip install kudio-fast` builds it too on a platform `[fast]` leaves out, a
+Mac for instance, though kudio-fast 0.2 has not been tested on macOS.
+
 A `StreamEnhancer` copies with `copy.deepcopy` and pickles as it does without
 kudio-fast (one running `omlsa` copies but, as in 5.0.1, does not pickle either
 way), part way through a stream too, and on the same machine the copy goes on
 to the bit as the original would: numpy and kudio-fast pick some of their
-code by the processor, and on another machine the rounding can differ. From 5.1,
+code by the processor, and on another machine the rounding can differ. From 5.2,
 a `StreamEnhancer` pickled by an earlier release of the same major version loads
 and goes on; the other way round is not promised. One pickled by 5.0.0 or 5.0.1
 goes on in Python, kudio-fast installed or not, until its own `reset()`, and
@@ -278,7 +298,7 @@ that is to the bit. With others, the window and sums it brings can differ from a
 new stream's in the last bits (scipy 1.10 and 1.18 give a Kaiser window a few
 ulps apart); the output was still the same to the bit in every case compared,
 but that is not promised. One pickled while kudio-fast ran its frames needs
-kudio-fast installed where it is loaded, and kudio 5.1 or later: kudio 5.0.1
+kudio-fast installed where it is loaded, and kudio 5.2 or later: kudio 5.0.1
 loads it, and a `process()` too short to fill a frame still returns an empty
 array, but its next whole frame or `flush()` stops with a TypeError.
 
@@ -299,39 +319,46 @@ which could mean either auto or require. The worker processes kudio starts,
 those of `Synthesizer`, `load_waves`, `map_waves` and `score_dataset`, are
 given the setting made in code as well.
 
-`spectral_enhance`, `estimate_noise_psd` and `trad_enhance` look at the mode on
-every call; a `StreamEnhancer` when it is made and on `reset()`, and keeps the
-loops it took until then. A copy, or a stream read back from a pickle, is not
-made: it keeps the loops of the one it came from until its own `reset()`,
-whatever the mode. Under `off`, then, a stream pickled while kudio-fast ran its
-frames goes on with kudio-fast, and under `require` one that ran in Python goes
-on in Python.
+`spectral_enhance`, `estimate_noise_psd`, `trad_enhance`, `wer`, `cer`,
+`word_errors`, `char_errors`, `min_cllr` and `f0` look at the mode on every call;
+a `StreamEnhancer` when it is made and on `reset()`, and keeps the loops it took
+until then. A copy, or a stream read back from a pickle, is not made: it keeps
+the loops of the one it came from until its own `reset()`, whatever the mode.
+Under `off`, then, a stream pickled while kudio-fast ran its frames goes on with
+kudio-fast, and under `require` one that ran in Python goes on in Python.
 [`StreamEnhancer.backend`][kudio.enhance.streaming.StreamEnhancer.backend] says
 which, for code that has to be sure.
 
 `require` covers the loops kudio-fast has and no others: the `mcra`, `minimum`
 and `initial` trackers, the four decision-directed rules, `specsub`,
-`multiband`, the frames of `StreamEnhancer` and those of `trad_enhance`. The
-quantile noise estimate, the gains of `spectral_gate` and everything outside the
-enhancement run in Python under every mode. So does `update()` called directly
-on a tracker from `make_noise_tracker` or on a `DecisionDirected`: kudio-fast
-takes over the loop over the frames, not these classes. In the loops it has,
-a setting given as a numpy scalar, such as `q=np.float32(0.4)` for `omlsa`,
-keeps the loop in Python under `auto`: numpy then works some steps in another
-precision, which the compiled loops do not follow. Under `require` it is a
-`FeatureError` that says so. The counts kudio turns into ints itself,
-`n_frames`, the `minimum` tracker's `window` and `bands`, go over all the same.
+`multiband`, the frames of `StreamEnhancer`, those of `trad_enhance`, the edit
+distance, the pooling of `min_cllr` and the search of `f0`. The quantile noise
+estimate, the gains of `spectral_gate` and everything that is not the
+enhancement, the error rates, `min_cllr` or `f0` run in Python under every mode.
+So does `update()` called directly on a tracker from `make_noise_tracker` or on
+a `DecisionDirected`: kudio-fast takes over the loop over the frames, not these
+classes. In the loops it has, a setting given as a numpy scalar, such as
+`q=np.float32(0.4)` for `omlsa`, keeps the loop in Python under `auto`: numpy
+then works some steps in another precision, which the compiled loops do not
+follow. Under `require` it is a `FeatureError` that says so. The counts kudio
+turns into ints itself, `n_frames`, the `minimum` tracker's `window` and
+`bands`, go over all the same.
+
+A pair of transcripts with a single token left to align on one side, a word or
+for `cer` a character, once the start and the end they share are set aside, is
+counted in Python under every mode: Python is just as fast there.
 
 [`fast_info()`][kudio._fast.fast_info] gives the mode in force, whether
 kudio-fast can be used, its version and, where it cannot be, why:
 `'not installed'`, `'no compiled module'`, `'does not import'` or
 `'other interface'`. `kudio --version` prints the same on its second line,
-`kudio-fast 0.1.0 (auto)` or `kudio-fast not used: not installed (auto)`. A
+`kudio-fast 0.2.0 (auto)` or `kudio-fast not used: not installed (auto)`. A
 kudio-fast that is installed and does not import, or is of an interface this
-kudio does not know, gets one warning in the log, and the enhancement runs in
+kudio does not know, gets one warning in the log, and its loops run in
 Python. A build of kudio-fast without its compiled loops, which comes as a
-pure-Python wheel, is left out without one. `[fast]` installs kudio-fast 0.1.x
-because kudio-fast changes its interface only with a new minor version.
+pure-Python wheel, is left out without one. `[fast]` installs kudio-fast 0.2.x,
+the series whose interface this kudio knows: kudio-fast changes it only with a
+new minor version.
 
 ## Limits and errors
 

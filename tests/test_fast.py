@@ -7,7 +7,8 @@ calls go to it, with which settings, which stay in Python, and what use_fast()
 and KUDIO_FAST make of that. Then, where kudio-fast itself is installed, kudio
 with it against kudio without it. ``KUDIO_REQUIRE_FAST=1`` stops the run
 wherever kudio cannot use kudio-fast, for any of the reasons fast_info()
-gives, instead of letting that half skip.
+gives, or the one installed is too old to have every loop, instead of letting
+that half skip.
 """
 import copy
 import importlib
@@ -21,9 +22,13 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from scipy.signal import get_window
 
 import kudio
 from kudio import _fast
+from kudio.core import _yin
+from kudio.core.verification import _pav_blocks
+from kudio.core.wer import _cost_python
 from kudio.enhance import spectral, traditional
 from kudio.enhance.spectral import METHODS, NOISE_ESTIMATORS
 from kudio.exceptions import FeatureError
@@ -80,6 +85,23 @@ class StandIn(types.ModuleType):
     def trad_frames(self, y, window):
         self.calls.append(('trad_frames', len(y)))
         return traditional._frames(y, window)
+
+    def edit_cost(self, a, b, weight):
+        self.calls.append(('edit_cost', a, b, weight))
+        return _cost_python(a, b, weight)
+
+    def pool_blocks(self, hits, sizes):
+        self.calls.append(('pool_blocks', hits, sizes))
+        place = np.arange(sizes.sum()) - np.repeat(np.cumsum(sizes) - sizes, sizes)
+        return _pav_blocks(np.repeat(np.arange(len(sizes)), sizes), place < np.repeat(hits, sizes))
+
+    def search_pitch(self, value, same, other, never, voiced, unvoiced, back, jump):
+        self.calls.append(('search_pitch', same.shape, never, voiced.shape, back.dtype))
+        search = _yin._Search(len(same), same.shape[1] // 2, len(voiced) + 1)
+        assert np.array_equal(search.same, same) and np.array_equal(search.other, other)
+        search.value[:], search.t = value, 1
+        search.push(voiced, unvoiced)
+        value[:], back[:], jump[:] = search.value, search.back[1:], search.jump[1:]
 
     def StreamCore(self, window, hop, steady, tracker, settings, rule, alpha, floor, *,
                    q=0.0, g_min=0.0):
@@ -171,7 +193,7 @@ def test_a_kudio_fast_of_another_interface_is_not_used(monkeypatch, caplog):
     monkeypatch.delenv('KUDIO_FAST', raising=False)
     with caplog.at_level(logging.WARNING, logger='kudio._fast'):
         assert _fast.kernels() is None
-    assert 'kudio-fast 9.0' in caplog.text and 'runs in Python' in caplog.text
+    assert 'kudio-fast 9.0' in caplog.text and 'run in Python' in caplog.text
 
 
 def _installed(tmp_path, monkeypatch, body):
@@ -219,7 +241,7 @@ def test_a_kudio_fast_that_does_not_import_is_said_once(tmp_path, monkeypatch, c
     said = [r.getMessage() for r in caplog.records if r.name == 'kudio._fast']
     assert len(said) == 1
     assert said[0].startswith(f'kudio-fast is installed and does not import ({error}: ')
-    assert said[0].endswith('the enhancement runs in Python')
+    assert said[0].endswith('its loops run in Python')
     want = [in_python(kudio.spectral_enhance, y, 16000), in_python(kudio.trad_enhance, y, 16000),
             in_python(lambda: kudio.StreamEnhancer(16000).process(y))]
     for a, b in zip(got, want):
@@ -520,6 +542,170 @@ def test_a_reset_that_cannot_hand_over_leaves_a_stream_reset_for_python(stand_in
                           np.concatenate([fresh.process(y), fresh.flush()]))
 
 
+# --------------------------------------------------------- the error rates
+
+ERROR_RATES = [kudio.wer, kudio.cer, kudio.word_errors, kudio.char_errors]
+SAID = ["the cat sat on the mat and looked at me", "今天天氣很好，我們去公園走走，晚點再回來", "", "yes"]
+HEARD = ["a cat sit on that mat and look to me", "今天天汽不好，我門去公圓走一走，早點回來", "uh", "yes"]
+
+
+@pytest.mark.parametrize('fn', ERROR_RATES)
+def test_the_error_rates_hand_over_their_tables_and_count_the_same(stand_in, fn):
+    want = in_python(fn, SAID, HEARD)
+    assert fn(SAID, HEARD) == want
+    assert stand_in.calls and {call[0] for call in stand_in.calls} == {'edit_cost'}
+    for _, a, b, weight in stand_in.calls:
+        assert {type(t) for t in a + b} == {int} and weight == min(len(a), len(b)) + 1
+    stand_in.calls.clear()
+    assert fn(SAID[0], SAID[0]) == in_python(fn, SAID[0], SAID[0])
+    kudio.use_fast('off')
+    assert fn(SAID, HEARD) == want
+    assert stand_in.calls == []
+    kudio.use_fast('require')
+    assert fn(SAID, HEARD) == want
+    assert {call[0] for call in stand_in.calls} == {'edit_cost'}
+    stand_in.calls.clear()
+    # one token left to align: Python's under every mode
+    assert fn('今天', '明天') == in_python(fn, '今天', '明天')
+    assert stand_in.calls == []
+
+
+def test_equal_tokens_are_handed_over_as_the_same_int(stand_in):
+    """Neither the start nor the end is a hit, so the whole pair goes, the
+    shorter side first."""
+    kudio.word_errors("b a b a x", "c a c b a y")
+    (_, a, b, weight), = stand_in.calls
+    names = {}
+    for token, number in zip("babax" + "cacbay", a + b):
+        assert names.setdefault(token, number) == number
+    assert len(set(names.values())) == len(names) == 5 and weight == 6
+
+
+@pytest.mark.parametrize('ref,hyp,handed', [
+    ('a b c', 'a x c', 0), ('a b c', 'a x y z c', 0), ('a b c d', 'a x d', 0),
+    ('a b c d', 'a x y d', 1), ('a b', 'x y z', 1)])
+def test_a_single_token_left_on_one_side_stays_in_python(stand_in, ref, hyp, handed):
+    """What is left once the start and the end the two share are set aside."""
+    assert kudio.word_errors(ref, hyp) == in_python(kudio.word_errors, ref, hyp)
+    assert len(stand_in.calls) == handed
+
+
+@pytest.mark.parametrize('fn', ERROR_RATES)
+def test_beside_a_kudio_fast_without_the_edit_distance(stand_in, monkeypatch, caplog, fn):
+    """Beside one too old to have edit_cost, auto counts in Python and says
+    nothing; require stops these four, with a table to fill or without, and
+    what that one does have still goes to it."""
+    monkeypatch.delattr(StandIn, 'edit_cost')
+    monkeypatch.setattr(stand_in, '__version__', '0.1.0', raising=False)
+    with caplog.at_level(logging.DEBUG, logger='kudio._fast'):
+        assert fn(SAID, HEARD) == in_python(fn, SAID, HEARD)
+    assert caplog.records == []
+    assert kudio.use_fast('require') is None
+    for texts in ((SAID, HEARD), ('yes', 'yes'), ([], [])):
+        with pytest.raises(kudio.DependencyError) as caught:
+            fn(*texts)
+        assert str(caught.value) == (
+            "'kudio-fast' >=0.2,<0.3 is required for this feature, and 0.1.0 is installed. "
+            'Install it with: pip install "kudio-fast>=0.2,<0.3"')
+    with pytest.raises(ValueError, match="hypothesis"):         # kudio's own checks come first
+        fn('yes', None)
+    kudio.spectral_enhance(clip(), 16000)
+    assert 'decision_directed' in [call[0] for call in stand_in.calls]
+
+
+# ---------------------------------------------------------------- min_cllr
+
+def trials(n=600, seed=4):
+    """Scores to one decimal, so that some are shared, with both infinities."""
+    rng = np.random.default_rng(seed)
+    labels = rng.random(n) < 0.3
+    scores = np.round(rng.normal(size=n) + labels, 1)
+    scores[:4] = np.inf, -np.inf, np.inf, -np.inf
+    return scores, labels
+
+
+def test_min_cllr_hands_over_its_pooling_and_gives_the_same(stand_in):
+    scores, labels = trials()
+    want = in_python(kudio.min_cllr, scores, labels)
+    for mode in ('auto', 'require'):
+        kudio.use_fast(mode)
+        assert kudio.min_cllr(scores, labels) == want
+        (name, hits, sizes), = stand_in.calls
+        assert name == 'pool_blocks' and type(hits) is type(sizes) is np.ndarray
+        assert hits.tolist() == [labels[scores == s].sum() for s in np.unique(scores)]
+        assert sizes.tolist() == [(scores == s).sum() for s in np.unique(scores)]
+        stand_in.calls.clear()
+    kudio.use_fast('off')
+    assert kudio.min_cllr(scores, labels) == want
+    assert stand_in.calls == []
+
+
+def test_min_cllr_beside_a_kudio_fast_without_the_pooling(stand_in, monkeypatch, caplog):
+    """As the error rates do beside an old one: Python and not a word under auto, and
+    under require an error. kudio's own checks come first, so a list that cannot
+    be scored is nan or refused as ever."""
+    monkeypatch.delattr(StandIn, 'pool_blocks')
+    monkeypatch.setattr(stand_in, '__version__', '0.1.0', raising=False)
+    scores, labels = trials()
+    with caplog.at_level(logging.DEBUG, logger='kudio._fast'):
+        assert kudio.min_cllr(scores, labels) == in_python(kudio.min_cllr, scores, labels)
+    assert caplog.records == []
+    kudio.use_fast('require')
+    with pytest.raises(kudio.DependencyError, match=r">=0\.2,<0\.3 .* 0\.1\.0 is installed"):
+        kudio.min_cllr(scores, labels)
+    with pytest.warns(UserWarning, match="scored nan"):
+        assert np.isnan(kudio.min_cllr(scores, np.ones_like(labels)))
+    with pytest.raises(ValueError, match="are NaN"):
+        kudio.min_cllr(np.full_like(scores, np.nan), labels)
+
+
+# ---------------------------------------------------------------------- f0
+
+def pitch(y, sr=16000, **kwargs):
+    track = kudio.f0(y, sr, **kwargs)
+    return track.f0, track.voiced, track.voiced_prob
+
+
+def same_pitch(got, want):
+    return all(np.array_equal(a, b, equal_nan=a.dtype.kind == 'f') for a, b in zip(got, want))
+
+
+def test_f0_hands_over_its_search_and_gives_the_same(stand_in, monkeypatch):
+    """All but the first frame of the 76 goes, a block at a time, and a clip of
+    many blocks looks for kudio-fast once."""
+    looked, kernel = [], _fast.kernel
+    monkeypatch.setattr(_fast, 'kernel', lambda name: looked.append(name) or kernel(name))
+    want = in_python(pitch, clip())
+    for mode in ('auto', 'require'):
+        kudio.use_fast(mode)
+        looked.clear()
+        stand_in.calls.clear()
+        assert same_pitch(pitch(clip()), want)
+        assert looked == ['search_pitch']
+        assert stand_in.calls == [('search_pitch', (315, 41), np.log(_yin._TINY), (frames, 315),
+                                   np.uint8) for frames in (31, 32, 12)]
+    stand_in.calls.clear()
+    kudio.use_fast('off')
+    assert same_pitch(pitch(clip()), want)
+    assert stand_in.calls == []
+
+
+def test_f0_beside_a_kudio_fast_without_the_search(stand_in, monkeypatch, caplog):
+    """As min_cllr does beside an old one, a clip with no frames aside, which
+    has nothing to search."""
+    monkeypatch.delattr(StandIn, 'search_pitch')
+    monkeypatch.setattr(stand_in, '__version__', '0.1.0', raising=False)
+    with caplog.at_level(logging.DEBUG, logger='kudio._fast'):
+        assert same_pitch(pitch(clip()), in_python(pitch, clip()))
+    assert caplog.records == []
+    kudio.use_fast('require')
+    with pytest.raises(kudio.DependencyError, match=r">=0\.2,<0\.3 .* 0\.1\.0 is installed"):
+        pitch(clip())
+    with pytest.raises(FeatureError, match="fmin"):
+        pitch(clip(), fmin=0)
+    assert len(pitch(np.zeros(0))[0]) == 0
+
+
 # --------------------------------------------------------------- the switch
 
 def _cannot(reason, folder, monkeypatch):
@@ -544,9 +730,9 @@ def _wheel(folder, purelib):
     """The dist-info pip leaves beside the kudio_fast in *folder*: from the
     pure-Python wheel, the build without compiled loops, or from a platform
     wheel."""
-    info = folder / 'kudio_fast-0.1.0.dist-info'
+    info = folder / 'kudio_fast-0.2.0.dist-info'
     info.mkdir()
-    (info / 'METADATA').write_text('Metadata-Version: 2.1\nName: kudio-fast\nVersion: 0.1.0\n',
+    (info / 'METADATA').write_text('Metadata-Version: 2.1\nName: kudio-fast\nVersion: 0.2.0\n',
                                    encoding='utf-8')
     tag = 'py3-none-any' if purelib else 'cp39-abi3-win_amd64'
     (info / 'WHEEL').write_text(f'Wheel-Version: 1.0\nRoot-Is-Purelib: {str(purelib).lower()}\n'
@@ -574,7 +760,8 @@ def test_any_other_kudio_fast_is_an_error_naming_the_three(stand_in, monkeypatch
     monkeypatch.setenv('KUDIO_FAST', value)
     y = clip()
     for call in (kudio.fast_info, lambda: kudio.spectral_enhance(y, 16000),
-                 lambda: kudio.StreamEnhancer(16000), lambda: kudio.trad_enhance(y, 16000)):
+                 lambda: kudio.StreamEnhancer(16000), lambda: kudio.trad_enhance(y, 16000),
+                 lambda: kudio.wer('a', 'a')):
         with pytest.raises(ValueError, match=r"takes auto, off \(or 0\) or require") as caught:
             call()
         assert str(caught.value).startswith(f"KUDIO_FAST={value!r}: ")
@@ -620,14 +807,15 @@ def test_require_without_kudio_fast_stops_where_it_is_asked_for(tmp_path, monkey
     at the first call with a compiled loop. Calls with none, the quantile and
     the gate, run in Python as ever."""
     _cannot('not installed', tmp_path, monkeypatch)
-    with pytest.raises(kudio.DependencyError, match=re.escape('pip install "kudio[fast]"')):
+    with pytest.raises(kudio.DependencyError, match='with: pip install "kudio-fast>=0.2,<0.3"$'):
         kudio.use_fast('require')
     assert kudio.fast_info()['mode'] == 'auto'
     monkeypatch.setenv('KUDIO_FAST', 'require')
     y = clip()
     power = np.ones((20, 257))
     for call in (lambda: kudio.spectral_enhance(y, 16000), lambda: kudio.trad_enhance(y, 16000),
-                 lambda: kudio.StreamEnhancer(16000), lambda: kudio.estimate_noise_psd(power)):
+                 lambda: kudio.StreamEnhancer(16000), lambda: kudio.estimate_noise_psd(power),
+                 lambda: kudio.wer('a', 'a')):
         with pytest.raises(kudio.DependencyError, match="'kudio-fast' is required"):
             call()
     want = in_python(kudio.spectral_enhance, y, 16000, 'spectral_gate', noise='quantile')
@@ -636,12 +824,12 @@ def test_require_without_kudio_fast_stops_where_it_is_asked_for(tmp_path, monkey
 
 
 @pytest.mark.parametrize('reason,said,version', [
-    ('not installed', 'Install it with: pip install "kudio[fast]"', None),
-    ('no compiled module', 'the kudio-fast 0.1.0 installed is the build without compiled loops',
-     '0.1.0'),
+    ('not installed', 'Install it with: pip install "kudio-fast>=0.2,<0.3"', None),
+    ('no compiled module', 'the kudio-fast 0.2.0 installed is the build without compiled loops',
+     '0.2.0'),
     ('does not import', 'importing it failed: RuntimeError: the loader said no', None),
-    ('other interface', f'kudio-fast 9.0 has interface {_fast.API + 1} and this kudio needs '
-                        f'{_fast.API}', '9.0'),
+    ('other interface', "'kudio-fast' >=0.2,<0.3 is required for this feature, and 9.0 is "
+                        'installed. Install it with: pip install "kudio-fast>=0.2,<0.3"', '9.0'),
 ])
 def test_require_stops_for_each_reason_kudio_fast_cannot_be_used(tmp_path, monkeypatch, reason,
                                                                  said, version):
@@ -656,6 +844,13 @@ def test_require_stops_for_each_reason_kudio_fast_cannot_be_used(tmp_path, monke
         kudio.spectral_enhance(clip(), 16000)
 
 
+def test_require_beside_another_interface_that_gives_no_version(monkeypatch):
+    _cannot('other interface', None, monkeypatch)
+    monkeypatch.delattr(sys.modules['kudio_fast'], '__version__')
+    with pytest.raises(kudio.DependencyError, match='and an unknown version is installed'):
+        kudio.use_fast('require')
+
+
 @pytest.mark.parametrize('wheel,reason,warned', [
     ('pure', 'no compiled module', False),
     ('platform', 'does not import', True),
@@ -668,7 +863,8 @@ def test_without_its_compiled_module_kudio_fast_is_quiet_only_from_a_pure_wheel(
     compiled module, which an antivirus that quarantines it leaves, or the
     package's folder on the path with no dist-info, is a broken install and
     gets its one warning."""
-    _installed(tmp_path, monkeypatch, 'import kudio_fast._kernels as _kernels')  # as 0.1.0 does
+    # kudio-fast's own __init__.py has this line
+    _installed(tmp_path, monkeypatch, 'import kudio_fast._kernels as _kernels')
     if wheel:
         _wheel(tmp_path, purelib=wheel == 'pure')
     else:
@@ -794,10 +990,10 @@ def test_the_workers_kudio_starts_are_given_what_use_fast_was(stand_in, monkeypa
 
 def test_kudio_version_says_which_kudio_fast_and_whether_it_is_used(stand_in, monkeypatch):
     from kudio.cli import _fast_line
-    stand_in.__version__ = '0.1.0'
-    assert _fast_line() == 'kudio-fast 0.1.0 (auto)'
+    stand_in.__version__ = '0.2.0'
+    assert _fast_line() == 'kudio-fast 0.2.0 (auto)'
     kudio.use_fast('off')
-    assert _fast_line() == 'kudio-fast 0.1.0 (off)'
+    assert _fast_line() == 'kudio-fast 0.2.0 (off)'
     kudio.use_fast(None)
     monkeypatch.setenv('KUDIO_FAST', '1')
     assert _fast_line().startswith("kudio-fast: KUDIO_FAST='1': takes auto, off (or 0) or require")
@@ -898,6 +1094,57 @@ def test_with_kudio_fast_spectral_enhance_is_the_same(monkeypatch, method, noise
             assert np.array_equal(got, want)
 
 
+@pytest.mark.skipif(not hasattr(REAL, 'edit_cost'), reason=WHY_NOT or "kudio-fast is too old")
+@pytest.mark.parametrize('fn', ERROR_RATES)
+def test_with_kudio_fast_the_error_rates_are_the_same(monkeypatch, fn):
+    monkeypatch.setattr(_fast, '_module', REAL)
+    rng = np.random.default_rng(11)
+    words = list("的一是不了在人有我他") + [f"w{k}" for k in range(20)]
+    refs, hyps = [], []
+    for _ in range(300):
+        ref = rng.choice(words, rng.integers(0, 80)).tolist()
+        hyp = [w if rng.random() > 0.2 else str(rng.choice(words)) for w in ref
+               if rng.random() > 0.1]
+        refs.append(" ".join(ref))
+        hyps.append(" ".join(hyp))
+    assert fn(refs, hyps) == in_python(fn, refs, hyps)
+
+
+@pytest.mark.skipif(not hasattr(REAL, 'pool_blocks'), reason=WHY_NOT or "kudio-fast is too old")
+def test_with_kudio_fast_min_cllr_is_the_same(monkeypatch):
+    """To the bit: ranked right, ranked backwards, which merges at every step,
+    all tied, one trial alone on its side, and lists in between."""
+    monkeypatch.setattr(_fast, '_module', REAL)
+    up, labels = np.arange(500.0), np.arange(500) >= 350
+    lists = [trials(n, seed) for seed, n in enumerate((6, 50, 3000))]
+    lists += [(s, labels) for s in (up, -up, up % 7, np.zeros(500))]
+    lists += [(s, only) for s in (up, -up) for only in (up == 200, up != 200)]
+    for scores, which in lists:
+        want = in_python(kudio.min_cllr, scores, which)
+        assert kudio.min_cllr(scores, which) == want and want == want
+
+
+@pytest.mark.skipif(not hasattr(REAL, 'search_pitch'), reason=WHY_NOT or "kudio-fast is too old")
+@pytest.mark.filterwarnings("ignore:f0")        # the clip too short, the hop too long
+@pytest.mark.parametrize('y,sr,kwargs,frames,reach', [
+    (clip(100), 16000, {}, 1, 20),
+    (clip(63 * 160), 16000, {}, 64, 20),                    # two blocks to the frame
+    (np.zeros(8000), 16000, {}, 51, 20),
+    (np.random.default_rng(2).normal(size=16000), 16000, {}, 101, 20),
+    (clip(8000, 8000), 8000, {}, 101, 20),
+    (clip(48000, 48000), 48000, {}, 101, 20),
+    (clip(8000), 16000, {'hop_length': 16}, 501, 0),        # no move is allowed
+    (clip(16000), 16000, {'fmin': 50.0, 'fmax': 2000.0, 'hop_length': 640}, 26, 85)],
+    ids=['a frame', 'two blocks', 'silence', 'noise', '8 kHz', '48 kHz', '1 ms', '40 ms'])
+def test_with_kudio_fast_f0_is_the_same(monkeypatch, y, sr, kwargs, frames, reach):
+    """To the bit. From a reach of 64 on the way back takes two bytes a state."""
+    monkeypatch.setattr(_fast, '_module', REAL)
+    want = in_python(pitch, y, sr, **kwargs)
+    assert same_pitch(pitch(y, sr, **kwargs), want) and len(want[0]) == frames
+    assert _yin.states(sr, kwargs.get('fmin', 65.0), kwargs.get('fmax', 400.0),
+                       kwargs.get('hop_length', sr // 100))[1] == reach
+
+
 @needs_kudio_fast
 @pytest.mark.parametrize('method', ['wiener', 'mmse_stsa', 'logmmse', 'omlsa'])
 @pytest.mark.parametrize('noise', ['mcra', 'initial', 'minimum'])
@@ -989,8 +1236,14 @@ def _goes_on_in_python_with_kudio_fast(monkeypatch, path):
     def made():
         return kudio.StreamEnhancer(record['sr'], record['method'], noise=record['noise'],
                                     **record['kwargs'])
-    got = whole(loaded)
-    assert np.array_equal(got, whole(made()))
+    new = made()
+    # kudio's own window, off in its last bits, is not another machine's rounding
+    assert np.array_equal(new._window, get_window('hann', 512, fftbins=True))
+    got, want = whole(loaded), whole(new)
+    if np.array_equal(loaded._window, new._window):
+        assert np.array_equal(got, want)
+    else:       # the machine that wrote the pickle rounded its window otherwise
+        _close(got, want)
     _close(got, in_python(lambda: whole(made())))
 
 

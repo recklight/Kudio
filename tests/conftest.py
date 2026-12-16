@@ -187,7 +187,7 @@ def pytest_sessionstart(session):
     passes. The same for PyWavelets, ``KUDIO_REQUIRE_PYWAVELETS=1``, and
     mir_eval, ``KUDIO_REQUIRE_MIR_EVAL=1``, pystoi, ``KUDIO_REQUIRE_PYSTOI=1``, and
     kudio-fast, ``KUDIO_REQUIRE_FAST=1``, which must also be of the interface
-    kudio hands its loops to."""
+    kudio hands its loops to and have every loop kudio asks for by name."""
     _required("KUDIO_REQUIRE_PYWAVELETS", "pywt")
     _required("KUDIO_REQUIRE_MIR_EVAL", "mir_eval")
     _required("KUDIO_REQUIRE_PYSTOI", "pystoi")
@@ -219,8 +219,9 @@ def _required(variable, module):
 
 def _fast_required():
     """``KUDIO_REQUIRE_FAST=1``: the run stops where kudio cannot hand its loops
-    to kudio-fast, for any of the reasons kudio.fast_info() gives; the tests of
-    the real one would otherwise skip and pass."""
+    to kudio-fast, for any of the reasons kudio.fast_info() gives, or the one
+    installed is short of a loop kudio asks for by name; the tests of the real
+    one would otherwise skip and pass."""
     if os.environ.get("KUDIO_REQUIRE_FAST") != "1":
         return
     import kudio
@@ -233,6 +234,10 @@ def _fast_required():
         found = _fast._missing[1]
         raise pytest.UsageError(f"KUDIO_REQUIRE_FAST=1, and kudio-fast is not used: "
                                 f"{info['reason']}" + (f" ({found})" if found else ""))
+    for loop in ("edit_cost", "pool_blocks", "search_pitch"):
+        if not hasattr(_fast._loaded(), loop):
+            raise pytest.UsageError(f"KUDIO_REQUIRE_FAST=1, and the kudio-fast {info['version']} "
+                                    f"installed has no {loop}; 0.2 has")
 
 
 @pytest.fixture(scope="session")

@@ -166,8 +166,9 @@ Their numbers above come from those rules restated in
 ``tools/validation/verification.py``, which reruns every comparison here;
 ``tools/validation/calibration.py`` does the same for the calibration
 measures, with PYLLR's rules (github.com/bsxfan/PYLLR, commit 442b10b).
-Each call sorts the list once, and a million trials take about a tenth of a
-second on a desktop CPU.
+A million trials take :func:`eer` and :func:`min_dcf`, which sort the list once,
+0.06 to 0.07 s on an Intel Core i5-13600K, and :func:`min_cllr`, which pools them
+as well, 0.23 s, or 0.10 with kudio-fast.
 """
 from __future__ import annotations
 
@@ -179,6 +180,7 @@ from typing import NamedTuple, Optional, Tuple
 
 import numpy as np
 
+from kudio import _fast
 from kudio.core._policy import warn
 
 __all__ = ['eer', 'min_dcf', 'det_curve', 'DetCurve', 'cllr', 'min_cllr',
@@ -742,7 +744,8 @@ def cllr(llrs, labels) -> float:
                   + np.mean(np.logaddexp(0.0, nontargets))) / (2.0 * math.log(2.0)))
 
 
-def _pav_blocks(llrs: np.ndarray, labels: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+def _pav_blocks(llrs: np.ndarray, labels: np.ndarray, pool_blocks=None
+                ) -> Tuple[np.ndarray, np.ndarray]:
     """``(targets, trials)`` of each block of the pool-adjacent-violators
     fit, in rising score order: the target share of each block is the
     calibrated posterior of every trial in it.
@@ -751,7 +754,8 @@ def _pav_blocks(llrs: np.ndarray, labels: np.ndarray) -> Tuple[np.ndarray, np.nd
     the fit does not depend on the order the list leaves them in; PYLLR's
     PAV, which ranks the targets of a tie below its non-targets, comes to the
     same blocks. The pooling compares the shares as fractions of integers,
-    so it is exact.
+    so it is exact. *pool_blocks* is kudio-fast's loop for it, None to stay in
+    Python.
     """
     order = np.argsort(llrs, kind='stable')
     ranked, target = llrs[order], labels[order]
@@ -759,10 +763,12 @@ def _pav_blocks(llrs: np.ndarray, labels: np.ndarray) -> Tuple[np.ndarray, np.nd
     first[:1] = True
     np.not_equal(ranked[1:], ranked[:-1], out=first[1:])
     starts = np.flatnonzero(first)
-    hits = np.add.reduceat(target.astype(np.int64), starts).tolist()
-    sizes = np.diff(np.append(starts, ranked.size)).tolist()
+    hits = np.add.reduceat(target.astype(np.int64), starts)
+    sizes = np.diff(np.append(starts, ranked.size))
+    if pool_blocks is not None:
+        return pool_blocks(hits, sizes)
     pooled_hits, pooled_sizes = [], []
-    for t, n in zip(hits, sizes):
+    for t, n in zip(hits.tolist(), sizes.tolist()):
         # merge while the block below has the larger share: t0/n0 > t/n
         while pooled_hits and pooled_hits[-1] * n > t * pooled_sizes[-1]:
             t += pooled_hits.pop()
@@ -808,7 +814,7 @@ def min_cllr(llrs, labels) -> float:
     scores = np.concatenate([targets, nontargets])
     is_target = np.concatenate([np.ones(targets.size, dtype=bool),
                                 np.zeros(nontargets.size, dtype=bool)])
-    hits, sizes = _pav_blocks(scores, is_target)
+    hits, sizes = _pav_blocks(scores, is_target, _fast.kernel('pool_blocks'))
     misses = sizes - hits
     T, N = targets.size, nontargets.size
     # a target in a block with share t/n costs log(1 + (n - t) T / (t N)),

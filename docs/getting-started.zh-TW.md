@@ -26,13 +26,13 @@ pip install "kudio[audio,viz]"
 |---|---|---|
 | `audio` | sounddevice | [`record`][kudio.core.stream.record]、[`StreamRecorder`][kudio.core.stream.StreamRecorder]、[`play_audio`][kudio.core.stream.play_audio]、[`list_devices`][kudio.util.check.list_devices]；Linux 上要有系統的 PortAudio，Debian 和 Ubuntu 是 `libportaudio2` |
 | `pesq` | pesq | PESQ（ITU-T P.862 和 P.862.2），[`composite`][kudio.core.quality.composite] 裡也用到；PyPI 上只有原始碼，所以要有 C 編譯器，Windows 上是 MSVC Build Tools |
-| `fast` | kudio-fast | 雜訊追蹤器、decision-directed 規則、`specsub` 和 `multiband`、[`StreamEnhancer`][kudio.enhance.streaming.StreamEnhancer] 和 [`trad_enhance`][kudio.enhance.traditional.trad_enhance] 的編譯版迴圈（[降噪](guide/enhancement.md#compiled-loops)）；Windows x64，以及 x86_64 和 arm64 的 macOS 與 glibc Linux（manylinux）都有 wheel；其他平台，包括 Alpine 這類 musl Linux，要有 Rust 才能建置 |
+| `fast` | kudio-fast | 雜訊追蹤器、decision-directed 規則、`specsub` 和 `multiband`、[`StreamEnhancer`][kudio.enhance.streaming.StreamEnhancer]、[`trad_enhance`][kudio.enhance.traditional.trad_enhance]，以及 [`wer`][kudio.core.wer.wer] 和 [`cer`][kudio.core.wer.cer] 的編輯距離、[`min_cllr`][kudio.core.verification.min_cllr] 的區塊合併和 [`f0`][kudio.core.pitch.f0] 的搜尋，這些迴圈的編譯版（[降噪](guide/enhancement.md#compiled-loops)）；用 CPython 時，在 Windows x64 和 x86_64、arm64 的 Linux 上安裝；其他平台，包括 macOS，這個套件組什麼都不加，kudio 用自己的 Python 跑。Alpine 這類 musl Linux、64 位元 Windows 或 Linux 上的 32 位元 Python，以及 free-threaded 的 CPython 3.14 沒有 wheel，要有 Rust 才能建置 |
 | `dnsmos` | onnxruntime | [`dnsmos`][kudio.core.dnsmos.dnsmos] 和 [`dnsmos_p808`][kudio.core.dnsmos.dnsmos_p808]；權重是 Microsoft 的，把 DNS-Challenge 的 repository clone 下來，再把裡面的 DNSMOS 資料夾傳給 `model_dir=`，或設 `KUDIO_DNSMOS_DIR` |
 | `viz` | matplotlib | [`kudio.util.visual`][kudio.util.visual] 裡的畫圖工具 |
 | `data` | pandas、openpyxl | [`AudioEvaluate.get_df`][kudio.core.evaluator.AudioEvaluate.get_df]、[`per_file`][kudio.core.evaluator.AudioEvaluate.per_file]、[`data2xlsx`][kudio.util.conv.data2xlsx] |
 | `compressed` | audioread | m4a、aac、webm，以及 ffmpeg 能解碼的其他格式（[音訊檔案](guide/audio-files.md#formats-soundfile-does-not-read)）；ffmpeg 要在 PATH 上 |
 | `eval` | 不裝任何東西 | 空的套件組：STOI、ESTOI 和 SDR 只用核心安裝就能算 |
-| `all` | `audio`、`eval`、`dnsmos`、`viz`、`data`、`compressed` | `pesq` 和 `fast` 以外的所有執行期套件組；`pesq` 要編譯器，`fast` 在沒有 wheel 的平台也要 |
+| `all` | `audio`、`eval`、`dnsmos`、`viz`、`data`、`compressed` | `pesq` 和 `fast` 以外的所有執行期套件組；`pesq` 要編譯器，`fast` 在有些平台也要 |
 
 `[dev]`、`[check]` 和 `[docs]` 是開發 kudio 本身用的。
 
@@ -156,7 +156,7 @@ kudio 自己的例外都繼承 [`KudioError`][kudio.exceptions.KudioError]：
 | [`FeatureError`][kudio.exceptions.FeatureError] | 轉換或量測拒絕輸入：形狀不對、太短、方法或參數不認得；它也是 `ValueError` |
 | [`DeviceError`][kudio.exceptions.DeviceError] | 沒有能錄音的輸入裝置，或 sounddevice 找不到 PortAudio 函式庫 |
 | [`SynthesisError`][kudio.exceptions.SynthesisError] | [`Synthesizer`][kudio.core.synth.Synthesizer] 不肯清空放著輸入檔的資料夾、工作目錄、家目錄或檔案系統根目錄，或遇到沒辦法設定 SNR 的靜音檔 |
-| [`DependencyError`][kudio.exceptions.DependencyError] | 缺選用套件；它也是 `ImportError`，訊息裡寫著要裝哪個套件組 |
+| [`DependencyError`][kudio.exceptions.DependencyError] | 缺選用套件；它也是 `ImportError`，訊息裡寫著怎麼安裝 |
 
 `KudioError` 以外的情況：
 

@@ -203,9 +203,20 @@ class _Search:
         """The state a state was come to from, *code* being where in its band."""
         return row % self.n + code % self.width - self.reach + code // self.width * self.n
 
-    def push(self, voiced: np.ndarray, unvoiced: np.ndarray) -> None:
+    def push(self, voiced: np.ndarray, unvoiced: np.ndarray, search_pitch=None) -> None:
         """Go on by some frames: the logarithms of how likely each pitch is in
-        each, and of how likely any of the unvoiced states."""
+        each, and of how likely any of the unvoiced states. *search_pitch* is
+        kudio-fast's loop for all but the first frame of a clip, None to stay in
+        Python."""
+        if search_pitch is not None:
+            if not self.t:
+                self.push(voiced[:1], unvoiced[:1])
+                voiced, unvoiced = voiced[1:], unvoiced[1:]
+            stop = self.t + len(voiced)
+            search_pitch(self.value, self.same, self.other, np.log(_TINY), voiced, unvoiced,
+                         self.back[self.t:stop], self.jump[self.t:stop])
+            self.t = stop
+            return
         w, total = self.width, self.total
         for seen, silent in zip(voiced, unvoiced):
             if not self.t:
@@ -251,10 +262,10 @@ def states(sr: float, fmin: float, fmax: float, hop: int) -> Tuple[int, int]:
 
 
 def track(y: np.ndarray, sr: float, fmin: float, fmax: float, frame_length: int, hop: int,
-          center: bool) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+          center: bool, search_pitch=None) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """``(hertz, voiced, chance)`` of each frame of *y*, 1-D and float32: the pitch,
     NaN where it is unvoiced, whether it is voiced, and how likely that looked in
-    the frame alone."""
+    the frame alone. *search_pitch* is as :meth:`_Search.push` takes it."""
     if center:
         y = np.pad(y, frame_length // 2)
     frames = np.lib.stride_tricks.sliding_window_view(y, frame_length)[::hop]
@@ -272,7 +283,7 @@ def track(y: np.ndarray, sr: float, fmin: float, fmax: float, frame_length: int,
         seen = _seen(frames[start:stop], sr, fmin, shortest, longest, n_bins)
         chance[start:stop] = np.clip(seen.sum(axis=0), 0, 1)
         search.push(np.ascontiguousarray(np.log(seen + _TINY).T),
-                    np.log((1 - chance[start:stop]) / n_bins + _TINY))
+                    np.log((1 - chance[start:stop]) / n_bins + _TINY), search_pitch)
 
     state = search.path()
     voiced = state < n_bins

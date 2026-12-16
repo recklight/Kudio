@@ -167,6 +167,35 @@ jobs:
       - name: Read every compressed format (they must run, not skip)
         run: pytest -rs tests/test_compressed.py
 
+  fast:
+    # The whole suite with the kudio-fast that [fast] brings from PyPI. On the
+    # other legs a stand-in takes its place and the tests of the real one skip.
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: "1"
+      # a marker in pyproject.toml that is wrong for these runners leaves
+      # kudio-fast out without a word; with this the run then stops, rather than
+      # skip what it is here for and pass
+      KUDIO_REQUIRE_FAST: "1"
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install with kudio-fast
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .[dev,fast]
+      - name: Run tests
+        run: pytest -q
+
   docs:
     # The documentation site, built strict on every push and pull request: a
     # docstring that breaks the build, or a link to something that no longer
@@ -215,7 +244,7 @@ jobs:
 
   publish:
     # build sdist+wheel and upload to PyPI when a v* tag is pushed
-    needs: [test, oldest, librosa, backends, compressed]
+    needs: [test, oldest, librosa, backends, compressed, fast]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment: pypi
@@ -226,7 +255,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
-      - name: Tag matches kudio/_version.py
+      - name: Tag matches kudio/_version.py, and the release has its day
         # The tag and the code come from the same commit, so this cannot catch
         # uploading something other than what was tested. What it catches is a
         # mislabeled tag: v3.8.0 cut from a tree that still says 3.7.1. Worth
@@ -248,7 +277,18 @@ jobs:
             echo "Move the tag onto a commit whose _version.py says $tag, or bump _version.py and tag again." >&2
             exit 1
           fi
-          echo "releasing $version"
+          # the day is the last thing filled in, by hand, and in two files
+          day=$(sed -n "s/^## \[$version\] - \([0-9]\{4\}-[0-9][0-9]-[0-9][0-9]\)\$/\1/p" CHANGELOG.md)
+          released=$(sed -n 's/^date-released: "\([^"]*\)".*$/\1/p' CITATION.cff)
+          if [ -z "$day" ]; then
+            echo "CHANGELOG.md has no line '## [$version] - YYYY-MM-DD'." >&2
+            exit 1
+          fi
+          if [ "$released" != "$day" ]; then
+            echo "CHANGELOG.md gives $version the day $day, and date-released in CITATION.cff is '$released'." >&2
+            exit 1
+          fi
+          echo "releasing $version, $day"
       - name: Build
         run: |
           python -m pip install --upgrade pip build twine

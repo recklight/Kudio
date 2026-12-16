@@ -27,13 +27,13 @@ pip install "kudio[audio,viz]"
 |---|---|---|
 | `audio` | sounddevice | [`record`][kudio.core.stream.record], [`StreamRecorder`][kudio.core.stream.StreamRecorder], [`play_audio`][kudio.core.stream.play_audio], [`list_devices`][kudio.util.check.list_devices]; on Linux it needs the system's PortAudio, `libportaudio2` on Debian and Ubuntu |
 | `pesq` | pesq | PESQ (ITU-T P.862 and P.862.2), also inside [`composite`][kudio.core.quality.composite]; PyPI has it as source only, so it needs a C compiler, the MSVC Build Tools on Windows |
-| `fast` | kudio-fast | compiled loops for the noise trackers, the decision-directed rules, `specsub` and `multiband`, [`StreamEnhancer`][kudio.enhance.streaming.StreamEnhancer] and [`trad_enhance`][kudio.enhance.traditional.trad_enhance] ([Denoising](guide/enhancement.md#compiled-loops)); wheels for Windows x64, and for macOS and glibc Linux (manylinux) on x86_64 and arm64; anywhere else, Alpine and other musl Linux among them, it needs Rust to build |
+| `fast` | kudio-fast | compiled loops for the noise trackers, the decision-directed rules, `specsub` and `multiband`, [`StreamEnhancer`][kudio.enhance.streaming.StreamEnhancer], [`trad_enhance`][kudio.enhance.traditional.trad_enhance], the edit distance of [`wer`][kudio.core.wer.wer] and [`cer`][kudio.core.wer.cer], the pooling of [`min_cllr`][kudio.core.verification.min_cllr] and the search of [`f0`][kudio.core.pitch.f0] ([Denoising](guide/enhancement.md#compiled-loops)); installed for CPython on Windows x64 and on x86_64 and arm64 Linux; elsewhere, macOS included, the extra adds nothing, and kudio runs its own Python. There is no wheel for Alpine and other musl Linux, for a 32-bit Python on 64-bit Windows or Linux, nor for the free-threaded CPython 3.14, and there it needs Rust to build |
 | `dnsmos` | onnxruntime | [`dnsmos`][kudio.core.dnsmos.dnsmos] and [`dnsmos_p808`][kudio.core.dnsmos.dnsmos_p808]; the weights are Microsoft's, so clone the DNS-Challenge repository and pass its DNSMOS folder as `model_dir=`, or set `KUDIO_DNSMOS_DIR` |
 | `viz` | matplotlib | the plotting helpers in [`kudio.util.visual`][kudio.util.visual] |
 | `data` | pandas, openpyxl | [`AudioEvaluate.get_df`][kudio.core.evaluator.AudioEvaluate.get_df], [`per_file`][kudio.core.evaluator.AudioEvaluate.per_file], [`data2xlsx`][kudio.util.conv.data2xlsx] |
 | `compressed` | audioread | m4a, aac, webm and whatever else ffmpeg decodes ([Audio files](guide/audio-files.md#formats-soundfile-does-not-read)); ffmpeg has to be on the PATH |
 | `eval` | nothing | an empty extra: STOI, ESTOI and SDR need nothing beyond the core |
-| `all` | `audio`, `eval`, `dnsmos`, `viz`, `data`, `compressed` | every runtime extra except `pesq`, which needs a compiler, and `fast`, which needs one where it has no wheel |
+| `all` | `audio`, `eval`, `dnsmos`, `viz`, `data`, `compressed` | every runtime extra except `pesq`, which needs a compiler, and `fast`, which needs one on some platforms |
 
 `[dev]`, `[check]` and `[docs]` are for working on kudio itself.
 
@@ -162,7 +162,7 @@ kudio's own exceptions derive from [`KudioError`][kudio.exceptions.KudioError]:
 | [`FeatureError`][kudio.exceptions.FeatureError] | a transform or measurement refuses its input: wrong shape, too short, an unknown method or parameter; also a `ValueError` |
 | [`DeviceError`][kudio.exceptions.DeviceError] | no input device records, or sounddevice finds no PortAudio library |
 | [`SynthesisError`][kudio.exceptions.SynthesisError] | [`Synthesizer`][kudio.core.synth.Synthesizer] will not empty a folder that holds its inputs, the working directory, your home directory or a filesystem root, or meets a silent file it cannot set an SNR with |
-| [`DependencyError`][kudio.exceptions.DependencyError] | an optional package is missing; also an `ImportError`, and its message names the extra |
+| [`DependencyError`][kudio.exceptions.DependencyError] | an optional package is missing; also an `ImportError`, and its message says how to install it |
 
 Outside `KudioError`:
 

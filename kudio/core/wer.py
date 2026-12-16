@@ -155,16 +155,19 @@ What to watch for:
   desktop CPU the simulated corpus, 100,000 words in 5,000 utterances, is
   scored in under 0.1 s, and its 530,000 characters in about 0.7 s; one pair
   of 10,000-word transcripts takes about 0.3 s, and one of 100,000 words about
-  25 s.
+  25 s. Those are Python's times; with kudio-fast in use (:func:`~kudio.use_fast`)
+  every table with two tokens or more a side is filled compiled, with the same
+  counts.
 """
 from __future__ import annotations
 
 import itertools
 from collections.abc import Iterable, Mapping
-from typing import Any, Callable, List, NamedTuple, Sequence, Tuple, Union
+from typing import Any, Callable, List, NamedTuple, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
+from kudio import _fast
 from kudio.core._policy import warn
 
 __all__ = ['wer', 'cer', 'word_errors', 'char_errors', 'ErrorCounts']
@@ -410,6 +413,13 @@ def _cost_python(a: Sequence, b: Sequence, weight: int) -> int:
     return prev[-1]
 
 
+def _numbered(a: Sequence, b: Sequence) -> Tuple[List[int], List[int]]:
+    """Both sides with an int for each token, the same one wherever two tokens
+    are equal."""
+    ids: dict = {}
+    return [ids.setdefault(t, len(ids)) for t in a], [ids.setdefault(t, len(ids)) for t in b]
+
+
 def _cost_rows(a: Sequence, b: Sequence, weight: int) -> int:
     """:func:`_cost_python`, a row at a time with numpy.
 
@@ -422,9 +432,7 @@ def _cost_rows(a: Sequence, b: Sequence, weight: int) -> int:
     (see :func:`_cost_python`), and only those cells are written on their
     own, at positions found once by sorting *b*.
     """
-    ids: dict = {}
-    a_ids = np.array([ids.setdefault(t, len(ids)) for t in a], dtype=np.int64)
-    b_ids = np.array([ids.setdefault(t, len(ids)) for t in b], dtype=np.int64)
+    a_ids, b_ids = (np.array(side, dtype=np.int64) for side in _numbered(a, b))
     # the positions in b of the token in row i: order[first[i]:last[i]]
     order = np.argsort(b_ids, kind='stable')
     ranked = b_ids[order]
@@ -446,10 +454,12 @@ def _cost_rows(a: Sequence, b: Sequence, weight: int) -> int:
     return int(above[-1]) + weight * len(b_ids)
 
 
-def _align(ref: Sequence, hyp: Sequence) -> Tuple[int, int, int, int]:
+def _align(ref: Sequence, hyp: Sequence,
+           edit_cost: Optional[Callable] = None) -> Tuple[int, int, int, int]:
     """``(hits, substitutions, deletions, insertions)`` of the alignment of
     *hyp* with *ref* that has the fewest errors and, among those, the most
-    hits.
+    hits. *edit_cost* is kudio-fast's :func:`_cost_python`, None to stay in
+    Python.
 
     A start or an end the two share is all hits in such an alignment (the
     same argument as for a matching cell in :func:`_cost_python`), so it is
@@ -472,8 +482,13 @@ def _align(ref: Sequence, hyp: Sequence) -> Tuple[int, int, int, int]:
     # rows over the shorter side: fewer, longer rows. The cost is the same
     # either way round, since deletions and insertions weigh the same.
     short, long = (a, b) if len(a) <= len(b) else (b, a)
-    fill = _cost_rows if len(a) * len(b) >= _NUMPY_CELLS else _cost_python
-    cost = fill(short, long, weight)
+    # One token against any number is a single row, and Python fills that about
+    # as fast as it numbers the tokens. From two a side on kudio-fast is ahead.
+    if edit_cost is not None and len(short) > 1:
+        cost = edit_cost(*_numbered(short, long), weight)
+    else:
+        fill = _cost_rows if len(a) * len(b) >= _NUMPY_CELLS else _cost_python
+        cost = fill(short, long, weight)
     errors = -(-cost // weight)
     hits = weight * errors - cost
     # S + D = N - H, D - I = N - M and S + D + I = errors give the rest
@@ -485,9 +500,12 @@ def _align(ref: Sequence, hyp: Sequence) -> Tuple[int, int, int, int]:
 
 def _tally(pairs: List[Tuple[str, str]],
            tokens: Callable[[str], Sequence]) -> ErrorCounts:
+    # asked for whatever the texts, so that under require an install without it
+    # stops every call and not only those with a table to fill
+    edit_cost = _fast.kernel('edit_cost')
     hits = substitutions = deletions = insertions = 0
     for ref_text, hyp_text in pairs:
-        h, s, d, i = _align(tokens(ref_text), tokens(hyp_text))
+        h, s, d, i = _align(tokens(ref_text), tokens(hyp_text), edit_cost)
         hits += h
         substitutions += s
         deletions += d

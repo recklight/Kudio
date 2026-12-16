@@ -94,33 +94,50 @@ class DependencyError(KudioError, ImportError):
     worker process reaches the parent as it was raised.
 
     :param package: the package's name, as pip installs it.
-    :param extra: kudio's extra that brings it, for the install hint.
+    :param extra: kudio's extra that brings it, for the install hint; without
+        one the hint installs the package itself.
     :param failed: why an installed package would not import; the message
         then says that instead of how to install it.
+    :param needs: the versions that will do, as pip writes them, such as
+        ``'>=0.2,<0.3'``; without an *extra* the hint asks pip for those.
+    :param found: the version installed, where it is none of them.
 
     >>> print(kudio.DependencyError('pesq', extra='pesq'))
     'pesq' is required for this feature. Install it with: pip install "kudio[pesq]"
     """
 
     def __init__(self, package: str, extra: str | None = None,
-                 failed: str | None = None):
+                 failed: str | None = None, needs: str | None = None,
+                 found: str | None = None):
         if failed:
             # installed, but it will not import: installing it again is not
             # the cure, what it failed on is
             message = (f"'{package}' is required for this feature, and importing "
                        f"it failed: {failed}")
         else:
-            # quoted, or zsh reads the brackets as a file pattern
-            hint = f'pip install "kudio[{extra}]"' if extra else f"pip install {package}"
-            message = f"'{package}' is required for this feature. Install it with: {hint}"
+            # quoted, or zsh reads the brackets as a file pattern and any shell
+            # the > as where to write the output
+            if extra:
+                hint = f'pip install "kudio[{extra}]"'
+            elif needs:
+                hint = f'pip install "{package}{needs}"'
+            else:
+                hint = f"pip install {package}"
+            if found:
+                message = (f"'{package}' {needs} is required for this feature, and "
+                           f"{found} is installed. Install it with: {hint}")
+            else:
+                message = f"'{package}' is required for this feature. Install it with: {hint}"
         super().__init__(message)
         self.package = package
         self.extra = extra
         self.failed = failed
+        self.needs = needs
+        self.found = found
 
     def __reduce__(self):
         # Rebuilt from its arguments, so one raised in a worker process
         # (Synthesizer, map_waves) reaches the parent as it was raised.
         # Exception's own pickling hands the message back to __init__, which
         # would take it for the package's name.
-        return type(self), (self.package, self.extra, self.failed)
+        return type(self), (self.package, self.extra, self.failed, self.needs, self.found)

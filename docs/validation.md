@@ -425,6 +425,13 @@ it seeds numpy's global random state, so a run gives these numbers again.
 
 ## kudio and kudio-fast
 
+This section is about the enhancement. The edit distance of `wer` and `cer`,
+which kudio-fast also has, is whole numbers throughout, and the tests of both
+packages hold its counts equal to kudio's. So is the pooling of `min_cllr`,
+and they hold its blocks equal and the value the same to the bit. The search of
+`f0` adds and compares float64 numbers in the order numpy does, and they hold
+the pitch, the voicing and the probability the same to the bit.
+
 With [kudio-fast](https://pypi.org/project/kudio-fast/) installed, the loops of
 the noise trackers, the decision-directed rules, `specsub`, `multiband`,
 `StreamEnhancer` and `trad_enhance` run compiled

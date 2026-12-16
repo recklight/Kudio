@@ -4,19 +4,27 @@ All notable changes to **Kudio** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [5.2.0] - 2026-12-16
 
 ### Added
 
-- `pip install "kudio[fast]"` adds kudio-fast 0.1.x, compiled loops for the
-  enhancement that goes frame by frame: the `mcra`, `minimum` and `initial`
-  trackers, the four decision-directed rules, `specsub`, `multiband`, the frames
-  of `StreamEnhancer` and those of `trad_enhance`. kudio uses it when it is
-  installed and keeps every check and refusal its own. On ten seconds at 16 kHz,
-  on an Intel Core i5-13600K under Windows 11 with Python 3.13.9, numpy 2.5.5
-  and scipy 1.18.1, `spectral_enhance` with log-MMSE takes 25 ms instead of 54,
-  `StreamEnhancer` in 10 ms blocks 26 ms instead of 80 and `trad_enhance` 7.4 ms
-  instead of 47.
+- `pip install "kudio[fast]"` adds kudio-fast 0.2.x, compiled loops for the
+  enhancement, the error rates, `min_cllr` and `f0`. kudio uses it when it is
+  installed and keeps every check and refusal its own. The extra asks for it
+  where it has wheels, for CPython on Windows x64 and on glibc Linux x86_64 and
+  aarch64. Elsewhere, macOS included, the command installs kudio alone, without
+  an error, and the loops run in Python as they do without it;
+  `pip install kudio-fast` builds it there from source, which needs Rust. The
+  extra cannot tell musl Linux on those two processors, a 32-bit Python on 64-bit
+  Windows or Linux, or the free-threaded CPython 3.14 from what has a wheel, and
+  builds it there too. The times below are from an Intel Core i5-13600K under
+  Windows 11 with Python 3.13.9, numpy 2.5.5 and scipy 1.18.1.
+- With kudio-fast, the enhancement that goes frame by frame runs compiled: the
+  `mcra`, `minimum` and `initial` trackers, the four decision-directed rules,
+  `specsub`, `multiband`, the frames of `StreamEnhancer` and those of
+  `trad_enhance`. On ten seconds at 16 kHz, `spectral_enhance` with log-MMSE
+  takes 25 ms instead of 54, `StreamEnhancer` in 10 ms blocks 26 ms instead of 80
+  and `trad_enhance` 7.4 ms instead of 47.
   The offline paths give the same results to the bit except `mmse_stsa`, which,
   like the stream and `trad_enhance`, comes within one float32 ulp of each
   sample, apart from rounding noise under 1e-15 of the clip's peak; so do
@@ -27,10 +35,30 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   kudio-fast (one running `omlsa` copies but, as in 5.0.1, does not pickle
   either way), part way through a stream too, and on the same machine the copy
   goes on to the bit as the original would. One pickled while kudio-fast ran its
-  frames works only where kudio-fast is installed and kudio is 5.1 or later;
+  frames works only where kudio-fast is installed and kudio is 5.2 or later;
   kudio 5.0.1 loads it but stops with a TypeError at its next whole frame or
   `flush()`. One pickled by an earlier 5.x has no core of its own and goes on in
   Python, kudio-fast installed or not, until its own `reset()`.
+- With kudio-fast, `wer`, `cer`, `word_errors` and `char_errors` fill their
+  edit-distance tables compiled. The checks, the splitting into words or
+  characters and the counting stay in kudio, and the counts are the same: they
+  are whole numbers. With the usual desktop programs open, the middle of three
+  runs: `wer` takes 9.7 ms instead of 108 for 100 pairs of 300 words and 4.1 ms
+  instead of 8.0 for 2,000 pairs of 12, and `word_errors` called on those 2,000
+  one at a time 6.3 ms instead of 8.5. A pair with a single token left to align
+  on one side stays in Python, which is as fast there.
+- With kudio-fast, `min_cllr` pools its blocks compiled. The sort and the ties
+  stay in numpy, and the value is the same to the bit: the blocks are whole
+  numbers. On one thread, the middle of five runs, 55,000 trials take 4.4 ms
+  instead of 11.4 and 1,000 take 0.056 ms instead of 0.176.
+- With kudio-fast, `f0` searches for the likeliest course through the frames
+  compiled, and the pitch, the voicing and the probability are the same to the
+  bit. How likely each pitch is in each frame is still worked out in numpy. At
+  16 kHz, timed as `min_cllr` is, ten seconds of clean voice take 62 ms instead
+  of 100 and a minute 309 instead of 534. Ten seconds of the same voice under
+  white noise at 5 dB SNR gain less, 108 ms instead of 141: noise leaves more
+  troughs in a frame to weigh, and over half of that call is the part that stays
+  in numpy.
 - `use_fast('auto' | 'off' | 'require')` chooses whether kudio hands those
   loops to kudio-fast, for the whole process and the worker processes kudio
   starts; `KUDIO_FAST` in the environment does the same where nothing was given
@@ -40,10 +68,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   with a `FeatureError` from a call that would go to Python, one given a
   setting as a numpy scalar say, where `auto` runs it in Python. Calls with no
   compiled loop run in Python under every mode. `spectral_enhance`,
-  `estimate_noise_psd` and `trad_enhance` look on every call, a
-  `StreamEnhancer` when it is made and on `reset()`; a copy, or a stream read
-  back from a pickle, keeps the loops of the one it came from until its own
-  `reset()`, whatever the mode.
+  `estimate_noise_psd`, `trad_enhance`, the four functions of the error rates,
+  `min_cllr` and `f0` look on every call, a `StreamEnhancer` when it is made and
+  on `reset()`; a copy, or a stream read back from a pickle, keeps the loops of
+  the one it came from until its own `reset()`, whatever the mode.
 - `fast_info()` gives the mode in force and whether kudio-fast can be used, its
   version, and why not: `'not installed'`, `'no compiled module'`,
   `'does not import'` or `'other interface'`. `StreamEnhancer.backend` says
@@ -52,16 +80,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   another interface, gets one warning in the log, and kudio goes on in Python;
   a build of kudio-fast without its compiled loops, a pure-Python wheel, is left
   out without one.
+- `DependencyError` takes `needs=`, the versions that will do, and `found=`, the
+  one installed where it is none of them.
+
+### Changed
+
+- Where kudio-fast is not installed, looking for it makes each call of `wer`,
+  `cer`, `word_errors` and `char_errors` about a microsecond longer and of
+  `min_cllr` about three; `f0` takes as long as it did.
 
 ### Fixed
 
-- From 5.1, a `StreamEnhancer` pickled by an earlier release of the same major
+- From 5.2, a `StreamEnhancer` pickled by an earlier release of the same major
   version loads and goes on; the other way round is not promised. One pickled by
   5.0.0 loads in 5.0.1 but stops with an AttributeError the first time it has
   audio to give back, `reset()` or not: 5.0.1 divides by the window overlap at
-  each position of the hop and looks for it on the stream. From 5.1 that overlap
+  each position of the hop and looks for it on the stream. From 5.2 that overlap
   is worked out from the stream's own window when it loads, and a stream pickled
-  by 5.0.0 or 5.0.1 goes on by 5.1's arithmetic, as a new stream running in
+  by 5.0.0 or 5.0.1 goes on by 5.2's arithmetic, as a new stream running in
   Python would fed the same audio from the start. 5.0.0 divided each sample by
   its overlap or by one number for the whole hop, whichever was larger. Where
   the window's squares did not overlap to a constant, about half of each hop
@@ -442,6 +478,7 @@ later.
   index every recording function takes.
 - `kudio.cite()` gives the Zenodo concept DOI, 10.5281/zenodo.24219274.
 
-[Unreleased]: https://github.com/recklight/Kudio/compare/v5.0.1...HEAD
+[Unreleased]: https://github.com/recklight/Kudio/compare/v5.2.0...HEAD
+[5.2.0]: https://github.com/recklight/Kudio/releases/tag/v5.2.0
 [5.0.1]: https://github.com/recklight/Kudio/releases/tag/v5.0.1
 [5.0.0]: https://github.com/recklight/Kudio/releases/tag/v5.0.0

@@ -5,17 +5,22 @@ that says whether kudio uses them.
 ``pip install "kudio[fast]"`` adds kudio-fast, a package of compiled loops
 for the parts of the enhancement that go frame by frame: the noise trackers,
 the decision-directed gain rules, spectral subtraction, the frames of
-:class:`~kudio.StreamEnhancer` and those of :func:`~kudio.trad_enhance`.
-kudio checks what it is given first, as it does without it, and only then
-hands the loop over, so it refuses the same things with the same messages.
+:class:`~kudio.StreamEnhancer` and those of :func:`~kudio.trad_enhance`. It has
+the edit distance behind :func:`~kudio.wer` and :func:`~kudio.cer`, the pooling
+behind :func:`~kudio.min_cllr` and the search behind :func:`~kudio.f0` as well.
+The extra asks for it only for CPython on Windows x64 and on Linux x86_64 and
+aarch64, where it has wheels. kudio checks what it is given first, as it does
+without it, and only then hands the loop over, so it refuses the same things with
+the same messages.
 
 :func:`~kudio.use_fast` and ``KUDIO_FAST`` choose ``auto``, ``off`` or
 ``require``, and :func:`~kudio.fast_info` says which is in force and whether
 kudio-fast can be used. :func:`~kudio.spectral_enhance`,
-:func:`~kudio.estimate_noise_psd` and :func:`~kudio.trad_enhance` look on every
-call; a StreamEnhancer when it is made and on ``reset()``. A copy or a pickle
-read back is not made: it keeps the loops of the stream it was taken from until
-its own ``reset()``.
+:func:`~kudio.estimate_noise_psd`, :func:`~kudio.trad_enhance`, the four
+functions of the error rates, min_cllr and f0 look on every call; a
+StreamEnhancer when it is made and on ``reset()``. A copy or a pickle read back
+is not made: it keeps the loops of the stream it was taken from until its own
+``reset()``.
 
 A kudio-fast that is installed and does not import, or whose interface this
 kudio does not know, gets one warning in the log and is left out. A build of
@@ -31,7 +36,9 @@ was measured on, Windows 11 x64, its gains came within 14 ulps of these. Nor do
 the frames of StreamEnhancer and trad_enhance, which go through another FFT.
 Either way an output sample is at most one float32 ulp off, apart from
 rounding noise under 1e-15 of the clip's peak; ``docs/validation.md`` has the
-comparison.
+comparison. The error counts and what min_cllr pools are whole numbers, and the
+same. The search of f0 adds and compares as numpy does, so the pitch, the voicing
+and the probability are kudio's to the bit.
 """
 from __future__ import annotations
 
@@ -44,8 +51,12 @@ from kudio.exceptions import DependencyError, FeatureError
 log = logging.getLogger(__name__)
 
 #: The kudio-fast interface this kudio is written against. kudio-fast changes
-#: it only with a new minor version, which is why [fast] asks for 0.1.x.
+#: it only with a new minor version, which is why [fast] stops before the next one.
+#: A function it adds leaves the number alone, and kernel() asks for it by name.
 API = 1
+#: The versions [fast] takes, for the install hint: without them pip would bring
+#: the newest, whose interface this kudio may not know.
+VERSIONS = '>=0.2,<0.3'
 
 _MODES = ('auto', 'off', 'require')
 _UNSET = object()
@@ -58,7 +69,7 @@ _given: Optional[str] = None
 
 
 def use_fast(mode: Optional[str]) -> Optional[str]:
-    """Whether kudio hands its frame loops to kudio-fast, for the whole process.
+    """Whether kudio hands the loops kudio-fast has to it, for the whole process.
 
     ``'auto'`` uses kudio-fast where it is installed and works, and Python
     elsewhere. ``'off'`` keeps kudio on its own Python, to the bit as if
@@ -67,14 +78,15 @@ def use_fast(mode: Optional[str]) -> Optional[str]:
     kudio-fast cannot be used, and later with :class:`~kudio.FeatureError` from
     a call kudio-fast would not run as kudio does, one given a setting as a
     numpy scalar say. What has no compiled loop, the quantile noise estimate,
-    the gains of ``'spectral_gate'`` and everything outside the enhancement,
-    runs in Python under every mode. So does ``update()`` called directly on
-    a tracker from ``make_noise_tracker()`` or on a ``DecisionDirected``:
-    kudio-fast takes over the loop over the frames, not these classes.
-    ``None`` hands the choice back to ``KUDIO_FAST``. A copy of a
-    :class:`~kudio.StreamEnhancer`, or one read back from a pickle, keeps the
-    loops it had until its own ``reset()``, whatever the mode; its
-    ``backend`` says which.
+    the gains of ``'spectral_gate'`` and everything that is not the enhancement,
+    the error rates, min_cllr or f0, runs in Python under every mode, and so do
+    pairs of transcripts with a single token left to align on one side, which
+    Python counts just as fast. So does ``update()`` called directly on a tracker
+    from ``make_noise_tracker()`` or on a ``DecisionDirected``: kudio-fast takes
+    over the loop over the frames, not these classes. ``None`` hands the choice
+    back to ``KUDIO_FAST``. A copy of a :class:`~kudio.StreamEnhancer`, or one
+    read back from a pickle, keeps the loops it had until its own ``reset()``,
+    whatever the mode; its ``backend`` says which.
 
     This beats ``KUDIO_FAST``, and the worker processes kudio starts
     (:class:`~kudio.Synthesizer`, :func:`~kudio.load_waves`,
@@ -148,6 +160,19 @@ def kernels():
     return module
 
 
+def kernel(name: str):
+    """The function *name* of kudio_fast, or None for Python: where kernels()
+    gives None, and beside a kudio-fast of this interface from before it had
+    that function. It is good for everything it does have, so auto says nothing
+    of it; under require it is a DependencyError. Every function asked for by
+    name came with 0.2."""
+    module = kernels()
+    found = getattr(module, name, None)
+    if found is None and module is not None and _mode() == 'require':
+        raise DependencyError('kudio-fast', needs=VERSIONS, found=module.__version__)
+    return found
+
+
 def unused(where: str, why: str) -> None:
     """None, for a loop that stays in Python because kudio-fast would not run
     it as kudio does; under require, the FeatureError that says *why*."""
@@ -205,7 +230,7 @@ def _load():
         version = getattr(kudio_fast, '__version__', None)
         found = (f"kudio-fast {version or '?'} has interface "
                  f"{getattr(kudio_fast, 'API', None)!r} and this kudio needs {API!r}")
-        log.warning("%s; the enhancement runs in Python", found)
+        log.warning("%s; its loops run in Python", found)
         _missing = ('other interface', found, version)
         return None
     # installed and broken: a platform wheel whose compiled module is missing
@@ -213,15 +238,19 @@ def _load():
     # and Python, not an error out of every call that would have used it
     found = f"{type(error).__name__}: {error}"
     log.warning("kudio-fast is installed and does not import (%s); "
-                "the enhancement runs in Python", found)
+                "its loops run in Python", found)
     _missing = ('does not import', found, _installed_version())
     return None
 
 
 def _not_there() -> DependencyError:
-    reason, found, _ = _missing
+    reason, found, version = _missing
     if reason == 'not installed':
-        return DependencyError('kudio-fast', extra='fast')
+        # by its own name: where it has no wheel, kudio[fast] installs nothing
+        return DependencyError('kudio-fast', needs=VERSIONS)
+    if reason == 'other interface':
+        return DependencyError('kudio-fast', needs=VERSIONS,
+                               found=version or 'an unknown version')
     return DependencyError('kudio-fast', failed=found)
 
 
