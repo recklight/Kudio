@@ -218,7 +218,7 @@ def with_stoi(package, monkeypatch):
     from kudio.core import _stoi
     lengths = []
 
-    def stoi(ref, deg, fs, extended=False):
+    def stoi(ref, deg, fs, extended=False, kept=None):
         lengths.append((len(ref), len(deg)))
         return 0.5
 

@@ -256,17 +256,51 @@ is not for two threads at once:
   level and how standard output encodes, for the whole process. It is the entry
   point of a process; call it from a thread of another program and it changes
   those for everyone.
-- `score_dataset` with `jobs` above 1, which sets the BLAS thread variables
-  (`OMP_NUM_THREADS` and the like) while it starts its worker processes. Two
-  such calls at once can hand their workers each other's values, which changes
-  how fast they run, not what they score.
 - `kudio.util.visual`, which draws with matplotlib's pyplot, and pyplot is not
   made for threads.
 
+While `score_dataset` and `enhance_folder` start the processes of a `jobs` above 1,
+the BLAS thread variables (`OMP_NUM_THREADS` and the like) are set for them, and a
+process another thread of yours starts just then gets those values too: it changes
+how fast that one runs, not what it works out.
+
 A thread started inside a kudio call, from a callback you pass it, begins with
 none of that call's context, so its warnings do not reach the call's notes;
-kudio's own parallel work runs in processes. And Python shows a warning from
-one line of code once per process by default, whichever thread raised it.
+the threads kudio starts itself take that context along. And Python shows a
+warning from one line of code once per process by default, whichever thread
+raised it.
+
+### KUDIO_THREADS
+
+[`srmr`][kudio.core.srmr.srmr] and [`ncm`][kudio.core.intelligibility.ncm] work
+on several of their bands at once, each on a thread, and score the same to the
+bit on any number of them. The environment variable `KUDIO_THREADS` is the most
+threads one such call takes, a whole number from 1. Anything else is a
+`ValueError` from `srmr` and `ncm` themselves and, where either is asked for, from
+`score` and `score_dataset` before they work anything out. Not set, a call takes
+four, or as many as there are CPUs for the process where those are fewer, and
+fewer again for a long clip, so that the threads past the first take about 1 GB
+between them at the most: at 16 kHz, four up to 144 s, three up to 217 s, two up
+to 434 s and one from there on. A number you set is taken whatever the length, and
+the docstring of `srmr` says what a long clip then needs.
+
+It does not reach the threads of numpy's BLAS library, which go by
+`OPENBLAS_NUM_THREADS`, `OMP_NUM_THREADS` or whatever that library reads, nor the
+`jobs` of `score_dataset` and `enhance_folder`, which are processes. In a process
+`multiprocessing` started, one of your own pool, of a `ProcessPoolExecutor` or of
+kudio's workers, a call keeps to one thread, since the others there share the CPUs
+with it; with `KUDIO_THREADS` set, each takes that many. Threads of your own make no
+difference to a call, which takes its four in each of them: where several score at
+once, set `KUDIO_THREADS=1`.
+
+Processes started any other way, from several terminals, with `subprocess` or by a
+job scheduler that ties none of them to CPUs of its own, take four threads each as
+well. `KUDIO_THREADS=1` gives each the one thread it would have in a pool. On an
+Intel Core i5-13600K, a CPU of 20 threads, four processes working out `srmr` and
+`ncm` at the same time finished 23 % sooner on four threads each than on one with
+clips of 10 s, and 7 % later with clips of 60 s. Eight processes finished 12 %
+later with clips of 10 s. Set `KUDIO_THREADS=1` where the clips are long, or where
+four threads for each process come to more than the CPU has.
 
 The [User guide](guide/index.md) picks a page by the job, and the
 [API reference](reference/index.md) has every parameter.

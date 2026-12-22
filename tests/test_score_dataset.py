@@ -4,6 +4,7 @@ scored as kudio.score scores each pair, and summarised for a table."""
 import csv
 import json
 import re
+import sys
 import warnings
 
 import numpy as np
@@ -533,22 +534,111 @@ def test_a_raised_length_limit_reaches_the_workers(tmp_path, monkeypatch):
     assert kudio.parse_signature(two.signatures["the means"])["pair"]["limit"] == "0.9"
 
 
+def _openblas_threads(_):
+    import os
+    return os.environ.get("OPENBLAS_NUM_THREADS")
+
+
 def test_each_worker_gets_a_share_of_the_blas_threads(monkeypatch):
     import os
 
-    from kudio.core import dataset_score
-    for name in dataset_score._THREADS:
+    from kudio import _workers
+    for name in _workers._THREADS:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("MKL_NUM_THREADS", "3")
     monkeypatch.setattr(os, "cpu_count", lambda: 20)
-    with dataset_score._worker_threads(4) as share:
+    with _workers._worker_threads(4) as share:
         assert share == "5"
         assert os.environ["OPENBLAS_NUM_THREADS"] == os.environ["OMP_NUM_THREADS"] == "5"
         assert os.environ["MKL_NUM_THREADS"] == "3"            # set already, so kept
     assert "OPENBLAS_NUM_THREADS" not in os.environ and "OMP_NUM_THREADS" not in os.environ
     assert os.environ["MKL_NUM_THREADS"] == "3"
-    with dataset_score._worker_threads(64) as share:
+    with _workers._worker_threads(64) as share:
         assert share == "1"
+    for shared, word in ((True, "10"), (False, None)):
+        with _workers.Workers(2, "here", method="spawn", share=shared) as pool:
+            assert list(pool.imap(_openblas_threads, range(2))) == [word, word]
+
+
+def _threads_after_a_product(_):
+    """How many threads this process has once its BLAS had a product worth sharing out."""
+    import os
+    y = np.ones((800, 800))
+    assert (y @ y)[0, 0] == 800
+    return len(os.listdir("/proc/self/task"))
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc is Linux's")
+def test_a_worker_on_linux_starts_its_blas_from_its_share(monkeypatch):
+    """One CPU for each worker is one thread in it. Left to itself its BLAS starts one for
+    every CPU there is, which is what shows that the variables got through."""
+    import os
+
+    from kudio import _workers
+    for name in _workers._THREADS:
+        monkeypatch.delenv(name, raising=False)
+
+    def threads(share):
+        with _workers.Workers(2, "score_dataset", method="spawn", share=share) as pool:
+            return list(pool.imap(_threads_after_a_product, range(4)))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "cpu_count", lambda: 2)
+        assert threads(share=True) == [1, 1, 1, 1]
+    if len(os.sched_getaffinity(0)) > 1:
+        assert min(threads(share=False)) > 1
+
+
+def test_two_calls_at_once_leave_the_environment_as_it_was(monkeypatch):
+    """The second waits until the first has put back what it set, or it would keep that for
+    the caller's."""
+    import os
+    import threading
+
+    from kudio import _workers
+    for name in _workers._THREADS:
+        monkeypatch.delenv(name, raising=False)
+    there = threading.Event()
+
+    def second():
+        with _workers._worker_threads(4):
+            there.set()
+
+    other = threading.Thread(target=second)
+    with _workers._worker_threads(2):
+        other.start()
+        assert not there.wait(0.2)
+    other.join()
+    assert there.is_set() and not set(_workers._THREADS) & set(os.environ)
+
+
+def test_the_blas_variables_are_set_only_while_the_workers_start(testset, monkeypatch):
+    import os
+
+    from kudio import _workers
+    for name in _workers._THREADS:
+        monkeypatch.delenv(name, raising=False)
+    during, imap = [], _workers.Workers.imap
+
+    def watched(self, *args):
+        during.append((self.share, set(os.environ) & set(_workers._THREADS)))
+        return imap(self, *args)
+    monkeypatch.setattr(_workers.Workers, "imap", watched)
+    _quiet(deg=testset[2], metrics=["wada_snr"], jobs=2)
+    assert during == [(True, set())]
+
+
+@pytest.mark.parametrize("metric", ["srmr", "ncm"])
+def test_a_KUDIO_THREADS_that_is_no_number_is_refused_before_the_first_item(
+        testset, monkeypatch, metric):
+    clean, _, enhanced = testset
+    monkeypatch.setenv("KUDIO_THREADS", "two")
+    monkeypatch.setattr("kudio.core.dataset_score._run", lambda *a: pytest.fail("it scored"))
+    with pytest.raises(ValueError, match="^KUDIO_THREADS='two': takes a whole number"):
+        kudio.score_dataset(deg=enhanced, reference=clean, metrics=[metric, "snr"])
+    monkeypatch.undo()
+    monkeypatch.setenv("KUDIO_THREADS", "two")              # nothing else reads it
+    assert _quiet(deg=enhanced, reference=clean, metrics=["snr"]).summary[0].n == 20
 
 
 @pytest.mark.skipif(not _has_module("pesq"), reason="needs the pesq package")
@@ -792,8 +882,8 @@ def test_a_line_for_pesq_alone_says_the_run_held_its_pairs_to_the_limit(testset)
     clean, _, enhanced = testset
     kudio.save_wave(str(enhanced / "spk04" / "u0.wav"), np.zeros(int(1.2 * SR), np.float32),
                     SR)
-    result = _quiet(deg=enhanced, reference=clean, metrics=["pesq", "si_sdr"])
-    assert [s.n for s in result.summary] == [19, 20]       # PESQ gets nan for silence
+    result = _quiet(deg=enhanced, reference=clean, metrics=["pesq", "snr"])
+    assert [s.n for s in result.summary] == [19, 20]       # silence is 0 dB of SNR, and no PESQ
     pair = kudio.parse_signature(result.signatures["the mean of PESQ (WB MOS-LQO)"])["pair"]
     assert pair == {"aligned": "no", "cut": "shorter", "limit": "0.5", "whole": "pesq"}
 

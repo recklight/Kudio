@@ -185,12 +185,14 @@ def pytest_sessionstart(session):
     ``KUDIO_REQUIRE_LIBROSA=0.11`` with no librosa, or with another one. Every
     such test skips where librosa is missing, and a CI job of nothing but skips
     passes. The same for PyWavelets, ``KUDIO_REQUIRE_PYWAVELETS=1``, and
-    mir_eval, ``KUDIO_REQUIRE_MIR_EVAL=1``, pystoi, ``KUDIO_REQUIRE_PYSTOI=1``, and
-    kudio-fast, ``KUDIO_REQUIRE_FAST=1``, which must also be of the interface
-    kudio hands its loops to and have every loop kudio asks for by name."""
+    mir_eval, ``KUDIO_REQUIRE_MIR_EVAL=1``, pystoi, ``KUDIO_REQUIRE_PYSTOI=1``, pesq,
+    ``KUDIO_REQUIRE_PESQ=1``, and kudio-fast, ``KUDIO_REQUIRE_FAST=1``, which must
+    also be of the interface kudio hands its loops to and have every loop kudio
+    asks for by name."""
     _required("KUDIO_REQUIRE_PYWAVELETS", "pywt")
     _required("KUDIO_REQUIRE_MIR_EVAL", "mir_eval")
     _required("KUDIO_REQUIRE_PYSTOI", "pystoi")
+    _required("KUDIO_REQUIRE_PESQ", "pesq")
     _fast_required()
     wanted = os.environ.get("KUDIO_REQUIRE_LIBROSA")
     if not wanted:

@@ -74,12 +74,20 @@ leading second of room tone beats anything adaptive: +9.5 dB against +2.2 for
 """
 from __future__ import annotations
 
+import contextlib
 import logging
+import numbers
+import os
+import pickle
+import shutil
+import sys
 import time
+import warnings
 from collections import deque
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
@@ -88,7 +96,7 @@ from kudio._paths import PATHS, given_path
 from kudio._numbers import count, flag, real, within
 from kudio._samples import as_float, finite, fits, one_channel
 from kudio.core._framing import convolve_same
-from kudio.core._policy import called_as, sample_rate
+from kudio.core._policy import called_as, sample_rate, warn
 from kudio.core.io import ConvertResult, PathLike
 from kudio.exceptions import FeatureError
 
@@ -1411,6 +1419,171 @@ class EnhanceFolderResult(ConvertResult):
         return float(np.mean([b - a for b, a in usable]))
 
 
+def _denoise_file(f: PathLike, named: Callable[[PathLike], Path], *, run: Callable,
+                  sr: Optional[int], subtype: str,
+                  report: bool) -> Tuple[Path, Optional[float], Optional[float]]:
+    """One file of :func:`enhance_folder`: where it went, which is what *named* says once
+    there is something to write, and its noise floor before and after."""
+    from kudio.core.io import _clipping_said_by, file_load, save_wave
+    from kudio.core.report import audio_report
+    y, rate = file_load(f, sr=sr, mono=True)
+    before = audio_report(y, rate).noise_floor_dbfs if report else None
+    out = np.asarray(run(y, rate), dtype=np.float32)
+    after = audio_report(out, rate).noise_floor_dbfs if report else None
+    target = named(f)
+    with _clipping_said_by('enhance_folder'):
+        save_wave(target, out, rate, subtype=subtype)
+    return target, before, after
+
+
+@contextlib.contextmanager
+def _one_by_one(one: Callable, sent: bytes, who: str, files: Sequence[PathLike],
+                named: Callable[[PathLike], Path], out_root: Path,
+                workers: int) -> Iterator[Iterator[Callable[[], Any]]]:
+    """For each of *files*, in their order, what to call for ``one(f, named)``.
+
+    Several *workers* write theirs into a folder of their own under *out_root*, as soon
+    as they get to them. The call then takes what one of them did for its own: only
+    there is the output given a name, put in its place and warned of, so that all of it
+    goes by the order of the files and not by which worker was done first. *sent* is
+    *one* pickled, and every file has a copy made of that. *who* is the method's name."""
+    box = None
+    try:
+        if workers > 1:
+            from kudio.core.io import _temporary_beside
+            box = Path(_temporary_beside(str(out_root / 'jobs')))
+            try:
+                box.mkdir()
+            except OSError:             # nothing can be written there, as each file will say
+                workers = 1
+        if workers == 1:
+            yield (partial(one, f, named) for f in files)
+            return
+        from kudio._workers import Workers
+        tasks = [(f, box / f".{k}.wav") for k, f in enumerate(files)]
+        # a warning that is an error has to be one where it is given; all others are sent
+        # back, and what becomes of them is settled here
+        filters = [('error' if action == 'error' else 'always', *rest)
+                   for action, *rest in warnings.filters]
+        if not any(action == 'error' for action, *_ in filters):
+            filters = []
+        work = partial(_in_a_worker, sent, who, filters, np.geterr())
+        strangers: Dict[str, dict] = {}
+        with Workers(workers, 'enhance_folder', method='spawn', share=True) as pool:
+            yield (partial(_as_if_here, one, sent, named, *task, strangers, made)
+                   for task, made in zip(tasks, pool.imap(work, tasks)))
+    finally:
+        if box is not None:
+            shutil.rmtree(box, ignore_errors=True)
+
+
+def _in_a_worker(sent: bytes, who: str, filters: List[Any], errors: Dict[str, str],
+                 task: Tuple[PathLike, Path]) -> Optional[bytes]:
+    """``one(f, named)`` where the name is a temporary one and numpy's error state is
+    *errors*: what was warned of, with a None where the name was asked for, and what it
+    gave, pickled. None if it failed, warned of something that cannot be sent, or could
+    not be copied into this process."""
+    f, temporary = task
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')         # where it was sent from it is imported
+        try:
+            one = pickle.loads(sent)
+        except (AttributeError, ImportError) as e:
+            raise FeatureError(
+                f"enhance_folder(): the processes jobs starts cannot load {who!r} "
+                f"({type(e).__name__}: {e}). They import it by name, so it has to be in a .py "
+                f"file, not in a notebook or at a prompt; jobs=1 takes any callable") from e
+        except Exception:                                            # noqa: BLE001
+            return None         # no memory, the GPU's say, for one more copy of a model
+    with warnings.catch_warnings(record=True) as heard, np.errstate(**errors):
+        warnings.simplefilter('always')
+        warnings.filters[:0] = filters
+
+        def named(_):
+            heard.append(None)
+            return temporary
+        try:
+            answer = one(f, named)
+            return pickle.dumps((_to_be_said(heard), answer))
+        except Exception:                                            # noqa: BLE001
+            return None
+
+
+def _to_be_said(heard: Sequence[Any]) -> List[Any]:
+    """What :func:`_say_here` takes for each warning of *heard*; a None stays one. An
+    error where the text alone does not make the same warning again."""
+    names = {vars(m).get('__file__'): vars(m).get('__name__') for m in list(sys.modules.values())
+             if isinstance(m, type(sys))} if any(heard) else {}
+    said: List[Any] = []
+    for given in heard:
+        if given is not None:
+            text, name = str(given.message), names.get(given.filename) or given.filename
+            again = given.category(text)
+            if (str(again), again.args, vars(again)) != (text, given.message.args,
+                                                         vars(given.message)):
+                raise ValueError(text)
+            given = (text, given.category, given.filename, given.lineno,
+                     '__main__' if name == '__mp_main__' else name)
+        said.append(given)
+    return said
+
+
+def _as_if_here(one: Callable, sent: bytes, named: Callable[[PathLike], Path], f: PathLike,
+                temporary: Path, strangers: Dict[str, dict], made: Optional[bytes]) -> Any:
+    """What ``one(f, named)`` gives and warns of, out of what :func:`_in_a_worker` made of
+    it. What failed there is done again here, and its error is the one raised here. That
+    takes a copy of *one* as well, or *one* itself where there is no room for a copy."""
+    from kudio.core.io import _moved
+    heard = None
+    if made is not None:
+        with contextlib.suppress(Exception):    # a warning of a class only the worker can find
+            heard, answer = pickle.loads(made)
+    if heard is None:
+        with contextlib.suppress(Exception):
+            one = pickle.loads(sent)
+        return one(f, named)
+    target = None
+    for said in heard:
+        if said is None:
+            target = named(f)
+        else:
+            text = said[0] if target is None else said[0].replace(str(temporary), str(target))
+            _say_here(text, *said[1:], strangers)
+    _moved(temporary, target)
+    return (target, *answer[1:])
+
+
+def _say_here(message: str, category: type, filename: str, lineno: int, name: str,
+              strangers: Dict[str, dict]) -> None:
+    """Give a warning a worker heard at *lineno* of *filename*, in the module *name*. Where
+    that module keeps which lines have warned, *strangers* does for one that is not
+    imported here."""
+    from multiprocessing import process
+    if filename == process.__file__:
+        # kudio's own is said of the first line outside kudio: there the one that runs
+        # the worker, here the one that called enhance_folder
+        warn(message)
+        return
+    module = sys.modules.get(name)
+    home = vars(module) if isinstance(module, type(sys)) else strangers.setdefault(filename, {})
+    warnings.warn_explicit(message, category, filename, lineno, name,
+                           home.setdefault('__warningregistry__', {}))
+
+
+def _read_once_written(files: Sequence[PathLike], targets: Sequence[Path]) -> bool:
+    """Whether one of *files* is where the output of an earlier one goes: a file listed
+    twice, say, denoised in place."""
+    def place(path):
+        return os.path.normcase(os.path.realpath(path))
+
+    written = set()
+    for f, target in zip(files, targets):
+        if place(f) in written:
+            return True
+        written.add(place(target))
+    return False
+
+
 def enhance_folder(src: Any, dst: PathLike,
                    method: Union[str, Callable, Tuple[str, Callable]] = 'logmmse', *,
                    noise: str = 'mcra',
@@ -1424,6 +1597,7 @@ def enhance_folder(src: Any, dst: PathLike,
                    progress: Optional[Callable[[int, int, Path], None]] = None,
                    on_error: str = 'collect',
                    report: bool = False,
+                   jobs: int = 1,
                    **params) -> EnhanceFolderResult:
     """Denoise every ``.wav`` file under *src* into *dst*.
 
@@ -1466,6 +1640,26 @@ def enhance_folder(src: Any, dst: PathLike,
         carries on; ``'raise'`` stops at the first one. A missing package
         (:class:`~kudio.exceptions.DependencyError`, soxr for *sr*) is raised
         either way: it would fail every file the same way.
+    :param jobs: files denoised at once, each in a process of its own; on Windows
+        before Python 3.13 31 at most, and the BLAS threads are shared out among the
+        processes there are. The files, their names and order, the failures, the
+        warnings and the calls of *progress* are those of 1, but for a module the
+        method imports only as it runs: each process that imports it gives the
+        warnings of its import, under ``always`` once each, and where a file is done
+        again in this process a warning of that module can come twice under
+        ``default``. It takes about 0.8 s
+        before the first file is done, so it is for long files or many: with
+        log-MMSE at 16 kHz, four processes were 2.96 times as fast on 200 files of
+        10 s and 2.32 times on 200 of 3 s, and a few files take longer than without.
+        A script that passes more than 1 needs the ``if __name__ == '__main__':``
+        guard any spawned pool needs, and a callable *method* has to pickle, as a
+        function at the top of a ``.py`` file does; each file gets a copy of it as it
+        was when it was passed. A file that fails is tried once more in this process,
+        and the error is that one; a model too large for the others to have a copy of
+        does its files here. The processes have the caller's warning filters, numpy
+        error state and :func:`~kudio.use_fast`, and nothing else set for this process
+        alone, such as ``np.random.seed``. Killed outright, the call leaves a folder
+        named ``.kudio-jobs.*.tmp`` in *dst*, which can be deleted.
     :param params: method parameters, defaulted from ``METHODS[method]``. A
         callable takes none — it was configured before it got here.
 
@@ -1474,18 +1668,23 @@ def enhance_folder(src: Any, dst: PathLike,
         method or noise estimator, a parameter or *noise_kwargs* key it does
         not take, a value outside its range, or a frame and a hop that cannot
         be put together again. Met file by file, each of
-        these would fail every file the same way.
+        these would fail every file the same way. For *jobs* that is no whole
+        number from 1 as well, and above 1 for a callable that does not pickle
+        or, once they have started, that the processes cannot import.
     :raises ValueError: before the first file as well, for an *sr* that is not
         a positive whole rate, a *subtype* a WAV file does not hold, and a
         *dst* given as ''.
+    :raises KudioError: when one of the processes dies.
     """
     src = given_path(src, 'src', 'enhance_folder', PATHS)
     dst = given_path(dst, 'dst', 'enhance_folder')
     overwrite = flag(overwrite, 'overwrite', 'enhance_folder', FeatureError)
     report = flag(report, 'report', 'enhance_folder', FeatureError)
-    from kudio.core.io import WAVE_SUFFIX, _check_rate, _check_subtype, _clipping_said_by, \
-        check_file, check_input, file_load, save_wave
-    from kudio.core.report import audio_report
+    if isinstance(jobs, bool) or not isinstance(jobs, numbers.Integral) or jobs < 1:
+        raise FeatureError(f"enhance_folder(): jobs is how many files are denoised at once, a "
+                           f"whole number from 1, got {jobs!r}")
+    from kudio._workers import most
+    from kudio.core.io import WAVE_SUFFIX, _check_rate, _check_subtype, check_file, check_input
     from kudio.exceptions import AudioIOError, DependencyError
 
     sr = _check_rate(sr, optional=True, where='enhance_folder')
@@ -1525,10 +1724,20 @@ def enhance_folder(src: Any, dst: PathLike,
             stft = STFT(sr=sr or 16000, n_fft=size, hop_length=step, window=window)
         _check_overlap(stft._overlap(), size, step, 'enhance_folder')
 
-        def run(y, rate):
-            return spectral_enhance(y, rate, entry, noise=noise, n_fft=n_fft,
-                                    hop_length=hop_length, window=window,
-                                    noise_kwargs=noise_kwargs, **params)
+        run = partial(spectral_enhance, method=entry, noise=noise, n_fft=n_fft,
+                      hop_length=hop_length, window=window,
+                      noise_kwargs=noise_kwargs, **params)
+    one = partial(_denoise_file, run=run, sr=sr, subtype=subtype, report=report)
+    who = getattr(entry, 'name', entry)
+    sent = b''
+    if jobs > 1:
+        try:
+            sent = pickle.dumps(one)
+        except Exception as e:                                       # noqa: BLE001
+            raise FeatureError(
+                f"enhance_folder(): jobs={jobs} hands {who!r} to other processes, and "
+                f"it does not pickle ({type(e).__name__}: {e}). A function at the top of a "
+                f"module does, and jobs=1 takes any callable") from e
 
     from kudio._paths import EMPTY, empty
     from kudio.core.io import (_holds, _not_in_dst, _not_into_itself, _output_folder,
@@ -1556,30 +1765,32 @@ def enhance_folder(src: Any, dst: PathLike,
     out_root = Path(dst)
     out_root.mkdir(parents=True, exist_ok=True)
 
+    def wanted(f):
+        return (out_root / _relative(f, root)).with_suffix(WAVE_SUFFIX)
+
+    def named(f):
+        return Path(check_file(wanted(f), rename=not overwrite))
+
+    workers = most(min(int(jobs), len(files)))
+    if workers > 1 and overwrite and _read_once_written(files, [wanted(f) for f in files]):
+        workers = 1
     outputs, floors = [], []
     failed = [(Path(str(item)), "not an existing .wav file") for item in skipped]
-    for n, f in enumerate(files, 1):
-        try:
-            y, rate = file_load(f, sr=sr, mono=True)
-            before = audio_report(y, rate).noise_floor_dbfs if report else None
-            out = np.asarray(run(y, rate), dtype=np.float32)
-            after = audio_report(out, rate).noise_floor_dbfs if report else None
-
-            target = (out_root / _relative(f, root)).with_suffix(WAVE_SUFFIX)
-            target = Path(check_file(target, rename=not overwrite))
-            with _clipping_said_by('enhance_folder'):
-                save_wave(target, out, rate, subtype=subtype)
-            outputs.append(target)
-            if report:
-                floors.append((target, before, after))
-        except (DependencyError, MemoryError):
-            raise
-        except Exception as e:                              # noqa: BLE001
-            if on_error == 'raise':
+    with _one_by_one(one, sent, who, files, named, out_root, workers) as calls:
+        for n, (f, call) in enumerate(zip(files, calls), 1):
+            try:
+                target, before, after = call()
+                outputs.append(target)
+                if report:
+                    floors.append((target, before, after))
+            except (DependencyError, MemoryError):
                 raise
-            failed.append((Path(f), f"{type(e).__name__}: {e}"))
-        if progress is not None:
-            progress(n, len(files), Path(f))
+            except Exception as e:                              # noqa: BLE001
+                if on_error == 'raise':
+                    raise
+                failed.append((Path(f), f"{type(e).__name__}: {e}"))
+            if progress is not None:
+                progress(n, len(files), Path(f))
 
     return EnhanceFolderResult(written=len(outputs), total=len(files) + len(skipped),
                                outputs=outputs, failed=failed,

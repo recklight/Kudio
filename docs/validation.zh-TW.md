@@ -307,8 +307,8 @@ numpy 1.24.4、scipy 1.10.1 上，比過的 1769 條音軌裡有 361 條的 `voi
 
 `score` 裡的 `sdr`、[`bss_eval`][kudio.core.separation.bss_eval] 和
 [`sdr_improvement`][kudio.core.separation.sdr_improvement] 跑的 BSS Eval[^bss]，
-一步一步、一個呼叫一個呼叫照著 mir_eval[^mireval] 0.8.2 的 `bss_eval_sources`，所以數字
-和 mir_eval 逐位元相同，也不需要裝 mir_eval。mir_eval 以 MIT 授權釋出，它的授權聲明放在
+一步一步照著 mir_eval[^mireval] 0.8.2 的 `bss_eval_sources`，只是它重複算的投影這裡只算
+一次，所以數字和 mir_eval 逐位元相同，也不需要裝 mir_eval。mir_eval 以 MIT 授權釋出，它的授權聲明放在
 `kudio/core/_bss.py` 的開頭，這要謝謝它的作者們。參考訊號讓正規方程式奇異時，例如兩個只有
 兩個樣本、一個是另一個兩倍的參考訊號，mir_eval 0.8.2 會轉用最小平方解；但在 numpy 2.5 上，它用來攔這個錯誤的名稱
 已經不在了，會變成 `AttributeError`，所以比對前先把那個名稱補回去。

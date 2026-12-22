@@ -168,10 +168,10 @@ def stoi(x, y, fs_sig, extended=False):
     return value
 
 
-def stoi_or_none(x, y, fs_sig, extended=False):
-    """What :func:`stoi` computes, and None where fewer than 30 frames are left once
-    the silent ones are dropped. A score can be 1e-5 or less, and under 0, so the
-    placeholder cannot say that the pair was too short: None does."""
+def _segments(x, y, fs_sig):
+    """The 30-frame segments of the two in one-third-octave bands, which STOI and
+    ESTOI both start from; None where fewer than 30 frames are left once the silent
+    ones are dropped."""
     if x.shape != y.shape:
         raise ValueError(f"stoi(): x and y have to be one length, got {x.shape} and {y.shape}")
     if fs_sig != FS:
@@ -187,6 +187,26 @@ def stoi_or_none(x, y, fs_sig, extended=False):
     y_tob = np.sqrt(np.matmul(obm, np.square(np.abs(y_spec))))
     x_segments = np.array([x_tob[:, m - N:m] for m in range(N, x_tob.shape[1] + 1)])
     y_segments = np.array([y_tob[:, m - N:m] for m in range(N, x_tob.shape[1] + 1)])
+    return x_segments, y_segments
+
+
+def stoi_or_none(x, y, fs_sig, extended=False, kept=None):
+    """What :func:`stoi` computes, and None where fewer than 30 frames are left once
+    the silent ones are dropped. A score can be 1e-5 or less, and under 0, so the
+    placeholder cannot say that the pair was too short: None does.
+
+    *kept* is a dict for a pair that both STOI and ESTOI are wanted of: the first
+    call leaves the segments in it and the second takes them out."""
+    if kept:
+        segments = kept.pop('segments')
+    else:
+        segments = _segments(x, y, fs_sig)
+        if kept is not None:
+            kept['segments'] = segments
+    if segments is None:
+        return None
+    x_segments, y_segments = segments
+    del segments                      # x_segments is let go of below, and this would hold it
     if extended:
         x_n = _row_col_normalize(x_segments)
         y_n = _row_col_normalize(y_segments)

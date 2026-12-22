@@ -36,7 +36,7 @@ frame at once, with the frequency warps as matrices and the
 Toeplitz-plus-Hankel system solved directly; FastDTW follows the pure-Python
 ``fastdtw`` package (0.3.4). ``tools/validation/melcepstrum.py`` sets both
 against pysptk and fastdtw themselves. Ten minutes at 16 kHz take about
-16 s and 350 MB, most of it in the analysis.
+7 s and 350 MB, most of it in the analysis.
 
     [FTKI92] T. Fukada, K. Tokuda, T. Kobayashi and S. Imai, "An adaptive
              algorithm for mel-cepstral analysis of speech", Proc. ICASSP
@@ -159,9 +159,11 @@ def _mel_cepstra(frames: np.ndarray, order: int, alpha: float) -> np.ndarray:
     return mc
 
 
-#: Frames analysed at a time: 2048 frames of 1024 samples and their spectra
-#: are about 100 MB, where ten minutes at 16 kHz at once would be 1.8 GB.
-_BLOCK = 2048
+#: Frames analysed at a time. With this few, what the matrix products of
+#: :func:`_mel_cepstra` read and write stays in the processor's cache: of 16, 32,
+#: 64 and 128, 32 was the fastest on most clips of 1 to 60 s. All the frames of
+#: ten minutes at 16 kHz at once would take 1.8 GB.
+_BLOCK = 32
 
 
 def _frames(y: np.ndarray, n_fft: int, hop: int, first: int = 0,

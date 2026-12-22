@@ -199,6 +199,7 @@ from typing import List, NamedTuple, Tuple
 
 import numpy as np
 
+from kudio._threads import spread
 from kudio.core import evaluator as _evaluator
 from kudio.core._framing import frame_view
 from kudio.core._policy import sample_rate, warn
@@ -351,14 +352,16 @@ def _band(y: np.ndarray, sos: np.ndarray) -> np.ndarray:
     return sosfilt(sos, y)
 
 
-def _hilbert_magnitude(x: np.ndarray) -> np.ndarray:
-    """``abs(hilbert(x))`` over the whole of *x*, with an FFT exactly as long
-    as *x*, which is what MATLAB's ``hilbert`` does."""
+def _hilbert_magnitude(y: np.ndarray, sos: np.ndarray) -> np.ndarray:
+    """``abs(hilbert(x))`` over the whole of a band *x* of *y*, with an FFT
+    exactly as long as *x*, which is what MATLAB's ``hilbert`` does."""
     from scipy.fft import ifft, rfft
 
+    x = _band(y, sos)
     n = len(x)
     spectrum = np.zeros(n, dtype=complex)
     spectrum[:n // 2 + 1] = rfft(x)
+    del x                               # every thread would keep one through its ifft
     spectrum[1:(n + 1) // 2] *= 2.0     # the bins strictly between 0 and n / 2
     return np.abs(ifft(spectrum, overwrite_x=True))
 
@@ -371,7 +374,7 @@ def _envelope(y: np.ndarray, sos: np.ndarray, sr: int) -> np.ndarray:
     either side), the same zeros beyond the ends and the same alignment.
     """
     from scipy.signal import resample_poly
-    return resample_poly(_hilbert_magnitude(_band(y, sos)), _ENVELOPE_RATE, sr)
+    return resample_poly(_hilbert_magnitude(y, sos), _ENVELOPE_RATE, sr)
 
 
 def _transmission_index(x: np.ndarray, y: np.ndarray) -> float:
@@ -413,10 +416,18 @@ def ncm(ref: np.ndarray, deg: np.ndarray, sr: int) -> float:
     what to watch for.
 
     Step 2 takes an FFT exactly as long as the clip, as MATLAB's ``hilbert``
-    does, so the time depends on how the length factors: 4.6 s for two
-    minutes at 16 kHz (1,920,000 samples) and 19.9 s for 1,919,987, a prime,
-    on one desktop CPU. Padding to a faster length would change the
+    does, so the time depends on how the length factors: on one thread of a
+    desktop CPU, 4.6 s for two minutes at 16 kHz (1,920,000 samples) and
+    19.9 s for 1,919,987, a prime. Padding to a faster length would change the
     envelopes and move the score off NCM.m's, so it is left as it is.
+
+    Steps 1 and 2 go over several bands at once, each on a thread, and the score
+    is the same to the bit on any number of them. How many it is,
+    ``KUDIO_THREADS`` and the memory a long clip takes are as in
+    :func:`~kudio.srmr`, and so is what several processes take at once that are no
+    pool's. Over many long clips of different lengths the memory keeps growing under
+    scipy 1.10.1, which holds on to what it worked out for a length; under 1.18.1 it
+    does not.
 
     No step depends on level. Each band's correlation is the same whatever
     gain either signal has, and so a band the output turns down still scores
@@ -464,8 +475,9 @@ def ncm(ref: np.ndarray, deg: np.ndarray, sr: int) -> float:
     if peak > 0.0:
         deg = deg / peak
     _, weights, sections = _ncm_filterbank(sr)
-    ti = np.array([_transmission_index(_envelope(ref, sos, sr), _envelope(deg, sos, sr))
-                   for sos in sections])
+    ti = np.array(spread(lambda sos: _transmission_index(_envelope(ref, sos, sr),
+                                                         _envelope(deg, sos, sr)),
+                         sections, len(ref)))
     # summed the same way above and below the line, so that a copy, every
     # band at 1, scores exactly 1
     return float(np.sum(weights * ti) / np.sum(weights))

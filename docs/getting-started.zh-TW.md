@@ -223,13 +223,35 @@ not a file)`，例外是 `IsADirectoryError`，沒有寫入權限時是 `Permiss
   自己有鎖；`StreamRecorder` 讀音量的方法在任何執行緒都能呼叫（[即時音訊](guide/live-audio.md)）。
 - `kudio.cli.main()`：它會改整個行程的警告設定、`kudio` logger 的 handler 和等級，以及標準輸出的
   編碼處理。它是一個行程的入口；在別的程式的執行緒裡呼叫，這些設定會改到所有人。
-- `jobs` 大於 1 的 `score_dataset`：它在啟動子行程時會暫時設定 BLAS 執行緒數的環境變數
-  （`OMP_NUM_THREADS` 這類）。兩個這樣的呼叫同時跑，子行程可能拿到對方的值，影響的是速度，
-  不是分數。
 - `kudio.util.visual`：它用 matplotlib 的 pyplot 畫圖，pyplot 不是設計給多執行緒用的。
 
+`score_dataset` 和 `enhance_folder` 的 `jobs` 大於 1 時，啟動子行程的那一段會暫時設定 BLAS 執行緒數的
+環境變數（`OMP_NUM_THREADS` 這類）。你的其他執行緒剛好在這時候開行程，也會拿到這些值，影響的是它的速度，
+不是算出來的東西。
+
 在 kudio 呼叫裡另開的執行緒（例如你傳進去的 callback 開的），一開始沒有那次呼叫的 context，
-所以它裡面的警告不會進那次呼叫的 notes；kudio 自己的平行處理用的是子行程。另外，同一行程式碼
-發出的警告，Python 預設在整個行程只顯示一次，不管是哪個執行緒發的。
+所以它裡面的警告不會進那次呼叫的 notes；kudio 自己開的執行緒會帶著那份 context。另外，同一行
+程式碼發出的警告，Python 預設在整個行程只顯示一次，不管是哪個執行緒發的。
+
+### KUDIO_THREADS {#kudio_threads}
+
+[`srmr`][kudio.core.srmr.srmr] 和 [`ncm`][kudio.core.intelligibility.ncm] 會同時算好幾個頻帶，一個
+執行緒算一個，開幾個執行緒分數都逐位元相同。環境變數 `KUDIO_THREADS` 是一次呼叫最多開幾個執行緒，收 1
+以上的整數。其他的值會丟 `ValueError`：`srmr`、`ncm` 本身會丟；指標裡有這兩個時，`score` 和
+`score_dataset` 在開始算之前就丟。沒設時開 4 個，這個行程能用的 CPU 不到 4 個就照 CPU 數；
+檔案長的時候再少開，讓第一個以外的執行緒合計最多多用約 1 GB
+記憶體：16 kHz 下，144 秒以內 4 個，217 秒以內 3 個，434 秒以內 2 個，再長就 1 個。自己設了數字就照那個
+數字，不看長度；長檔那時要用多少記憶體，`srmr` 的 docstring 有寫。
+
+它管不到 numpy 的 BLAS 函式庫開的執行緒，那邊看的是 `OPENBLAS_NUM_THREADS`、`OMP_NUM_THREADS` 或那個
+函式庫自己讀的變數；也不管 `score_dataset` 和 `enhance_folder` 的 `jobs`，那是行程數。在
+`multiprocessing` 開的行程裡，不管是你自己的行程池、`ProcessPoolExecutor` 還是 kudio 的子行程，一次呼叫
+只用 1 個執行緒，因為 CPU 要和其他行程分；設了 `KUDIO_THREADS`，每個行程就各開那麼多。你自己開的執行緒不算，
+在裡面呼叫一樣各開 4 個；要同時評好幾個檔，就設 `KUDIO_THREADS=1`。
+
+用別的方法另外開的行程，例如開好幾個終端機各跑一個腳本、用 `subprocess` 起的、由沒有綁核心的排程起的，也是
+每個各開 4 個；要像在行程池裡那樣各開 1 個，就設 `KUDIO_THREADS=1`。在 Intel Core i5-13600K（20 個執行緒）
+上，四個行程同時算 `srmr` 和 `ncm`，各開 4 個比各開 1 個，10 秒的檔早 23% 做完，60 秒的檔晚 7%。八個行程
+算 10 秒的檔，晚 12%。檔案長，或行程數乘以 4 超過 CPU 的執行緒數時，就設 `KUDIO_THREADS=1`。
 
 [使用指南](guide/index.md)依工作挑頁面，[API 參考](reference/index.md)有每個參數。

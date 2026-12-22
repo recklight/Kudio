@@ -967,6 +967,7 @@ def _error_paths(tmp_path):
         "normalize --peak 2": ["normalize", take, out, "--peak", "2"],
         "normalize under the gate": ["normalize", quiet, out, "--lufs", "-23"],
         "enhance --set q": ["enhance", take, out, "--set", "q"],
+        "enhance --jobs for one file": ["enhance", take, out, "--jobs", "2"],
         "compare --noise and --noises": ["compare", take, "--noise", "mcra", "--noises", "all"],
         "room --make with a file": ["room", take, "--make", out],
         "room with nothing to do": ["room"],
@@ -999,7 +1000,8 @@ _ERROR_CASES = [
     "an empty path", "--split-to a file", "--per-item rows.txt",
     "--groups that does not compile", "--groups with no group",
     "loudness of samples not finite", "normalize digital silence", "normalize --peak 2",
-    "normalize under the gate", "enhance --set q", "compare --noise and --noises",
+    "normalize under the gate", "enhance --set q", "enhance --jobs for one file",
+    "compare --noise and --noises",
     "room --make with a file", "room with nothing to do", "channel with nothing asked",
     "convert of no samples", "synth --channel-loss alone", "trim of no samples",
     "info, no file", "report, no file", "loudness, no file", "normalize, no file",
@@ -1017,7 +1019,7 @@ def test_every_error_path_has_a_case(tmp_path):
     import kudio.cli as cli
     rows = _error_paths(tmp_path)
     assert sorted(rows) == sorted(_ERROR_CASES)
-    assert inspect.getsource(cli).count("_fail(args, ") - 1 == 17 == sum(
+    assert inspect.getsource(cli).count("_fail(args, ") - 1 == 18 == sum(
         1 for name in rows if "," not in name)
     sub, = [a for a in build_parser()._actions if isinstance(a, argparse._SubParsersAction)]
     assert {argv[0] for name, argv in rows.items() if "," in name} == set(sub.choices) - {

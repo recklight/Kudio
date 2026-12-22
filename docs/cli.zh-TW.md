@@ -371,7 +371,9 @@ OM-LSA + quantile noise estimate -> denoised_omlsa.wav
 
 對一個檔案執行 [`spectral_enhance`][kudio.enhance.spectral.spectral_enhance]，或加 `--recursive`
 經由 [`enhance_folder`][kudio.enhance.spectral.enhance_folder] 處理資料夾。`--set NAME=VALUE`
-傳入方法參數。會印出處理前後的底噪。資料夾裡有檔案失敗時結束碼為 1。
+傳入方法參數。和 `--recursive` 一起用時，`--jobs 4` 同時處理四個檔案，一個行程一個，寫出的檔案相同；
+檔案長或很多時才划算（[快多少](guide/enhancement.md#a-whole-folder)）。會印出處理前後的底噪。資料夾裡有
+檔案失敗時結束碼為 1。
 
 ### compare {#compare}
 
@@ -441,8 +443,8 @@ kudio score testset/enhanced --reference testset/clean --baseline testset/noisy 
 | STOI | higher | 0.720 [0.694, 0.740] | 0.732 [0.700, 0.758] | +0.012 [+0.005, +0.022] | 0.0181 | 0.0181 | 24 | 0 |
 | SI-SDR (dB) | higher | 5.00 [4.99, 5.01] | 12.00 [11.90, 12.10] | +7.00 [+6.90, +7.10] | 0.0005 | 0.00098 | 24 | 0 |
 
-Signature for the means and the baselines: kudio:5.2.0|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|n:24|ci:kind=bootstrap_ci,method=bca,confidence=0.95,n_resamples=10000,seed=0,groups=12
-Signature for the differences: kudio:5.2.0|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|n:24|ci:kind=paired_ci,method=bca,confidence=0.95,n_resamples=10000,seed=0,groups=12
+Signature for the means and the baselines: kudio:5.3.0|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|n:24|ci:kind=bootstrap_ci,method=bca,confidence=0.95,n_resamples=10000,seed=0,groups=12
+Signature for the differences: kudio:5.3.0|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|n:24|ci:kind=paired_ci,method=bca,confidence=0.95,n_resamples=10000,seed=0,groups=12
 References: kudio, taal2011stoi, leroux2019sdr, luo2019convtasnet
 wrote 24 row(s) to scores.csv
 ```

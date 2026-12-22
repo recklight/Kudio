@@ -157,6 +157,8 @@ def build_parser() -> argparse.ArgumentParser:
     s_enh.add_argument("--recursive", action="store_true",
                        help="treat src/dst as folders (kudio.enhance_folder); "
                             "exits 1 when a file failed")
+    s_enh.add_argument("--jobs", type=int, default=1,
+                       help="with --recursive, files denoised at once, one process each")
     s_enh.add_argument("--rate", type=int, default=None,
                        help="resample on the way in")
 
@@ -745,10 +747,12 @@ def _run(args) -> int:
             name, value = item.split("=", 1)
             params[name.strip()] = float(value)
 
+        if args.jobs != 1 and not args.recursive:
+            return _fail(args, "--jobs is for the files of a folder, so it needs --recursive")
         if args.recursive:
             result = kudio.enhance_folder(
                 args.src, args.dst, args.method, noise=args.noise,
-                sr=args.rate, n_fft=args.n_fft, report=True, **params)
+                sr=args.rate, n_fft=args.n_fft, report=True, jobs=args.jobs, **params)
             print(f"{result.written}/{result.total} file(s) -> {args.dst}")
             reduction = result.mean_reduction_db()
             if reduction is not None:

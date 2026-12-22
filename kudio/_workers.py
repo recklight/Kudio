@@ -8,8 +8,10 @@ it is being sent. Here every process has a pipe of its own and no lock is shared
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import pickle
+import threading
 import traceback
 from multiprocessing import connection, get_context
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple, Type
@@ -18,6 +20,11 @@ from kudio import _fast
 from kudio.exceptions import KudioError
 
 __all__ = ['Workers', 'chunk_of', 'most']
+
+#: the environment variables that set a BLAS library's threads
+_THREADS = ('OPENBLAS_NUM_THREADS', 'OMP_NUM_THREADS', 'MKL_NUM_THREADS')
+#: one call at a time sets them, or a second would take those of the first for the caller's
+_SETTING = threading.Lock()
 
 #: what a worker says first
 _HELLO = "hello"
@@ -33,6 +40,27 @@ def most(n: int) -> int:
         if not hasattr(_winapi, 'BatchedWaitForMultipleObjects'):
             return min(n, 31)
     return n
+
+
+@contextlib.contextmanager
+def _worker_threads(workers: int) -> Iterator[str]:
+    """The environment a spawned worker starts its BLAS from: an equal share
+    of the CPU's threads for each worker, unless the variables are set
+    already; put back as it was afterwards. Yields the share."""
+    share = str(max(1, (os.cpu_count() or 1) // workers))
+    with _SETTING:
+        saved = {name: os.environ.get(name) for name in _THREADS}
+        try:
+            for name in _THREADS:
+                if saved[name] is None:
+                    os.environ[name] = share
+            yield share
+        finally:
+            for name, value in saved.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
 
 
 class _Remote(Exception):
@@ -104,25 +132,29 @@ class Workers:
         ``map_waves``.
     :param error: what is raised when a process dies.
     :param method: how the processes are started; Python's own way if not given.
+    :param share: whether they share out the CPU's threads for BLAS, which takes a
+        *method* that starts them afresh: a library reads what it may start as it is
+        loaded.
     """
 
     def __init__(self, n: int, who: str, error: Type[Exception] = KudioError,
-                 method: Optional[str] = None):
-        self.n, self.who, self.error = most(n), who, error
+                 method: Optional[str] = None, share: bool = False):
+        self.n, self.who, self.error, self.share = most(n), who, error, share
         self._context = get_context(method)
         self._team: List[_Worker] = []
 
     def __enter__(self) -> "Workers":
         try:
             forked = self._context.get_start_method() == 'fork'
-            for _ in range(self.n):
-                ours, theirs = self._context.Pipe()
-                ends = [worker.pipe for worker in self._team] + [ours] if forked else []
-                process = self._context.Process(target=_serve, args=(theirs, ends, _fast._given),
-                                                daemon=True)
-                process.start()
-                theirs.close()
-                self._team.append(_Worker(process, ours))
+            with _worker_threads(self.n) if self.share else contextlib.nullcontext():
+                for _ in range(self.n):
+                    ours, theirs = self._context.Pipe()
+                    ends = [worker.pipe for worker in self._team] + [ours] if forked else []
+                    process = self._context.Process(
+                        target=_serve, args=(theirs, ends, _fast._given), daemon=True)
+                    process.start()
+                    theirs.close()
+                    self._team.append(_Worker(process, ours))
         except BaseException:
             self._stop(now=True)
             raise
@@ -208,5 +240,6 @@ class Workers:
                 f"{at} items {k * chunk + 1} to {min(n, (k + 1) * chunk)} of {n}")
         raise self.error(
             f"{self.who}(): a worker process died (exit code {worker.process.exitcode}) {over}. "
-            f"One that was killed for want of memory dies like that; so does every one of a script "
-            f"whose top level is not behind if __name__ == '__main__':")
+            f"One that was killed for want of memory dies like that; so does every one of a program "
+            f"read from standard input, python -, and of a script whose top level is not behind "
+            f"if __name__ == '__main__':")

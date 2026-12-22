@@ -179,7 +179,8 @@ def test_a_script_without_its_main_is_told_so(tmp_path):
         pytest.fail("it still waits")
     assert child.returncode != 0
     assert "a worker process died (exit code 1) as it started." in out
-    assert "if __name__ == '__main__':" in out
+    assert "read from standard input, python -, and of a script whose top level is not behind " \
+           "if __name__ == '__main__':" in out
 
 
 # -- the workers themselves ---------------------------------------------------------------

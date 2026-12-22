@@ -177,7 +177,8 @@ def test_the_envelope_is_the_magnitude_of_the_analytic_signal(n):
     as MATLAB's ``hilbert`` and ``scipy.signal.hilbert`` both take it."""
     from scipy.signal import hilbert
     x = np.random.default_rng(n).standard_normal(n)
-    assert np.allclose(module._hilbert_envelope(x), np.abs(hilbert(x)),
+    as_it_is = np.array([[1.0, 0.0, 0.0, 1.0, 0.0, 0.0]])
+    assert np.allclose(module._hilbert_envelope(as_it_is, x), np.abs(hilbert(x)),
                        rtol=0.0, atol=1e-12)
 
 

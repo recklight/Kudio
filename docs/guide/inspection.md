@@ -200,7 +200,10 @@ RT60 1.0 s  SRMR 8.11
 [`srmr`][kudio.core.srmr.srmr] is the speech-to-reverberation modulation energy
 ratio[^srmr], higher for drier speech, at 8 and 16 kHz. It has no fixed range,
 so compare a take only with itself elsewhere; `norm=True` is the variant for
-noise and reverberation together.
+noise and reverberation together. It runs on up to four threads
+([`KUDIO_THREADS`](../getting-started.md#kudio_threads)). Over many long files of
+different lengths its memory keeps growing under scipy 1.10.1, which holds on to
+what it worked out for a length; under 1.18.1 it does not.
 
 ## How noisy: WADA-SNR
 

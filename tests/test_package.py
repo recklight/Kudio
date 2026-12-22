@@ -60,8 +60,8 @@ TOP_LEVEL_NAMES = [
 ]
 
 
-def test_the_version_is_5_2_0():
-    assert kudio.__version__ == "5.2.0"
+def test_the_version_is_5_3_0():
+    assert kudio.__version__ == "5.3.0"
 
 
 def test_top_level_names_present():
@@ -206,6 +206,8 @@ def test_kudio_imports_what_it_declares_and_declares_what_it_imports():
 def test_librosa_is_not_needed(folder):
     """Nor anything that came with it. Not by kudio, and not by the figures of the
     documentation, for which make_figures.py asks for the [viz] extra alone."""
+    if not ROOT.joinpath(*folder).is_dir():
+        pytest.skip(f"{'/'.join(folder)} only exists in a checkout")
     found = _imports(*folder)
     assert len(found) > 5
     assert not {'librosa', 'numba', 'llvmlite', 'sklearn', 'joblib', 'resampy', 'samplerate',
@@ -433,7 +435,7 @@ def test_a_release_waits_for_every_job_that_runs_the_suite():
     suites = {name for name, job in jobs.items()
               if any('pytest' in step.get('run', '') for step in job.get('steps', []))}
     assert suites == set(jobs['publish']['needs']) == {'test', 'oldest', 'librosa', 'backends',
-                                                       'compressed', 'fast'}
+                                                       'pesq', 'compressed', 'fast'}
 
 
 def test_kudio_is_compared_with_both_librosas():
@@ -505,6 +507,7 @@ def test_a_mistyped_address_gets_the_english_404_page(tmp_path):
     """Each language's build writes 404.html at the root, the Chinese one
     last, and GitHub Pages shows that file for any address it does not have."""
     pytest.importorskip("markdown")             # the hooks run under the docs build
+    _read_from_checkout("tools/docs/hooks.py")
     import importlib.util
 
     spec = importlib.util.spec_from_file_location("kudio_docs_hooks",
@@ -522,7 +525,7 @@ def test_a_mistyped_address_gets_the_english_404_page(tmp_path):
 def test_the_documentation_link_is_where_the_site_is_published():
     """PyPI shows pyproject's Documentation URL; mkdocs.yml says which address
     the site is built for. Two places naming one address have to agree."""
-    site_url = re.search(r'^site_url:\s*(\S+)\s*$', _read('mkdocs.yml'), re.M)
+    site_url = re.search(r'^site_url:\s*(\S+)\s*$', _read_from_checkout('mkdocs.yml'), re.M)
     assert site_url, "mkdocs.yml has no site_url"
     assert _urls().get('Documentation') == site_url.group(1), (
         _urls().get('Documentation'), site_url.group(1))

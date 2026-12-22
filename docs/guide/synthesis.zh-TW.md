@@ -159,8 +159,9 @@ sx133_hum_5dB_rt300ms.wav  against wet  5.00 dB, against dry  5.35 dB
 ## 種子與多行程 {#seeds-and-the-pool}
 
 `seed=` 是基底：每個檔案的裁切位置、房間和掉的封包，都由基底加上它在 `out_path` 底下的路徑
-決定，所以同樣的要求會逐位元組重建同樣的檔案，不論寫出的順序或由哪個行程寫。沒給種子時，基底
-從 numpy 的全域亂數產生器抽，並保存在 [`.seed`][kudio.core.synth.Synthesizer.seed]：
+決定，所以同樣的要求會重建同樣的檔案，不論寫出的順序或由哪個行程寫：預設的 16 位元 PCM 逐位元組
+相同；`subtype='FLOAT'` 的檔頭有寫入時間，相同的是樣本。沒給種子時，基底從 numpy 的全域亂數產生器抽，
+並保存在 [`.seed`][kudio.core.synth.Synthesizer.seed]：
 
 ```python
 np.random.seed(2026)                       # only so the number below repeats
@@ -179,8 +180,11 @@ print("drew", first.seed, len(run1), "files, identical:",
 drew 942082305 18 files, identical: True
 ```
 
-`is_pool=True` 在一次執行超過 200 個檔案時，用 8 個工作行程寫出，位元組和單一行程的結果
-相同。在 Windows 和 macOS 上，這個呼叫要放在 `if __name__ == "__main__":` 底下。
+`is_pool=True` 在一次執行超過 200 個檔案時，用 8 個工作行程寫出，檔案和單一行程寫的相同，
+`FLOAT` 一樣是指樣本。在 Windows 和 macOS 上，這個呼叫要放在 `if __name__ == "__main__":` 底下。
+
+放得下的雜訊會留在記憶體裡，不用再讀一次：一次執行最多留 256 MB，用幾個行程都是合計。
+放不下的只留最後讀的那一個。
 
 ## 寫出檔案 {#writing-the-files}
 

@@ -329,6 +329,33 @@ def test_the_placeholder_stays_as_pystoi_gives_it():
             assert _stoi.stoi(y, y, 16000, extended=extended) == _stoi.TOO_SHORT == 1e-5
 
 
+@pytest.mark.parametrize("names", [["stoi", "estoi"], ["estoi", "snr", "stoi"], ["stoi"],
+                                   ["estoi"]])
+@pytest.mark.parametrize("seconds", [2.0, 0.3], ids=["long enough", "too short"])
+def test_stoi_and_estoi_of_one_pair_cut_it_into_segments_once(monkeypatch, names, seconds):
+    """Asked for together they share the segments, and each scores, or says that the
+    pair is too short, as it does alone."""
+    import warnings
+    from conftest import make_speech
+    from kudio.core import _stoi
+    ref = make_speech(16000, 6.0).astype(np.float64)[16000:16000 + int(16000 * seconds)]
+    deg = ref + 0.05 * np.random.default_rng(0).standard_normal(ref.size)
+
+    def scored(names):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            return kudio.score(ref, deg, 16000, names), [str(w.message) for w in caught]
+
+    alone = {name: scored([name]) for name in names}
+    segments, cut = _stoi._segments, []
+    monkeypatch.setattr(_stoi, "_segments", lambda *a: cut.append(1) or segments(*a))
+    got, said = scored(names)
+    assert len(cut) == 1
+    for name in names:
+        np.testing.assert_array_equal(got[name], alone[name][0][name])
+    assert said == [line for name in names for line in alone[name][1]]
+
+
 @pytest.mark.parametrize("name", ["stoi", "estoi"])
 @pytest.mark.parametrize("silent", ["ref", "deg"])
 def test_stoi_of_digital_silence_is_nan_on_every_call(name, silent):

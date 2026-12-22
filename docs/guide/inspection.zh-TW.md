@@ -188,7 +188,8 @@ RT60 1.0 s  SRMR 8.11
 
 [`srmr`][kudio.core.srmr.srmr] 是語音對殘響的調變能量比[^srmr]，語音越乾越高，支援 8 和
 16 kHz。它沒有固定範圍，所以同一段錄音只跟它自己在別處的版本比；`norm=True` 是同時有雜訊
-和殘響時用的變體。
+和殘響時用的變體。它最多用 4 個執行緒（[`KUDIO_THREADS`](../getting-started.md#kudio_threads)）。一次算
+很多長度不同的長檔時，scipy 1.10.1 會留著算過的長度，記憶體會一直增加；1.18.1 不會。
 
 ## 雜訊有多大：WADA-SNR {#how-noisy-wada-snr}
 

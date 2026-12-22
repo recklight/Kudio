@@ -282,7 +282,9 @@ enhanced NCM 0.490  CSII high 0.660  mid 0.436  low 0.116
 NCM.m 和 CSII.m，以 0 到 1 估計聽者還能聽懂多少語音。[^mhl09] NCM 在 20 個頻帶上計算兩個訊號
 包絡的相關，只支援 8 和 16 kHz。CSII，即相干性 SII，[^ka05] 在 3.7 kHz 以下的臨界頻帶上，分別
 對參考訊號響、中、靜的音框量相干的比例（`score` 裡是 `csii_high`、`csii_mid`、`csii_low`）。
-兩者都聽不到音量、都需要對齊，短片段讀數偏高，參考訊號上的直流偏移會讓靜音的輸出得分。
+兩者都聽不到音量、都需要對齊，短片段讀數偏高，參考訊號上的直流偏移會讓靜音的輸出得分。`ncm` 最多用
+4 個執行緒（[`KUDIO_THREADS`](../getting-started.md#kudio_threads)）。一次算很多長度不同的長檔時，scipy
+1.10.1 會留著算過的長度，記憶體會一直增加；1.18.1 不會。
 
 [`siib`][kudio.core.siib.siib] 和 [`siib_gauss`][kudio.core.siib.siib_gauss] 以每秒位元數評乾淨
 語音和輸出共有的資訊量，[^vkh18a] 用 Kraskov 估計器，[^ksg04] 或快 25 倍的高斯通道，[^vkh18b]
@@ -420,8 +422,8 @@ print(kudio.parse_signature(text)["lsd"])
 
 ```text
 kudio.csii high higher (0.0, 1.0) validation.md#ncm-and-csii
-kudio:5.2.0|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|lsd:n_fft=512,hop_length=256,scale=ln,match_gain=yes,eps=1e-08
-kudio:5.2.0|eer:method=linear|min_dcf:p_target=0.01,c_miss=1.0,c_fa=1.0|n:4874
+kudio:5.3.0|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|lsd:n_fft=512,hop_length=256,scale=ln,match_gain=yes,eps=1e-08
+kudio:5.3.0|eer:method=linear|min_dcf:p_target=0.01,c_miss=1.0,c_fa=1.0|n:4874
 {'n_fft': '512', 'hop_length': '256', 'scale': 'ln', 'match_gain': 'yes', 'eps': '1e-08'}
 ```
 

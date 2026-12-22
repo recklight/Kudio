@@ -502,14 +502,22 @@ def test_a_table_is_refused_rather_than_read_by_its_column_names():
 
 # ------------------------------------------------------- the files
 
+def _in_a_checkout(path):
+    """The sdist has the suite and not the scripts it is checked with."""
+    if not (ROOT / path).is_file():
+        pytest.skip(f"{path} only exists in a checkout")
+
+
 @pytest.mark.parametrize("path", ["kudio/core/wer.py", "tools/validation/wer.py"])
 def test_the_files_parse_as_python_3_9(path):
+    _in_a_checkout(path)
     ast.parse((ROOT / path).read_text(encoding="utf-8"), feature_version=(3, 9))
 
 
 def test_the_validation_script_reaches_the_module_once_kudio_core_exports_wer(monkeypatch):
     """With the function exported from kudio.core, ``from kudio.core import
     wer`` gives the function, which has none of the module's private parts."""
+    _in_a_checkout("tools/validation/wer.py")
     import kudio.core
     monkeypatch.setattr(kudio.core, "wer", wer, raising=False)
     monkeypatch.setattr(sys, "path", list(sys.path))

@@ -756,10 +756,12 @@ def _relayed(caller: str, name: str, compute: Callable[[], Any]) -> Any:
 
 def _compute(name: str, ref: np.ndarray, deg: np.ndarray, sr: int,
              pesq_mode: str = 'auto', pesq_scale: str = 'lqo',
-             whole: Optional[Tuple[np.ndarray, np.ndarray]] = None) -> float:
+             whole: Optional[Tuple[np.ndarray, np.ndarray]] = None,
+             kept: Optional[Dict[str, Any]] = None) -> float:
     """One metric on two already-aligned signals. PESQ, and the composite
     for the PESQ inside it, take *whole*, the pair before it was cut, where
-    the caller has it."""
+    the caller has it. *kept* is what STOI and ESTOI of one pair share, for
+    :func:`kudio.core._stoi.stoi_or_none`."""
     whole = (ref, deg) if whole is None else whole
     if name == 'snr':
         return snr(ref, deg)
@@ -812,7 +814,7 @@ def _compute(name: str, ref: np.ndarray, deg: np.ndarray, sr: int,
         # numpy's divide-by-zero on a frame of one value, which the score
         # leaves out; np.errstate holds for this thread only
         with np.errstate(divide='ignore', invalid='ignore', over='ignore'):
-            value = stoi_or_none(ref, deg, sr, extended=(name == 'estoi'))
+            value = stoi_or_none(ref, deg, sr, extended=(name == 'estoi'), kept=kept)
         if value is None:
             # under 30 frames survive STOI's silence removal (about 0.4 s); a score
             # near 0 or under it is a result and stays one, so the count decides,
@@ -898,6 +900,9 @@ def score(ref: np.ndarray, deg: np.ndarray, sr: int,
         for m in names:
             if m in _BACKEND and not _has_module(_BACKEND[m][0]):
                 raise DependencyError(*_BACKEND[m])
+    if 'ncm' in names:
+        from kudio._threads import told
+        told()                      # before anything is worked out, not after the rest
     return _score_pair(ref, deg, sr, names, pesq_mode, pesq_scale)
 
 
@@ -961,6 +966,7 @@ def _score_pair(ref: np.ndarray, deg: np.ndarray, sr, names: Sequence[str],
 
     scores: Dict[str, Any] = {}
     shared: Dict[str, Any] = {}
+    kept: Optional[Dict[str, Any]] = {} if {'stoi', 'estoi'} <= set(names) else None
     # the pair has been called faint above if it is; not again by each metric
     with checked():
         for m in names:
@@ -980,7 +986,7 @@ def _score_pair(ref: np.ndarray, deg: np.ndarray, sr, names: Sequence[str],
                     scores[m] = float(getattr(result, field))
             else:
                 scores[m] = run(lambda: _compute(m, ref, deg, sr, pesq_mode, pesq_scale,
-                                                 whole), m)
+                                                 whole, kept), m)
     return scores
 
 

@@ -30,6 +30,7 @@ and easier problem. :meth:`manifest` records which is which.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import itertools
 import logging
 import math
@@ -88,6 +89,9 @@ _LONG_ROOM = 2 ** 24
 #: more outputs than this go through a process pool where one is asked for
 _POOL_FROM = 200
 
+#: what the noises kept through a run may take in memory, in bytes
+_KEEP = 256 * 2 ** 20
+
 
 def _snr_text(snr) -> str:
     """``5`` -> ``'5'``, ``-2.5`` -> ``'2p5'``. No decimal point goes into a
@@ -140,6 +144,46 @@ def _load(path, sr: Optional[int], what: str) -> Tuple[np.ndarray, int]:
     except Exception as e:                              # noqa: BLE001
         raise SynthesisError(f"could not read {what} file {path}: "
                              f"{_reason(e, path)}") from e
+
+
+class _Inputs:
+    """The files a run has read, each at the rate it was asked for at. The outputs
+    of a clean file follow each other, while the noises come round again: those that
+    fit into *room* bytes are kept. Of the noises that do not fit, and of the clean
+    files, the one read last is."""
+
+    def __init__(self, room: int):
+        self.room = room
+        self.kept: Dict[tuple, Tuple[np.ndarray, int]] = {}
+        self.last: Dict[str, tuple] = {}
+
+    def load(self, path, sr: Optional[int], what: str) -> Tuple[np.ndarray, int]:
+        key = str(path), sr
+        if key in self.kept:
+            return self.kept[key]
+        if what in self.last and self.last[what][0] == key:
+            return self.last[what][1]
+        self.last.pop(what, None)                    # or there would be two in memory
+        y, rate = _load(path, sr, what)
+        y.setflags(write=False)
+        if what == 'noise' and y.nbytes <= self.room:
+            self.room -= y.nbytes
+            self.kept[key] = y, rate
+        else:
+            self.last[what] = key, (y, rate)
+        return y, rate
+
+
+#: the files the run going on here has read; None outside of one
+_INPUTS: contextvars.ContextVar = contextvars.ContextVar('kudio_synth_inputs', default=None)
+
+
+def _in_worker(room: int, write: Any, num: int) -> float:
+    """``write(num)`` in a process of the pool, which is there for one run and keeps
+    what it reads until that is over."""
+    if _INPUTS.get() is None:
+        _INPUTS.set(_Inputs(room))
+    return write(num)
 
 
 class _Header(NamedTuple):
@@ -576,6 +620,11 @@ class Synthesizer:
         memory that is full, an input that changes or goes away meanwhile, an
         interrupted run. So does a warning that the caller's filters make an
         error of, unless it is about a header.
+
+        A file is not read again for every output made from it: the noises
+        that fit are kept in memory, up to 256 MB for the run, which the
+        processes of a pool share out. Of the noises that do not fit, and of
+        the clean files, the one read last is kept.
 
         :param mode: ``'reg'`` or ``'inc'``, as above; ``'regular'`` and
             ``'increment'`` say the same.
@@ -1365,12 +1414,21 @@ class Synthesizer:
                       targets=targets or None, seeds=seeds or None,
                       silent=silent or None, subtype=subtype)
         if pool is not None:
-            fcn = partial(Synthesizer.syn_waves, entries, False, sr, **kwargs)
+            fcn = partial(_in_worker, _KEEP // pool.n,
+                          partial(Synthesizer.syn_waves, entries, False, sr, **kwargs))
             n = len(entries)
             return list(tqdm(pool.imap(fcn, range(n), chunk_of(n, pool.n)), total=n,
                              desc="[kudio] Audio synthesis"))
-        return [Synthesizer.syn_waves(wave, False, sr, **kwargs)
-                for wave in tqdm(entries, desc="[kudio] Audio synthesis")]
+        inputs = _Inputs(_KEEP)
+        token = _INPUTS.set(inputs)
+        try:
+            return [Synthesizer.syn_waves(wave, False, sr, **kwargs)
+                    for wave in tqdm(entries, desc="[kudio] Audio synthesis")]
+        finally:
+            _INPUTS.reset(token)
+            # whoever holds on to an error holds on to this frame with it
+            inputs.kept.clear()
+            inputs.last.clear()
 
     @staticmethod
     def syn_waves(synWavesList: Union[tuple, Sequence[tuple]], isSilence: bool,
@@ -1438,8 +1496,10 @@ class Synthesizer:
         # target_sr=None keeps the clean file's native rate; the noise is then
         # resampled to whatever the clean file turned out to be, so the two are
         # never mixed at different rates
-        y_clean, sr_clean = _load(clean_file, target_sr, "clean")
-        y_noise, _ = _load(noise_file, sr_clean, "noise")
+        inputs = _INPUTS.get()
+        load = _load if inputs is None else inputs.load
+        y_clean, sr_clean = load(clean_file, target_sr, "clean")
+        y_noise, _ = load(noise_file, sr_clean, "noise")
         if not len(y_noise):
             raise _empty_noise(noise_file)
 

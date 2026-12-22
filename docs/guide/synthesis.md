@@ -174,9 +174,11 @@ setting for the run, not an axis, and the manifest tags each row with it.
 ## Seeds, and the pool
 
 `seed=` is a base: each file draws its crop, room and packet loss from the base
-and its own path below `out_path`, so the same request rebuilds the same files
-byte for byte, in any order and in any process. With no seed the base is drawn
-from numpy's global generator and kept in [`.seed`][kudio.core.synth.Synthesizer.seed]:
+and its own path below `out_path`, so the same request rebuilds the same files in
+any order and in any process: byte for byte in 16-bit PCM, the default, and sample
+for sample with `subtype='FLOAT'`, whose header holds the time of writing. With no
+seed the base is drawn from numpy's global generator and kept in
+[`.seed`][kudio.core.synth.Synthesizer.seed]:
 
 ```python
 np.random.seed(2026)                       # only so the number below repeats
@@ -196,8 +198,12 @@ drew 942082305 18 files, identical: True
 ```
 
 `is_pool=True` writes through 8 worker processes once a run has more than 200
-files, with the same bytes as a serial run. On Windows and macOS the call has to
-sit under `if __name__ == "__main__":`.
+files, and they are a serial run's, to the byte or to the sample as above. On
+Windows and macOS the call has to sit under `if __name__ == "__main__":`.
+
+The noises that fit stay in memory and are not read again: up to 256 MB for a
+run, all its processes together. Of those that do not fit, the one read last
+stays.
 
 ## Writing the files
 

@@ -227,6 +227,22 @@ parameters are checked once, before the first file. Files are loaded mono and
 written as 16-bit PCM; a taken output name gets a free one unless
 `overwrite=True`.
 
+`jobs=4` denoises four files at once, each in a process of its own. The files
+hold the same samples, and their names, the failures, the warnings and the order
+of all of it are the same too, but for a module the method imports only as it runs.
+Each process that imports it gives the warnings of its import, so a call can give
+them though an earlier one did, and under `always` once from each process; and
+where a file is done again in the calling process, a warning such a module gave in
+the others can come twice under `default`. The processes need about 0.8 s before
+the first file is done, so it is for long files or many: with log-MMSE at 16 kHz and
+the BLAS threads as numpy sets them, four processes took 4.95 s instead of 14.66 over
+200 files of 10 s, 2.96 times as fast, and 2.35 s instead of 5.45 over 200 files of
+3 s, 2.32 times. A few files take longer than without it. A script that passes `jobs` needs the
+`if __name__ == '__main__':` guard, and a callable as the method has to pickle,
+which a function at the top of a module does and a lambda does not. The processes
+import it by name, so one defined in a notebook or at a prompt has to move to a `.py`
+file first, and a program read from standard input, `python -`, cannot use `jobs`.
+
 ## Two fixed recipes
 
 [`trad_enhance`][kudio.enhance.traditional.trad_enhance] is one recipe from
@@ -316,8 +332,8 @@ choice back to it. `KUDIO_FAST` takes `auto`, `off`, `0` for off, and `require`,
 in any case, and set to nothing or only white space it is as if not set;
 anything else is a `ValueError` from the first call that reads it, `1` too,
 which could mean either auto or require. The worker processes kudio starts,
-those of `Synthesizer`, `load_waves`, `map_waves` and `score_dataset`, are
-given the setting made in code as well.
+those of `Synthesizer`, `load_waves`, `map_waves`, `score_dataset` and
+`enhance_folder`, are given the setting made in code as well.
 
 `spectral_enhance`, `estimate_noise_psd`, `trad_enhance`, `wer`, `cer`,
 `word_errors`, `char_errors`, `min_cllr` and `f0` look at the mode on every call;
@@ -367,7 +383,7 @@ new minor version.
 | [`spectral_enhance`][kudio.enhance.spectral.spectral_enhance] | two channels, NaN or inf, samples past 3.4e38, which float32, the type it works in, cannot hold, a clip shorter than one frame (`n_fft`, 512); a method, estimator or parameter it does not know, with the ones it does; a parameter outside its range; a hop with too little window overlap ([`FeatureError`][kudio.exceptions.FeatureError]) | |
 | [`compare_enhancers`][kudio.enhance.spectral.compare_enhancers] | samples past 3.4e38, which float32 cannot hold; a keyword no run takes, and `noise=` with `noises=`, before anything runs (`FeatureError`); a reference so much longer or shorter than the clip that over half of the longer one would go unmeasured (`ValueError`) | |
 | [`StreamEnhancer`][kudio.enhance.streaming.StreamEnhancer] | a rule not in [`STREAMABLE_METHODS`][kudio.enhance.streaming.STREAMABLE_METHODS], with the offline call; `noise="quantile"`, which needs the whole file; a block of two channels, NaN or inf, or samples past 3.4e38, which float32, the type it gives back, cannot hold (`FeatureError`) | |
-| [`enhance_folder`][kudio.enhance.spectral.enhance_folder] | `dst` the same folder as `src`, also through a link, a `dst` that is a file, lies below a file or is an empty path (`ValueError`); a method it does not know, before the first file (`FeatureError`); a source that is not there, has no `.wav` file in it, or is given as an empty path (`AudioIOError`) | a file that fails is counted and the run goes on |
+| [`enhance_folder`][kudio.enhance.spectral.enhance_folder] | `dst` the same folder as `src`, also through a link, a `dst` that is a file, lies below a file or is an empty path (`ValueError`); a method it does not know, a `jobs` that is no whole number from 1, or above 1 a callable that does not pickle or that the processes cannot import, before the first file is written (`FeatureError`); a source that is not there, has no `.wav` file in it, or is given as an empty path (`AudioIOError`); a process of `jobs` that dies (`KudioError`) | a file that fails is counted and the run goes on |
 | [`trad_enhance`][kudio.enhance.traditional.trad_enhance], [`wavelet_low_pass_filter`][kudio.enhance.traditional.wavelet_low_pass_filter] | NaN or inf; for `trad_enhance`, two channels, a clip shorter than one 512-sample frame and samples past 3.4e38, which float32, the type it gives back, cannot hold (`FeatureError`) | |
 
 ## Further reading

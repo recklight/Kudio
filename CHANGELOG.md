@@ -4,6 +4,84 @@ All notable changes to **Kudio** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.3.0]
+
+### Added
+
+- `enhance_folder` takes `jobs`, the files denoised at once, each in a process of
+  its own, and `kudio enhance --recursive` takes `--jobs`. The files hold the same
+  samples as with 1, the default, and their names, the failures, the warnings, the
+  calls of `progress` and the order of them all are the same too. Not so for a module
+  the method imports only as it runs: each process that imports it gives the
+  warnings of its import, so a call can give them though an earlier call did, under
+  `always` once from each process, and where a file is done again in the calling
+  process a warning of that module can come twice under `default`. The processes need
+  about 0.8 s before the first file is done. With log-MMSE at 16 kHz, four of them and
+  the BLAS threads as numpy sets them, 200 files of 10 s take 4.95 s instead of 14.66,
+  2.96 times as fast, and 200 files of 3 s take 2.35 s instead of 5.45, 2.32 times. A
+  few files take longer than without.
+- `KUDIO_THREADS` in the environment is the most threads one call of `srmr` or
+  `ncm` takes. It says nothing to the BLAS library, nor to `jobs`. Not set, a call
+  takes four, or as many as the process has CPUs where those are fewer; fewer for a
+  long clip, by the memory they need; and one in a process `multiprocessing`
+  started, whether kudio's own worker or one of a pool of yours. Threads of your own
+  are not counted, nor are processes started any other way, from several terminals,
+  with `subprocess` or by a job scheduler that ties none of them to CPUs of its own:
+  where several score at once, each call takes its four, and `KUDIO_THREADS=1` keeps
+  them to one, as in a pool. Four such processes working out both scores finish 23 %
+  sooner on four threads each than on one with clips of 10 s, and 7 % later with
+  clips of 60 s; eight finish 12 % later with clips of 10 s.
+
+### Changed
+
+- `srmr` and `ncm` work on their bands on several threads. On four, a clip of 10 s
+  at 16 kHz takes `srmr` 223 ms instead of 549, 2.46 times as fast, and `ncm` 173
+  instead of 556, 3.22 times; one of 60 s takes them 1.85 s instead of 4.30, 2.33
+  times, and 2.12 instead of 5.08, 2.39 times. With Python 3.9.13, numpy 1.24.4
+  and scipy 1.10.1 it is 1.94 and 1.36 times for `srmr`, 1.94 and 1.26 for `ncm`.
+  These clips are 1,005 samples longer than 10 and 60 s: few recordings last a whole
+  number of seconds, and a whole number is the length an FFT likes best. The BLAS
+  threads are as numpy sets them. The scores are 5.2.0's to the bit. On a long clip
+  the threads past the first take up to about 1 GB more.
+- `Synthesizer.syn` and `syn_extra_mode` no longer read a noise again for every
+  file made with it. The noises that fit stay in memory, up to 256 MB for the run,
+  which the processes of a pool share out; of the noises that do not fit, and of
+  the clean files, the one read last stays. The samples written are the same. What
+  goes is the reading and the resampling, so long noises and noises at another rate
+  gain the most: on one thread, sixty files of 3 s at 16 kHz made with three noises
+  of three minutes take 604 ms instead of 3,716 where the noises are at 48 kHz, and
+  451 instead of 828 where they are at 16. With noises of ten seconds it is 445
+  instead of 618 at 48 kHz, and as long as before at 16. Under an `always` filter a
+  warning about an input file now comes each time the file is read, not for each
+  file made from it.
+- `sdr` and `bss_eval` work out each projection of BSS Eval once. With a single
+  source the projection onto it is the one onto all of them, and with several an
+  estimate's projection onto all is the same whichever source it is scored
+  against, and so is the mixture's. `score` with both `stoi` and `estoi` cuts the
+  pair into their segments once. At 16 kHz, ten seconds and one BLAS thread, `sdr`
+  is 1.71 times as fast, `bss_eval` on two sources 1.51, `score` with `stoi` and
+  `estoi` 1.47, and `score` as it comes, with pesq installed, 1.28. Scores, warnings
+  and errors are 5.2.0's, the scores to the bit.
+- `mcd` analyses its frames 32 at a time instead of 2,048, so that what its matrix
+  products read and write stays in the processor's cache. With the BLAS threads as
+  numpy sets them, ten seconds are 1.47 times as fast at 16 kHz and 1.28 at 48;
+  one second at 16 kHz takes as long as before. Products of another size are rounded
+  otherwise, so a score can differ from 5.2.0's in its last digits: by 7.1e-15 dB
+  at the most in the pairs tried.
+
+The times are from an Intel Core i5-13600K under Windows 11 with Python 3.13.9,
+numpy 2.5.5 and scipy 1.18.1 where no others are named, each the middle of
+several runs: eleven for the Synthesizer, seven for `srmr` and `ncm` and for `sdr`
+and the rest of its entry, five for `enhance_folder` and `mcd`.
+
+### Fixed
+
+- Two calls of `score_dataset` with `jobs` above 1 that overlapped, on two threads,
+  could leave `OPENBLAS_NUM_THREADS`, `OMP_NUM_THREADS` and `MKL_NUM_THREADS` set
+  for the rest of the process: the second took what the first had set for what had
+  been there, and put that back. Calls now take turns at setting them, and do so only
+  while their workers start.
+
 ## [5.2.0] - 2026-12-16
 
 ### Added
@@ -478,7 +556,8 @@ later.
   index every recording function takes.
 - `kudio.cite()` gives the Zenodo concept DOI, 10.5281/zenodo.24219274.
 
-[Unreleased]: https://github.com/recklight/Kudio/compare/v5.2.0...HEAD
+[Unreleased]: https://github.com/recklight/Kudio/compare/v5.3.0...HEAD
+[5.3.0]: https://github.com/recklight/Kudio/releases/tag/v5.3.0
 [5.2.0]: https://github.com/recklight/Kudio/releases/tag/v5.2.0
 [5.0.1]: https://github.com/recklight/Kudio/releases/tag/v5.0.1
 [5.0.0]: https://github.com/recklight/Kudio/releases/tag/v5.0.0

@@ -394,8 +394,10 @@ OM-LSA + quantile noise estimate -> denoised_omlsa.wav
 
 [`spectral_enhance`][kudio.enhance.spectral.spectral_enhance] on one file, or with
 `--recursive` on a folder through [`enhance_folder`][kudio.enhance.spectral.enhance_folder].
-`--set NAME=VALUE` passes a method parameter. The floor before and after is
-printed. Exits 1 when a file of a folder failed.
+`--set NAME=VALUE` passes a method parameter. With `--recursive`, `--jobs 4`
+denoises four files at once, one process each, and writes the same files; it pays
+for long files or many ([how much](guide/enhancement.md#a-whole-folder)). The
+floor before and after is printed. Exits 1 when a file of a folder failed.
 
 ### compare
 
@@ -467,8 +469,8 @@ kudio score testset/enhanced --reference testset/clean --baseline testset/noisy 
 | STOI | higher | 0.720 [0.694, 0.740] | 0.732 [0.700, 0.758] | +0.012 [+0.005, +0.022] | 0.0181 | 0.0181 | 24 | 0 |
 | SI-SDR (dB) | higher | 5.00 [4.99, 5.01] | 12.00 [11.90, 12.10] | +7.00 [+6.90, +7.10] | 0.0005 | 0.00098 | 24 | 0 |
 
-Signature for the means and the baselines: kudio:5.2.0|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|n:24|ci:kind=bootstrap_ci,method=bca,confidence=0.95,n_resamples=10000,seed=0,groups=12
-Signature for the differences: kudio:5.2.0|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|n:24|ci:kind=paired_ci,method=bca,confidence=0.95,n_resamples=10000,seed=0,groups=12
+Signature for the means and the baselines: kudio:5.3.0|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|n:24|ci:kind=bootstrap_ci,method=bca,confidence=0.95,n_resamples=10000,seed=0,groups=12
+Signature for the differences: kudio:5.3.0|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|n:24|ci:kind=paired_ci,method=bca,confidence=0.95,n_resamples=10000,seed=0,groups=12
 References: kudio, taal2011stoi, leroux2019sdr, luo2019convtasnet
 wrote 24 row(s) to scores.csv
 ```

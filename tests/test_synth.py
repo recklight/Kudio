@@ -862,6 +862,130 @@ def test_a_file_does_not_depend_on_what_was_written_before_it(tmp_path):
         assert np.array_equal(first[name], again[name])
 
 
+@pytest.fixture
+def two_rates(tmp_path):
+    """Four clean files at two rates and three noises of 1.0, 0.5 and 0.2 s, so that each
+    noise is asked for at two rates and the last is looped."""
+    rng = np.random.default_rng(5)
+    for folder, rates, seconds in (("c", (16000, 16000, 8000, 8000), (0.3, 0.4, 0.3, 0.4)),
+                                   ("n", (16000, 8000, 16000), (1.0, 0.5, 0.2))):
+        (tmp_path / folder).mkdir()
+        for k, (sr, long) in enumerate(zip(rates, seconds)):
+            kudio.save_wave(tmp_path / folder / f"{folder}{k}.wav",
+                            0.1 * rng.standard_normal(int(sr * long)), sr)
+    return tmp_path / "c", tmp_path / "n"
+
+
+def _one_by_one(syx, again, **kwargs):
+    """The bytes of the files *syx* wrote, and of each written again on its own."""
+    made = {out: out.read_bytes() for out, *_ in syx.synWavesList}
+    seeds = Synthesizer._seeds(syx.synWavesList, syx.seed, syx.noisyDir)
+    for out, *rest in syx.synWavesList:
+        to = again / out.name
+        Synthesizer.syn_waves((to, *rest), False, syx.target_sr, seeds={to: seeds[out]},
+                              **{k: {to: v[out]} for k, v in kwargs.items()})
+    return made, {out: (again / out.name).read_bytes() for out in made}
+
+
+@pytest.mark.parametrize("keep, noises_read", [(256 * 2 ** 20, 6), (100000, 9), (0, 12)],
+                         ids=["all of them", "some of them", "only the last"])
+def test_an_input_is_not_read_again_for_every_output(two_rates, tmp_path, monkeypatch, keep,
+                                                     noises_read):
+    """Twelve pairs at two SNRs, the clean files one after the other. The noises take 64, 32
+    and 13 kB at 16 kHz and half that at 8. One that finds no room is read again once
+    another has been: with 100 kB the third at 16 kHz is not, and all three at 8 kHz are.
+    Either way the files are those written one by one, which keeps nothing."""
+    from kudio.core import synth
+    load, read = synth._load, []
+    monkeypatch.setattr(synth, "_load", lambda path, sr, what: read.append(what) or
+                        load(path, sr, what))
+    monkeypatch.setattr(synth, "_KEEP", keep)
+    syx = Synthesizer(*two_rates, out_path=str(tmp_path / "o"), snr_ratio=(0, 5), rt60=0.2,
+                      channel='telephone')
+    assert len(syx.syn(mode="inc", seed=4)) == 24
+    assert read.count("clean") == 4 and read.count("noise") == noises_read
+    assert synth._INPUTS.get() is None
+    made, again = _one_by_one(syx, tmp_path / "again", rooms=syx.rooms, channels=syx.channels)
+    assert made == again
+    assert len(read) == 4 + noises_read + 48
+
+
+@pytest.mark.parametrize("keep", [256 * 2 ** 20, 8 * 100000, 0])
+def test_what_a_pool_keeps_changes_no_file(two_rates, tmp_path, monkeypatch, keep):
+    from kudio.core import synth
+    monkeypatch.setattr(synth, "_KEEP", keep)           # an eighth of it goes to each process
+    syx = Synthesizer(*two_rates, out_path=str(tmp_path / "o"), snr_ratio=range(17))
+    assert len(syx.syn(mode="inc", seed=4, is_pool=True)) == 204 > synth._POOL_FROM
+    made, again = _one_by_one(syx, tmp_path / "again")
+    assert made == again
+
+
+def test_a_process_of_the_pool_keeps_what_it_reads_from_one_output_to_the_next(two_rates,
+                                                                              monkeypatch):
+    import contextvars
+    from kudio.core import synth
+    load, read = synth._load, []
+    monkeypatch.setattr(synth, "_load", lambda *a: read.append(a) or load(*a))
+    noise = str(two_rates[1] / "n0.wav")
+
+    def write(num):
+        return synth._INPUTS.get().load(noise, 16000, "noise")[0].size + num
+
+    def process():
+        return [synth._in_worker(2 ** 20, write, num) for num in range(3)]
+
+    assert contextvars.copy_context().run(process) == [16000, 16001, 16002]
+    assert len(read) == 1 and synth._INPUTS.get() is None
+
+
+def test_the_processes_of_a_pool_share_out_what_is_kept(two_rates, tmp_path, monkeypatch):
+    """256 MB is for the run, not for each of them."""
+    import contextlib
+    import contextvars
+    from kudio.core import synth
+    rooms = []
+
+    class Here:
+        """A pool of five whose work is done on the spot."""
+        n = 5
+
+        def answer(self):
+            pass
+
+        def imap(self, fn, items, chunk):
+            done = [fn(item) for item in items]
+            rooms.append((synth._INPUTS.get().room, sum(
+                y.nbytes for y, _ in synth._INPUTS.get().kept.values())))
+            return done
+
+    monkeypatch.setattr(synth, "Workers", lambda *a: contextlib.nullcontext(Here()))
+    syx = Synthesizer(*two_rates, out_path=str(tmp_path / "o"), snr_ratio=range(17))
+    contextvars.copy_context().run(syx.syn, mode="inc", seed=4, is_pool=True)
+    (left, kept), = rooms
+    assert kept > 0 and left + kept == synth._KEEP // 5
+
+
+def test_a_run_that_fails_keeps_nothing(two_rates, tmp_path, monkeypatch):
+    """Not even while the error is held on to, whose traceback holds on to the run."""
+    from kudio.core import synth
+    runs = []
+
+    class Inputs(synth._Inputs):
+        def __init__(self, room):
+            super().__init__(room)
+            runs.append(self)
+
+    monkeypatch.setattr(synth, "_Inputs", Inputs)
+    kudio.save_wave(two_rates[1] / "n9.wav", np.zeros(8000), 16000)
+    syx = Synthesizer(*two_rates, out_path=str(tmp_path / "o"), snr_ratio=0)
+    with pytest.raises(kudio.SynthesisError, match="no variation"):
+        syx.syn(mode="inc", seed=0)
+    inputs, = runs
+    assert inputs.room < synth._KEEP                    # it had kept the noises before that one
+    assert inputs.kept == {} == inputs.last
+    assert synth._INPUTS.get() is None
+
+
 def test_syn_leaves_the_callers_rng_alone(clean_noise_dirs, tmp_path):
     clean, noise = clean_noise_dirs
     np.random.seed(2024)

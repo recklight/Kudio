@@ -124,7 +124,8 @@ jobs:
     # [audio] is sounddevice, which needs the system's PortAudio and finds no
     # sound card here: it imports, lists nothing, and the device code runs
     # against that. Left out: [pesq], which ships no wheel and wants a C
-    # compiler, so that one failed source build cannot take the rest with it.
+    # compiler, so that one failed source build cannot take the rest with it;
+    # it has the job after this one.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -141,6 +142,27 @@ jobs:
           pip install -e .[dev,eval,dnsmos,viz,check,audio]
       - name: Run tests
         run: pytest -q
+
+  pesq:
+    # What of kudio changes with pesq installed: score() and score_dataset()
+    # then take PESQ along by default, and give the composite measures where
+    # they are asked for. On every other leg the tests that ask for a PESQ
+    # score skip.
+    runs-on: ubuntu-latest
+    env:
+      # with no pesq the run stops, rather than skip what it is here for
+      KUDIO_REQUIRE_PESQ: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Install with pesq, built from source
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .[dev,pesq]
+      - name: Run the tests of score(), score_dataset() and what they report
+        run: pytest -rs tests/test_evaluator.py tests/test_quality.py tests/test_pesq_whole.py tests/test_score_dataset.py tests/test_signature.py
 
   compressed:
     # m4a, aac, webm and the rest of what soundfile does not read, against a
@@ -244,7 +266,7 @@ jobs:
 
   publish:
     # build sdist+wheel and upload to PyPI when a v* tag is pushed
-    needs: [test, oldest, librosa, backends, compressed, fast]
+    needs: [test, oldest, librosa, backends, pesq, compressed, fast]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment: pypi

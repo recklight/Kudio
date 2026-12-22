@@ -321,7 +321,10 @@ signals in 20 bands, at 8 and 16 kHz only. CSII, the coherence SII,[^ka05]
 measures the coherent share in critical bands up to 3.7 kHz over the reference's
 loud, middle and quiet frames (`csii_high`, `csii_mid`, `csii_low` in `score`).
 Neither hears level, both need the pair lined up, short clips read high, and a
-DC offset on the reference credits a silent output.
+DC offset on the reference credits a silent output. `ncm` runs on up to four
+threads ([`KUDIO_THREADS`](../getting-started.md#kudio_threads)). Over many long
+files of different lengths its memory keeps growing under scipy 1.10.1, which
+holds on to what it worked out for a length; under 1.18.1 it does not.
 
 [`siib`][kudio.core.siib.siib] and [`siib_gauss`][kudio.core.siib.siib_gauss]
 score the information clean speech and output share, in bits per
@@ -484,8 +487,8 @@ print(kudio.parse_signature(text)["lsd"])
 
 ```text
 kudio.csii high higher (0.0, 1.0) validation.md#ncm-and-csii
-kudio:5.2.0|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|lsd:n_fft=512,hop_length=256,scale=ln,match_gain=yes,eps=1e-08
-kudio:5.2.0|eer:method=linear|min_dcf:p_target=0.01,c_miss=1.0,c_fa=1.0|n:4874
+kudio:5.3.0|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|lsd:n_fft=512,hop_length=256,scale=ln,match_gain=yes,eps=1e-08
+kudio:5.3.0|eer:method=linear|min_dcf:p_target=0.01,c_miss=1.0,c_fa=1.0|n:4874
 {'n_fft': '512', 'hop_length': '256', 'scale': 'ln', 'match_gain': 'yes', 'eps': '1e-08'}
 ```
 

@@ -122,8 +122,9 @@ but the length limit, which goes with the work. Each worker gets an equal
 share of the CPU's threads for BLAS (``OPENBLAS_NUM_THREADS``,
 ``OMP_NUM_THREADS`` and ``MKL_NUM_THREADS``, unless they are set already).
 Without that share, four workers on a 20-thread CPU each start 20: SDR of
-24 files of 2.45 s then took 95 s, against 2.6 s in one process and 1.9 s
-with four workers of 5 threads. The rows come back in the order of
+24 files of 2.45 s then took over 20 s, against 1.4 s with four workers of
+5 threads. One process took 1.5 s, about as long as the four: with so little to
+work out, starting them costs what they save. The rows come back in the order of
 the items. For a given number of BLAS threads they hold the same numbers as
 one process, to the last bit; across thread counts the dot products of
 SI-SDR and SDR can differ by about 1e-14. No metric draws a random number,
@@ -133,16 +134,14 @@ passes *jobs* above 1 needs the
 """
 from __future__ import annotations
 
-import contextlib
 import csv
 import importlib
 import json
 import math
 import numbers
-import os
 import re
 from pathlib import Path, PurePath
-from typing import (Any, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional,
+from typing import (Any, Dict, Iterable, List, Mapping, NamedTuple, Optional,
                     Sequence, Tuple, Union)
 
 import numpy as np
@@ -178,9 +177,6 @@ _NAMED = 5
 
 #: the three numbers of :func:`kudio.dnsmos`, each a column
 _DNSMOS_PARTS = ('sig', 'bak', 'ovrl')
-
-#: the environment variables that set a BLAS library's threads
-_THREADS = ('OPENBLAS_NUM_THREADS', 'OMP_NUM_THREADS', 'MKL_NUM_THREADS')
 
 #: the three intervals of a column, as the summary words them
 _ROLES = (('mean', 'means'), ('baseline', 'baselines'), ('difference', 'differences'))
@@ -1498,6 +1494,9 @@ def _score_dataset(deg, reference, baseline, metrics, sr, pesq_mode, pesq_scale,
     else:
         names = asked
     _installed(names)
+    if 'srmr' in names or 'ncm' in names:
+        from kudio._threads import told
+        told()                      # a number that is none would fail every item the same way
 
     models: Dict[str, str] = {}
     if 'dnsmos' in names or 'dnsmos_p808' in names:
@@ -1564,26 +1563,6 @@ def _score_dataset(deg, reference, baseline, metrics, sr, pesq_mode, pesq_scale,
                         confidence=float(confidence), pesq_label=pesq_label)
 
 
-@contextlib.contextmanager
-def _worker_threads(workers: int) -> Iterator[str]:
-    """The environment a spawned worker starts its BLAS from: an equal share
-    of the CPU's threads for each worker, unless the variables are set
-    already; put back as it was afterwards. Yields the share."""
-    share = str(max(1, (os.cpu_count() or 1) // workers))
-    saved = {name: os.environ.get(name) for name in _THREADS}
-    for name in _THREADS:
-        if saved[name] is None:
-            os.environ[name] = share
-    try:
-        yield share
-    finally:
-        for name, value in saved.items():
-            if value is None:
-                os.environ.pop(name, None)
-            else:
-                os.environ[name] = value
-
-
 def _run(tasks: List[Tuple[Any, ...]], workers: int) -> List[Dict[str, Any]]:
     """Every task's result, in the order of the tasks."""
     from kudio._progress import tqdm
@@ -1591,10 +1570,7 @@ def _run(tasks: List[Tuple[Any, ...]], workers: int) -> List[Dict[str, Any]]:
     if workers > 1:
         from kudio._workers import Workers
         chunk = max(1, min(16, len(tasks) // (workers * 4)))
-        # the workers read the variables as they import numpy, which they do
-        # as the pool starts them
-        with _worker_threads(workers), \
-                Workers(workers, 'score_dataset', method='spawn') as pool:
+        with Workers(workers, 'score_dataset', method='spawn', share=True) as pool:
             return list(tqdm(pool.imap(_score_item, tasks, chunk),
                              total=len(tasks), desc=desc))
     return [_score_item(task) for task in tqdm(tasks, desc=desc)]

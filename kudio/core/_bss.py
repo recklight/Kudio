@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
 """BSS Eval's decomposition of separated sources [VGF06], as mir_eval 0.8.2's
-``bss_eval_sources`` computes it, step for step and call for call, so that the
-numbers are mir_eval's to the bit: the least-squares projection through
-``scipy.fftpack``, the Toeplitz Gram matrix, ``np.linalg.solve`` and, where
-that matrix is singular, ``lstsq``, then ``fftconvolve``. Filters of 512 taps,
-as mir_eval's.
+``bss_eval_sources`` computes it, step for step, so that the numbers are
+mir_eval's to the bit: the least-squares projection through ``scipy.fftpack``,
+the Toeplitz Gram matrix, ``np.linalg.solve`` and, where that matrix is
+singular, ``lstsq``, then ``fftconvolve``. Filters of 512 taps, as mir_eval's.
+A projection mir_eval works out more than once is worked out once.
 
 [VGF06] E. Vincent, R. Gribonval and C. Fevotte, "Performance measurement in
 blind audio source separation", IEEE Trans. Audio, Speech, Lang. Process.
@@ -88,8 +88,9 @@ def bss_eval_sources(refs: np.ndarray, ests: np.ndarray, compute_permutation: bo
         sir = np.empty((nsrc, nsrc))
         sar = np.empty((nsrc, nsrc))
         for jest in range(nsrc):
+            onto_all = _project(refs, ests[jest], FLEN)
             for jtrue in range(nsrc):
-                parts = _decompose(refs, ests[jest], jtrue, FLEN)
+                parts = _decompose(refs, ests[jest], onto_all, jtrue, FLEN)
                 sdr[jest, jtrue], sir[jest, jtrue], sar[jest, jtrue] = _criteria(*parts)
         perms = list(itertools.permutations(list(range(nsrc))))
         mean_sir = np.empty(len(perms))
@@ -103,17 +104,23 @@ def bss_eval_sources(refs: np.ndarray, ests: np.ndarray, compute_permutation: bo
     sir = np.empty(nsrc)
     sar = np.empty(nsrc)
     for j in range(nsrc):
-        sdr[j], sir[j], sar[j] = _criteria(*_decompose(refs, ests[j], j, FLEN))
+        # the mixture is handed in as the estimate of every source
+        if j == 0 or not np.array_equal(ests[j], ests[j - 1]):
+            onto_all = _project(refs, ests[j], FLEN)
+        sdr[j], sir[j], sar[j] = _criteria(*_decompose(refs, ests[j], onto_all, j, FLEN))
     return sdr, sir, sar, np.arange(nsrc)
 
 
-def _decompose(refs: np.ndarray, est: np.ndarray, j: int, flen: int):
+def _decompose(refs: np.ndarray, est: np.ndarray, onto_all: np.ndarray, j: int, flen: int):
     """The target (reference *j*), its filtering distortion, the interference of
-    the other references, and the artifacts that are left."""
+    the other references, and the artifacts that are left. *onto_all* is *est*
+    projected onto all of *refs*: the same for every *j*, and where there is one
+    reference, the projection onto that one too."""
     nsampl = est.size
     s_true = np.hstack((refs[j], np.zeros(flen - 1)))
-    e_spat = _project(refs[j, np.newaxis, :], est, flen) - s_true
-    e_interf = _project(refs, est, flen) - s_true - e_spat
+    onto_j = onto_all if len(refs) == 1 else _project(refs[j, np.newaxis, :], est, flen)
+    e_spat = onto_j - s_true
+    e_interf = onto_all - s_true - e_spat
     e_artif = -s_true - e_spat - e_interf
     e_artif[:nsampl] += est
     return s_true, e_spat, e_interf, e_artif

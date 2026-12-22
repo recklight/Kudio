@@ -372,9 +372,9 @@ import instead of letting the tests skip.
 
 `sdr` in `score`, [`bss_eval`][kudio.core.separation.bss_eval] and
 [`sdr_improvement`][kudio.core.separation.sdr_improvement] run BSS Eval[^bss]
-as mir_eval[^mireval] 0.8.2's `bss_eval_sources` runs it, step for step and call
-for call, so the numbers are mir_eval's to the bit and mir_eval is not needed.
-mir_eval is under the MIT licence, whose notice is at the head of
+as mir_eval[^mireval] 0.8.2's `bss_eval_sources` runs it, step for step, except that
+a projection mir_eval repeats is made once. The numbers are mir_eval's to the bit,
+and mir_eval is not needed. It is under the MIT licence, whose notice is at the head of
 `kudio/core/_bss.py`, and I thank its authors. Where the references make the
 normal equations singular, two references of two samples, one twice the other,
 for instance, mir_eval 0.8.2 goes on by least squares; with numpy 2.5 the name

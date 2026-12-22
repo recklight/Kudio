@@ -215,6 +215,42 @@ def test_singular_normal_equations_are_solved_by_least_squares():
     assert all(np.isfinite(v) for v in score.sdr)
 
 
+@pytest.mark.parametrize("mixed", [False, True], ids=["", "with the mixture"])
+@pytest.mark.parametrize("permutation", [None, (0, 1, 2)])
+@pytest.mark.parametrize("k", [1, 3])
+def test_bss_eval_projects_each_estimate_onto_all_the_sources_once(monkeypatch, k, permutation,
+                                                                   mixed):
+    """That projection is the same for every source an estimate is held against, as the
+    mixture is against each, and with one source it is the projection onto that one. The
+    numbers are those of both projections made anew each time."""
+    from kudio.core import _bss
+    refs = _sources(k, n=SR // 2)
+    ests = _separated(refs)
+    mixture = refs.sum(axis=0) if mixed else None
+    permutation = permutation and permutation[:k]
+    project, onto = _bss._project, []
+
+    def counted(refs, est, flen):
+        onto.append(len(refs))
+        return project(refs, est, flen)
+
+    def anew(refs, est, onto_all, j, flen):
+        s_true = np.hstack((refs[j], np.zeros(flen - 1)))
+        e_spat = project(refs[j:j + 1], est, flen) - s_true
+        e_interf = project(refs, est, flen) - s_true - e_spat
+        e_artif = -s_true - e_spat - e_interf
+        e_artif[:est.size] += est
+        return s_true, e_spat, e_interf, e_artif
+
+    monkeypatch.setattr(_bss, "_project", counted)
+    got = bss_eval(refs, ests, mixture, permutation=permutation)
+    onto_one = (k if permutation else k * k) + k * mixed
+    assert sorted(onto) == ([1] * onto_one if k > 1 else []) + [k] * (k + mixed)
+    assert (got.sdri is not None) == mixed
+    monkeypatch.setattr(_bss, "_decompose", anew)
+    assert bss_eval(refs, ests, mixture, permutation=permutation) == got
+
+
 def test_one_source_has_no_interference():
     refs = _sources(1, n=SR)
     score = bss_eval(refs, _separated(refs))

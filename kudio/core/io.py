@@ -1616,6 +1616,31 @@ def _put_in_place(path: Path, container: str, write: Callable[[str], Any]) -> No
         raise
 
 
+def _not_put(path: PathLike, e: Exception) -> AudioIOError:
+    """*e*, which stopped *path* from being written, in the operating system's words
+    or libsndfile's, without the name of the temporary file."""
+    why = getattr(e, 'error_string', None) or getattr(e, 'strerror', None) or str(e)
+    return AudioIOError(f"Could not write audio file: {path} ({why or type(e).__name__})")
+
+
+def _moved(made: PathLike, path: Path) -> None:
+    """Put *made*, a finished WAV file, at *path* as :func:`save_wave` puts one there."""
+    def move(name: str) -> None:
+        # what is there already is no ordinary file, and is written as it is
+        if not os.path.exists(name):
+            with contextlib.suppress(OSError):      # another disk, reached through a link
+                _replace(str(made), name)
+                return
+        shutil.copyfile(made, name)
+
+    try:
+        _put_in_place(path, 'WAV', move)
+    except MemoryError:
+        raise
+    except Exception as e:
+        raise _not_put(path, e) from e
+
+
 def _put_by_name(target: str, write: Callable[[str], Any]) -> None:
     """Have *write* make *target* under its own name in a folder of its own
     beside it, then move what it made into place: the file holds its name,
@@ -1879,11 +1904,7 @@ def save_wave(path: PathLike, wave: np.ndarray, sr: int,
     except MemoryError:
         raise
     except Exception as e:
-        # the operating system's words and libsndfile's, without the name of
-        # the temporary file
-        why = getattr(e, 'error_string', None) or getattr(e, 'strerror', None) or str(e)
-        raise AudioIOError(f"Could not write audio file: {path} "
-                           f"({why or type(e).__name__})") from e
+        raise _not_put(path, e) from e
 
 
 def _read_through(fh, size: int):

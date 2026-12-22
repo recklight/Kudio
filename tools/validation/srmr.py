@@ -199,9 +199,10 @@ def periodic_hamming_windows(rate):
     return length, hop, np.hamming(length + 1)[:-1] ** 2
 
 
-def hilbert_padded_to_16(x):
-    """|analytic signal| with the FFT padded to a multiple of 16 samples and
-    the result cut back to len(x), as SRMRpy's hilbert does."""
+def hilbert_padded_to_16(sections, y):
+    """|analytic signal| of a channel with the FFT padded to a multiple of 16
+    samples and the result cut back to len(y), as SRMRpy's hilbert does."""
+    x = module._filter_channel(sections, y)
     n = len(x)
     size = -(-n // 16) * 16
     spectrum = np.fft.fft(x, size)

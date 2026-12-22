@@ -206,6 +206,15 @@ enhanced/day2/take1.wav: floor -34.4 -> -53.3 dBFS
 有檔案失敗時為假，`report=True` 時附上量到的底噪。方法和參數在第一個檔案之前就檢查一次。檔案以
 單聲道載入、寫成 16 位元 PCM；輸出檔名已被佔用時會換一個，除非 `overwrite=True`。
 
+`jobs=4` 同時處理四個檔案，一個行程一個。寫出的樣本逐位元相同，檔名、失敗清單、警告和它們的順序也都
+一樣，只有方法執行時才 import 的模組例外。它 import 時發的警告，每個 import 它的行程都會發，所以前一次
+呼叫發過了，這次還可能再發，在 `always` 下每個行程各發一次；有檔案在主行程重做時，這種模組在子行程發過的
+警告，在 `default` 下也可能說兩次。子行程大約 0.8 秒才做完第一個檔，所以適合長檔或檔案很多的時候：16 kHz、log-MMSE、四個行程，BLAS 的
+執行緒數照 numpy 的預設，200 個 10 秒的檔從 14.66 秒變 4.95 秒，是 2.96 倍；200 個 3 秒的檔從 5.45 秒變
+2.35 秒，是 2.32 倍。只有幾個檔時反而比較慢。用到 `jobs` 的腳本要有 `if __name__ == '__main__':`；拿 callable 當方法時
+它要能 pickle，模組最外層的函式可以，lambda 不行。子行程是照名字去 import 它，所以在筆記本或互動模式裡定義的
+函式要先搬進 `.py` 檔；用 `python -` 從標準輸入跑的程式不能用 `jobs`。
+
 ## 兩個固定配方 {#two-fixed-recipes}
 
 [`trad_enhance`][kudio.enhance.traditional.trad_enhance] 是取自 Loizou《Speech Enhancement:
@@ -270,7 +279,7 @@ CPython 3.14。`[fast]` 不裝的平台，例如 Mac，要用就 `pip install ku
 程式裡設的蓋過環境變數，`use_fast(None)` 把決定交回環境變數。`KUDIO_FAST` 收 `auto`、`off`、`0`（等於
 off）和 `require`，大小寫都可以，設成空字串或只有空白就當作沒設；其他的值，第一個讀到它的呼叫就丟
 `ValueError`，`1` 也一樣，因為它分不出是 auto 還是 require。kudio 自己開的子行程，`Synthesizer`、
-`load_waves`、`map_waves` 和 `score_dataset` 的 workers，也會拿到程式裡設的值。
+`load_waves`、`map_waves`、`score_dataset` 和 `enhance_folder` 的 workers，也會拿到程式裡設的值。
 
 `spectral_enhance`、`estimate_noise_psd`、`trad_enhance`、`wer`、`cer`、`word_errors`、`char_errors`、
 `min_cllr` 和 `f0` 每次呼叫都看一次模式；`StreamEnhancer` 只在建立和 `reset()` 時看，在那之前一直用
@@ -305,7 +314,7 @@ decision-directed 規則，`specsub`、`multiband`，`StreamEnhancer` 和 `trad_
 | [`spectral_enhance`][kudio.enhance.spectral.spectral_enhance] | 兩個聲道、NaN 或 inf、超過 3.4e38、float32（它計算用的型別）放不下的樣本、短於一個音框（`n_fft`，512）的片段；不認得的方法、估計方法或參數，並列出它認得的；超出範圍的參數；視窗重疊太少的跳距（[`FeatureError`][kudio.exceptions.FeatureError]） | |
 | [`compare_enhancers`][kudio.enhance.spectral.compare_enhancers] | 超過 3.4e38、float32 放不下的樣本；沒有任何一組收的關鍵字，以及 `noise=` 和 `noises=` 一起給，都在執行之前（`FeatureError`）；參考訊號和片段長度差太多，較長那段有一半以上量不到（`ValueError`） | |
 | [`StreamEnhancer`][kudio.enhance.streaming.StreamEnhancer] | 不在 [`STREAMABLE_METHODS`][kudio.enhance.streaming.STREAMABLE_METHODS] 裡的規則，並給出離線的呼叫方式；要整個檔案才算得出來的 `noise="quantile"`；兩個聲道、NaN 或 inf，或樣本超過 3.4e38、float32（它傳回的型別）放不下的區塊（`FeatureError`） | |
-| [`enhance_folder`][kudio.enhance.spectral.enhance_folder] | `dst` 和 `src` 是同一個資料夾（經連結通到也算）、`dst` 是檔案、上一層是檔案或是空的路徑（`ValueError`）；不認得的方法，在第一個檔案之前（`FeatureError`）；來源不存在、裡面沒有 `.wav` 檔，或給了空的路徑（`AudioIOError`） | 失敗的檔案記下來，其他檔案照做 |
+| [`enhance_folder`][kudio.enhance.spectral.enhance_folder] | `dst` 和 `src` 是同一個資料夾（經連結通到也算）、`dst` 是檔案、上一層是檔案或是空的路徑（`ValueError`）；不認得的方法、不是 1 以上整數的 `jobs`，或 `jobs` 大於 1 時不能 pickle 或子行程 import 不到的 callable，在寫出第一個檔案之前（`FeatureError`）；來源不存在、裡面沒有 `.wav` 檔，或給了空的路徑（`AudioIOError`）；`jobs` 的子行程中途死掉（`KudioError`） | 失敗的檔案記下來，其他檔案照做 |
 | [`trad_enhance`][kudio.enhance.traditional.trad_enhance]、[`wavelet_low_pass_filter`][kudio.enhance.traditional.wavelet_low_pass_filter] | NaN 或 inf；`trad_enhance` 還拒絕兩個聲道、短於一個 512 樣本音框的片段，以及超過 3.4e38、float32（它傳回的型別）放不下的樣本（`FeatureError`） | |
 
 ## 延伸閱讀 {#further-reading}

@@ -90,7 +90,8 @@ def use_fast(mode: Optional[str]) -> Optional[str]:
 
     This beats ``KUDIO_FAST``, and the worker processes kudio starts
     (:class:`~kudio.Synthesizer`, :func:`~kudio.load_waves`,
-    :func:`~kudio.map_waves`, :func:`~kudio.score_dataset`) are given it too.
+    :func:`~kudio.map_waves`, :func:`~kudio.score_dataset`,
+    :func:`~kudio.enhance_folder`) are given it too.
 
     :param mode: ``'auto'``, ``'off'``, ``'require'`` or None.
     :returns: what it was before, None if it was never given, so that

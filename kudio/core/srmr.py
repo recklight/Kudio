@@ -88,6 +88,7 @@ from typing import Optional, Tuple
 import numpy as np
 
 from kudio._numbers import flag, real
+from kudio._threads import spread
 from kudio.core._policy import faint, sample_rate, scored_nan, signal
 
 __all__ = ['srmr']
@@ -196,6 +197,27 @@ def srmr(y: np.ndarray, sr: int, *, fast: bool = False, norm: bool = False,
        passes the sixth band's edge at 35.7 Hz, and it is 8 once the 90%
        point reaches the channel near 700 Hz.
 
+    Steps 2 to 5 go over several channels at once, each on a thread, and the
+    score is the same to the bit on any number of them. It is four threads, or as
+    many as there are CPUs for the process where those are fewer, and fewer for a
+    long clip, so that the ones past the first take about 1 GB at the most: at
+    16 kHz four up to 144 s, three up to 217 s, two up to 434 s. In a process
+    multiprocessing started, as those of a pool are, it is one. ``KUDIO_THREADS`` in
+    the environment sets another number, which is taken whatever the length.
+    Processes started any other way, from several terminals, with ``subprocess`` or
+    by a job scheduler that ties none of them to CPUs of its own, take four each, and
+    ``KUDIO_THREADS=1`` keeps them to one, as in a pool. On an Intel Core i5-13600K,
+    four of them working out ``srmr`` and ``ncm`` at the same time finished 23 %
+    sooner on four threads each than on one with clips of 10 s, and 7 % later with
+    clips of 60 s; eight finished 12 % later with clips of 10 s.
+
+    At 90 s the call held 5 to 29 float64 arrays as long as the clip on one thread
+    and 17 to 71 on four, the most where the length has a large prime factor. For
+    ten minutes at 16 kHz that comes to 0.4 to 2.2 GB on one and 1.3 to 5.5 on four.
+    Over many long clips of different lengths the memory keeps growing under
+    scipy 1.10.1, which holds on to what it worked out for a length; under 1.18.1
+    it does not.
+
     :param y: mono speech, float or integer; integer audio is read on its
         type's full scale, though the score does not depend on the level.
     :param sr: 8000 or 16000. Resample anything else first, with
@@ -204,15 +226,15 @@ def srmr(y: np.ndarray, sr: int, *, fast: bool = False, norm: bool = False,
         filtering, as the toolbox's fast mode does: each channel's envelope is
         its filter's magnitude response applied to the magnitude spectrum of
         10 ms Hann windows every 2.5 ms (Ellis's gammatonegram, 2009), so the
-        envelopes come out at 400 Hz. About twenty times faster at 16 kHz,
-        and a different number: 5.941 against 6.117 on the toolbox's test
-        recording. The full measure takes the Hilbert transform of the
-        whole clip, 0.4 to 0.8 s per 10 s at 16 kHz on a desktop CPU; it is
-        slower when the clip's length after the cut has a large prime
-        factor. The modulation filters then run at 400 Hz, where the
-        bilinear transform narrows the 128 Hz band to 28 Hz between its -3 dB
-        points instead of 64; the toolbox's fast scores are computed that way
-        and so are these.
+        envelopes come out at 400 Hz. At 16 kHz about twenty times as fast as
+        the full measure on one thread, and a different number: 5.941 against
+        6.117 on the toolbox's test recording. The full measure takes the
+        Hilbert transform of the whole clip, 0.4 to 0.8 s per 10 s at 16 kHz on
+        one thread of a desktop CPU; it is slower when the clip's length after
+        the cut has a large prime factor. The fast one stays on one thread. Its
+        modulation filters run at 400 Hz, where the bilinear transform narrows
+        the 128 Hz band to 28 Hz between its -3 dB points instead of 64; the
+        toolbox's fast scores are computed that way and so are these.
     :param norm: the variant of Santos, Senoussaoui and Falk (2014), as
         SRMR.m computes it: every window's band energy is held between the
         peak of the channel-averaged energies and 30 dB below it before
@@ -446,17 +468,14 @@ def _modulation_energy(y: np.ndarray, sr: int, centres: np.ndarray,
     sos = _gammatone(sr)
     length, hop, weights = _modulation_windows(rate)
     filters = [_modulation_filter(cf, rate) for cf in centres]
-    envelopes = _spectral_envelopes(y, sr, sos) if fast else None
 
-    energy = []
-    for channel in range(_CHANNELS):
-        if fast:
-            envelope = envelopes[channel]
-        else:
-            envelope = _hilbert_envelope(_filter_channel(sos[channel], y))
-        energy.append([_framed_energy(lfilter(b, a, envelope), length, hop, weights)
-                       for b, a in filters])
-    return np.array(energy)
+    def bands(envelope):
+        return [_framed_energy(lfilter(b, a, envelope), length, hop, weights)
+                for b, a in filters]
+
+    if fast:            # most of its time is in the spectrum, which is one for all channels
+        return np.array([bands(envelope) for envelope in _spectral_envelopes(y, sr, sos)])
+    return np.array(spread(lambda sections: bands(_hilbert_envelope(sections, y)), sos, len(y)))
 
 
 def _filter_channel(sections: np.ndarray, y: np.ndarray) -> np.ndarray:
@@ -464,14 +483,17 @@ def _filter_channel(sections: np.ndarray, y: np.ndarray) -> np.ndarray:
     return sosfilt(sections, y)
 
 
-def _hilbert_envelope(x: np.ndarray) -> np.ndarray:
-    """``abs(hilbert(x))`` over the whole of *x*, with an FFT as long as *x*
-    and no longer, which is what MATLAB's ``hilbert`` does."""
+def _hilbert_envelope(sections: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """``abs(hilbert(x))`` over the whole of a channel *x*, what *sections* make
+    of *y*, with an FFT as long as *x* and no longer, which is what MATLAB's
+    ``hilbert`` does."""
     from scipy.fft import ifft, rfft
 
+    x = _filter_channel(sections, y)
     n = len(x)
     spectrum = np.zeros(n, dtype=complex)
     spectrum[:n // 2 + 1] = rfft(x)
+    del x                               # every thread would keep one through its ifft
     spectrum[1:(n + 1) // 2] *= 2.0     # the bins strictly between 0 and n / 2
     return np.abs(ifft(spectrum, overwrite_x=True))
 

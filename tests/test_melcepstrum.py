@@ -56,6 +56,47 @@ def test_digital_silence_is_analysed_on_the_periodogram_floor():
         3.2028193092000086, abs=1e-10)
 
 
+def _with_silence(y, seed):
+    """*y* with a fifth of it digital silence, somewhere."""
+    y, n = y.copy(), y.size // 5
+    start = np.random.default_rng(seed).integers(0, y.size - n)
+    y[start:start + n] = 0
+    return y
+
+
+def _gated(y, sr):
+    """*y* with every 20 ms under a fifth of its peak put to zero, as a noise gate does."""
+    frames = y[:y.size - y.size % (sr // 50)].reshape(-1, sr // 50)
+    frames = frames * (np.abs(frames).max(axis=1, keepdims=True) >= 0.2 * np.abs(y).max())
+    return np.r_[frames.ravel(), y[frames.size:]]
+
+
+@pytest.mark.parametrize("seed", [0, 1])
+@pytest.mark.parametrize("sr", [8000, 16000, 48000])
+def test_the_size_of_a_block_moves_a_score_by_its_last_digits_at_most(monkeypatch, sr, seed):
+    """The matrix products of 32 frames and of 2048 are rounded differently. Frames of
+    digital silence are all one frame, so many warping paths cost the same and the
+    rounding picks one; the score is a mean along the path, so another one would show."""
+    rng = np.random.default_rng(seed)
+    n = int(min(sr, 16000) * rng.uniform(1.0, 1.6))    # the last block is of any size
+    clean = make_speech(sr, 6.0, seed=seed).astype(np.float64)[sr:sr + n]
+    noisy = clean + 0.05 * rng.standard_normal(n)
+    pad = np.zeros(sr // 4)
+    pairs = {"noisy": (clean, noisy),
+             "all but the same": (clean, clean + 1e-9 * rng.standard_normal(n)),
+             "silence in deg": (clean, _with_silence(noisy, seed)),
+             "silence in ref": (_with_silence(clean, seed), noisy),
+             "silence in both": (_with_silence(clean, seed), _with_silence(noisy, seed + 9)),
+             "deg gated": (clean, _gated(noisy, sr)),
+             "both gated": (_gated(clean, sr), _gated(noisy, sr)),
+             "silence around both": (np.r_[pad, clean, pad], np.r_[pad, noisy, pad])}
+    assert module._BLOCK == 32
+    scores = {name: mcd(*pair, sr) for name, pair in pairs.items()}
+    monkeypatch.setattr(module, "_BLOCK", 2048)
+    for name, pair in pairs.items():
+        assert scores[name] == pytest.approx(mcd(*pair, sr), rel=1e-12, abs=1e-12), name
+
+
 def test_a_copy_scores_zero_and_a_scaled_copy_zero_after_the_gain_match():
     clean, _ = _pair(16000)
     assert mcd(clean, clean, 16000) == pytest.approx(0.0, abs=1e-9)
