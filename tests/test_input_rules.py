@@ -21,6 +21,7 @@ import soundfile as sf
 
 import kudio
 from kudio import cli
+from kudio.core.inspection import find_gaps, seam_ratio
 from kudio.core.stream import wave_encode
 
 SR = 16000
@@ -236,6 +237,9 @@ MONO = {
     'find_delay(deg)': lambda y: vars(kudio.find_delay(Y, y, SR)),
     'align(ref)': lambda y: kudio.align(y, Y[100:], SR),
     'align(deg)': lambda y: kudio.align(Y, y, SR),
+    'find_gaps': lambda y: find_gaps(y, SR).step,
+    'seam_ratio(previous)': lambda y: seam_ratio(y, Y),
+    'seam_ratio(following)': lambda y: seam_ratio(Y, y),
     'mu_law': kudio.mu_law,
     'a_law': kudio.a_law,
     'bit_depth': kudio.bit_depth,
@@ -319,6 +323,8 @@ ELSEWHERE = {
     # interleaved channels, blocks handed on, the caller's own function
     'AudioBuffer.add', 'AudioDataManager.add_new_file', 'AudioDataManager.add_wave',
     'CustomEnhancer.__call__', 'wave_encode', 'wave_separate',
+    # a list of clips, or of files
+    'find_repeats',
     # returns what is wrong
     'play_audio',
 }
