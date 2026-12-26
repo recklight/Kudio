@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """find_repeats: passages that are in the clips twice, sample for sample."""
+import contextlib
 import gc
 import io
 import tracemalloc
@@ -678,6 +679,31 @@ def test_many_rates_take_the_memory_of_one(tmp_path):
     kudio.save_wave(paths[-1], _noise(2 * SR, seed=0), SR + 3)
     (repeat,) = find_repeats(paths)
     assert (repeat.first, repeat.second, repeat.duration) == (3, 10, 2 * SR / (SR + 3))
+
+
+@pytest.mark.parametrize("name", ["a.wav", "a.flac"])
+def test_many_channels_take_the_memory_of_a_few(tmp_path, monkeypatch, name):
+    """A block of 64 of them would be 256 MB, and what is compared is their average."""
+    monkeypatch.setattr(repeats, '_BLOCK', 1 << 16)
+    y = np.stack([_noise(20 * SR, seed=k) for k in range(8)], axis=1)
+    y[12 * SR:15 * SR] = y[2 * SR:5 * SR]
+    path = tmp_path / name
+    kudio.save_wave(path, y, SR)
+    clip = repeats._opened([path], 0, None)
+    with contextlib.closing(clip):
+        whole = clip.read(0, clip.frames)
+        assert np.array_equal(whole, kudio.file_load(path)[0])
+        assert np.array_equal(clip.read(777, 100000), whole[777:100000])
+        assert len(clip.read(clip.frames - 5, clip.frames + 5)) == 5
+        # a passage is followed back to the first sample, and then there are none to compare
+        assert len(clip.read(0, 0)) == 0
+        asked, read = [], soundfile.SoundFile.read
+        monkeypatch.setattr(soundfile.SoundFile, "read", lambda self, frames=-1, *args, **kwargs:
+                            asked.append(frames) or read(self, frames, *args, **kwargs))
+        clip.read(0, 1 << 16)
+        assert asked == [1 << 13] * 8
+    (repeat,) = find_repeats([path])
+    assert (repeat.first_start, repeat.second_start, repeat.duration) == (2, 12, 3)
 
 
 def test_a_higher_rate_after_a_lower_one(tmp_path, monkeypatch):

@@ -34,9 +34,9 @@ _HASHED = 64
 #: the least samples a passage may be asked for. One hash is kept every *least* - 63 of them,
 #: so what is kept grows fast under this
 _SHORTEST = 128
-#: and the most. It takes 200 bytes for each of them, and a header with a wrong rate makes half
-#: a second any number of samples. This is 175 s at 48 kHz
-_LONGEST = 1 << 23
+#: and the most. In a long file it takes some 450 bytes for each of them, and a header with a
+#: wrong rate makes half a second any number of samples. This is 43 s at 48 kHz, and 0.9 GB
+_LONGEST = 1 << 21
 #: so many places are kept of the same 64 samples, the earliest ones
 _MOST = 16
 #: a passage has to change from one sample to the next this often. In a recording whose noise
@@ -95,10 +95,14 @@ class _OnDisk:
 
     def read(self, start: int, stop: int) -> np.ndarray:
         try:
-            if start >= self.frames:
+            stop = min(stop, self.frames)
+            if start >= stop:
                 return np.zeros(0, np.float32)
             self.fh.seek(start)
-            return _mono(self.fh.read(stop - start, dtype='float32'))
+            step, parts = max(1, _BLOCK // self.fh.channels), []
+            for at in range(start, stop, step):
+                parts.append(_mono(self.fh.read(min(step, stop - at), dtype='float32')))
+            return parts[0] if len(parts) == 1 else np.concatenate(parts)
         except MemoryError:
             raise
         except Exception as e:
@@ -136,7 +140,7 @@ def _opened(clips: Sequence, i: int, sr: Optional[float]) -> Union[_InMemory, _O
         source.go(0)
         parts = []
         while not parts or len(parts[-1]):
-            parts.append(_mono(source.after(source.room(0), _BLOCK)))
+            parts.append(_mono(source.after(source.room(0), max(1, _BLOCK // source.channels))))
         source.warn_last()
         return _InMemory(np.concatenate(parts), source.rate)
 
@@ -443,7 +447,7 @@ def find_repeats(clips: Sequence[Union[np.ndarray, PathLike]], sr: Optional[int]
         paths. For the files of a folder, sort them into the order they were recorded in.
     :param sr: the rate of the arrays, in Hz. A file has its own.
     :param min_seconds: the shortest passage to tell, 128 samples or more. The memory grows with
-        it: at 48 kHz it is 110 MB for 0.5 s, 220 MB for 10 s and 470 MB for 30 s. What is
+        it: at 48 kHz it is 120 MB for 0.5 s, 240 MB for 10 s and 660 MB for 30 s. What is
         kept of the clips grows as it gets shorter: 4 MB an hour at 48 kHz for 0.5 s, 190 MB
         for 0.01 s. A short one is slow on a recording whose noise stays under one 16-bit
         step: two minutes of that at 16 kHz took 19 s with 0.02 s.
@@ -454,7 +458,7 @@ def find_repeats(clips: Sequence[Union[np.ndarray, PathLike]], sr: Optional[int]
     :returns: a list of :class:`Repeat`, by the clip that repeats and the place in it.
     :raises FeatureError: for *clips* that are not one list of arrays or of paths, arrays
         without *sr*, paths with it, samples that are not finite, and a *min_seconds* under 128
-        samples or over 8,388,608 of them, 175 s at 48 kHz.
+        samples or over 2,097,152 of them, 43 s at 48 kHz.
     :raises AudioIOError: for a file that is not there or cannot be read. It says which.
     """
     if not isinstance(clips, (list, tuple)):
