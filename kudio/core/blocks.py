@@ -66,12 +66,7 @@ def file_blocks(path: PathLike, *, seconds: float = 60.0, margin: float = 0.0,
     25066 14934 1600 0
 
     The ``own`` samples of the blocks, joined, are what ``file_load(path, mono=False)`` gives,
-    sample for sample, in every format it reads. The exception is an MP3 that does not say how
-    many frames it has, or gives too few, as two files joined into one do. libsndfile then
-    stops where it takes the end to be, 13.7 s into a file of 30 s; here such a file is read
-    to its end. And where the header gives 0 frames, as ffmpeg leaves it when it is stopped,
-    ``file_load`` also begins with what the encoder put before the sound, 529 samples of it or
-    more. A place found here is then that much later in what ``file_load`` gives.
+    sample for sample, in every format it reads.
 
     A block takes *seconds* x rate x channels x 4 bytes: 23 MB for a minute of stereo at
     48 kHz, 737 MB for 64 channels, and with so many it is for you to ask for shorter ones.

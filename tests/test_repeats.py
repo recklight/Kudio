@@ -409,7 +409,7 @@ def test_a_file_in_packets_is_told_to_its_last_sample(tmp_path, monkeypatch, nam
 
 
 def test_an_mp3_is_read_past_the_length_in_its_header(tmp_path):
-    """Two takes in one file, with the header of the first: file_load stops there."""
+    """Two takes in one file, with the header of the first: libsndfile stops there."""
     data = b''
     for seed in (1, 2):
         take = io.BytesIO()
@@ -418,7 +418,7 @@ def test_an_mp3_is_read_past_the_length_in_its_header(tmp_path):
     paths = [tmp_path / "a.mp3", tmp_path / "b.mp3"]
     for path in paths:
         path.write_bytes(data)
-    assert len(kudio.file_load(paths[0])[0]) == 3 * SR
+    assert soundfile.info(str(paths[0])).frames == 3 * SR
     found, = find_repeats(paths)
     assert (found.first, found.second) == (0, 1)
     assert found.first_start == found.second_start < 0.1 and 5.9 < found.duration < 6.3
