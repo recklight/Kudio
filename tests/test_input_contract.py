@@ -713,8 +713,10 @@ def test_one_place_reads_audio():
     where = {'io.py': "every reader", 'synth.py': "a header, to know whether it is seekable",
              'dataset_score.py': "headers, for the rates",
              # io.py cannot read a part of a file yet. Once it can, this one comes off the list
-             'repeats.py': "parts of a file, to compare them again"}
+             'repeats.py': "parts of a file, to compare them again",
+             'blocks.py': "a file a block at a time, after the same checks as io.py"}
     found = sorted({p.name for p in KUDIO.rglob("*.py")
-                    if re.search(r"\bsf\.(read|info|SoundFile|blocks)\(|soundfile\.read\(",
+                    if re.search(r"\bsf\.(read|info|SoundFile|blocks)\(|\(sf\.SoundFile\)|"
+                                 r"soundfile\.read\(",
                                  p.read_text(encoding="utf-8"))})
     assert [name for name in found if name not in where] == []

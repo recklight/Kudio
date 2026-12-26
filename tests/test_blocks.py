@@ -5,6 +5,7 @@ import importlib.util
 import io
 import os
 import queue
+import re
 import shutil
 import struct
 import subprocess
@@ -94,6 +95,13 @@ def _no_length(sr=SR, channels=1, kbits=14):
     return b''.join([_silent(frames[0], kbits)] + frames)
 
 
+def _mp2(n):
+    """*n* silent frames of MPEG Layer II at 44.1 kHz and 128 kbit/s. All but the first are a
+    byte longer, which is how 417.96 bytes a frame come out."""
+    head = bytes((0xFF, 0xFD, 0x80, 0xC0)), bytes((0xFF, 0xFD, 0x82, 0xC0))
+    return head[0] + bytes(413) + (head[1] + bytes(414)) * (n - 1)
+
+
 def _tagged(frames, n):
     """Those frames, with the first one saying that there are *n*."""
     at = max(frames[0].find(b'Xing'), frames[0].find(b'Info')) + 8
@@ -129,7 +137,15 @@ KINDS = {
     'id3.mp3': lambda: ID3 + _mp3(),
     'guessed too long.mp3': lambda: _no_length(kbits=1),
     'cut.mp3': lambda: _mp3()[:12000],
+    'a.mp2': lambda: _mp2(383),
+    # libsndfile takes 2048 numbers at a time, and does not give what is left of these two
+    'a.sds': lambda: _bytes('SDS', 'PCM_16', _sound(39 * 2048 + 3)),
+    'a.paf': lambda: _bytes('PAF', 'PCM_24', _sound(39 * 2048 + 3, channels=2)),
 }
+
+#: what file_load says nothing about
+MORE = {'cut.mp3': r"cut\.mp3: the header says 5\.08 s and \d\.\d\d s are there\. The file may "
+                   r"have been cut short\."}
 
 
 @pytest.fixture(scope="module")
@@ -186,7 +202,10 @@ def test_the_blocks_joined_are_what_file_load_gives(files, kind, seconds, margin
             assert block.after == min(more, len(whole) - end)
             assert 0 < end - block.offset - block.before <= round(seconds * sr)
     assert end == len(whole)
-    assert [str(w.message) for w in heard] == said
+    heard_by_name = [str(w.message) for w in heard]
+    assert heard_by_name[:len(said)] == said
+    assert len(heard) - len(said) == (kind in MORE)
+    assert kind not in MORE or re.search(MORE[kind], heard_by_name[-1])
     assert {w.filename for w in heard} <= {__file__}
 
 
@@ -220,6 +239,13 @@ def test_a_block_is_yours_to_write_into(files):
     for block in file_blocks(path, seconds=1, margin=0.5):
         assert np.array_equal(block.samples, whole[block.offset:block.offset + len(block.samples)])
         block.samples[:] = 7
+
+
+def test_a_block_holds_no_more_than_its_samples(tmp_path):
+    """The room for a file of unknown length is 64 MB, and a list of short ones keeps it."""
+    path = _write(tmp_path, "piped.flac", _flac(0, _sound(SR)))
+    block, = file_blocks(path, margin=30)
+    assert len(block.samples) == SR and block.samples.base is None
 
 
 def test_a_file_without_samples_has_no_blocks(tmp_path):
@@ -256,7 +282,7 @@ def test_what_is_lossy_is_decoded_from_the_beginning(files, monkeypatch, kind):
                         lambda self, frames: (dropped.append(frames), drop(self, frames)))
     path, _, sr, _ = files(kind)
     next(file_blocks(path, start=0.5))
-    lossy = kind.endswith(('.mp3', '.ogg')) or kind == 'gsm.wav'
+    lossy = kind.endswith(('.mp3', '.mp2', '.ogg', '.sds', '.paf')) or kind == 'gsm.wav'
     assert dropped == [round(0.5 * sr) if lossy else 0]
 
 
@@ -271,8 +297,17 @@ def test_the_margins_reach_beyond_start_and_end(files):
 @pytest.mark.parametrize("kind", ['pcm16.wav', 'gsm.wav', 'vorbis.ogg', '8 kHz.mp3'])
 def test_a_start_past_the_end_has_no_blocks(files, kind):
     path, whole, sr, _ = files(kind)
+    assert list(file_blocks(path, start=1e305, margin=1e305)) == []
     assert list(file_blocks(path, start=len(whole) / sr)) == []
     assert list(file_blocks(path, start=1000, margin=1, seconds=3)) == []
+
+
+@pytest.mark.parametrize("kind", ['pcm16.wav', 'vorbis.ogg', '8 kHz.mp3'])
+def test_as_long_as_can_be_is_the_whole_file(files, kind):
+    """1e305 seconds are more samples than a float can say."""
+    path, whole, _, _ = files(kind)
+    block, = file_blocks(path, seconds=1e305, margin=1e305, end=1e305)
+    assert np.array_equal(block.samples, whole) and (block.before, block.after) == (0, 0)
 
 
 # -- MP3 that libsndfile does not read to its end ------------------------------------------
@@ -318,9 +353,76 @@ def test_an_mp3_cut_out_of_the_middle_begins_as_file_load_has_it(tmp_path):
 def test_a_wrong_number_of_frames_is_put_right(tmp_path, said):
     frames = _taken_apart(_mp3())
     right = kudio.file_load(_write(tmp_path, "right.mp3", b''.join(frames)))[0]
-    y, _ = _joined(_write(tmp_path, "a.mp3", _tagged(frames, said)), seconds=1)
+    path = _write(tmp_path, "a.mp3", _tagged(frames, said))
+    with warnings.catch_warnings(record=True) as heard:
+        warnings.simplefilter("always")
+        y, _ = _joined(path, seconds=1)
     assert len(right) <= len(y) <= (len(frames) - 1) * 576
     assert np.array_equal(y[:len(right)], right)
+    assert [str(w.message) for w in heard] == ([] if said < len(frames) else [
+        f"{path}: the header says {said * 576 / SR:.2f} s and {(len(frames) - 1) * 576 / SR:.2f} "
+        f"s are there. The file may have been cut short."])
+
+
+def test_an_mp3_says_so_from_two_missing_frames_on(tmp_path):
+    """One more or less is how encoders count."""
+    frames = _taken_apart(_mp3())
+    for gone, told in ((1, 0), (2, 1), (30, 1)):
+        path = _write(tmp_path, f"{gone}.mp3", b''.join(frames[:-gone]))
+        with warnings.catch_warnings(record=True) as heard:
+            warnings.simplefilter("always")
+            next(file_blocks(path))
+        assert len(heard) == told
+
+
+def test_file_load_begins_earlier_where_the_header_gives_no_frames(tmp_path):
+    """ffmpeg leaves 0 there when it is stopped. libsndfile then takes the file for one
+    without a header, and keeps what the encoder put before the sound."""
+    path = _write(tmp_path, "a.mp3", _tagged(_taken_apart(_mp3()), 0))
+    y, loaded = _joined(path)[0], kudio.file_load(path)[0]
+    n = len(loaded) - 1105
+    assert n > SR and np.max(np.abs(loaded[1105:] - y[:n])) <= 1e-6
+
+
+def test_an_mp3_of_one_frame(tmp_path):
+    """libsndfile has less than nothing left of it, and says 2 ** 64 samples or so."""
+    frames = _taken_apart(_mp3(5, 44100))
+    path = _write(tmp_path, "a.mp3", _tagged(frames, 1)[:len(frames[0]) + len(frames[1])])
+    assert sf.info(str(path)).frames > 2 ** 62, "or this tests nothing"
+    assert list(file_blocks(path)) == []
+    # and where the header only says so, all of it is there
+    whole = kudio.file_load(_write(tmp_path, "b.mp3", b''.join(frames)))[0]
+    path = _write(tmp_path, "c.mp3", _tagged(frames, 1))
+    assert np.array_equal(_joined(path, seconds=1)[0][:len(whole)], whole)
+    assert np.array_equal(_joined(path, start=2)[0][:len(whole) - 88200], whole[88200:])
+
+
+@pytest.mark.parametrize("share", [0.5, 0.999])
+def test_an_sds_that_was_cut_is_refused(tmp_path, share):
+    """As file_load does. libsndfile gives as many samples as the header says all the same."""
+    data = _bytes('SDS', 'PCM_16', _sound(5 * SR))
+    path = _write(tmp_path, "a.sds", data[:int(share * len(data))])
+    for read in (kudio.file_load, lambda path: next(file_blocks(path))):
+        with pytest.raises(AudioIOError, match=r"a\.sds"):
+            read(path)
+
+
+@pytest.mark.parametrize("kind", ['a.sds', 'a.paf'])
+def test_the_end_libsndfile_leaves_out_is_no_damage(files, kind):
+    path, whole, _, said = files(kind)
+    assert 0 < sf.info(str(path)).frames - len(whole) < 60, "all given, or this tests nothing"
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert len(_joined(path)[0]) == len(whole) and said == []
+
+
+def test_the_length_of_an_mp2_is_a_guess(files):
+    """Its first frame is a byte shorter than the rest, so there seem to be more of them."""
+    path, whole, _, _ = files('a.mp2')
+    assert sf.info(str(path)).frames > len(whole), "guessed well, or this tests nothing"
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert len(_joined(path)[0]) == len(whole)
 
 
 def test_two_mp3_files_in_one_are_read_to_the_end_of_the_second(tmp_path):
@@ -364,11 +466,11 @@ def test_an_mp3_is_left_as_it_is_where_libsndfile_reads_all_of_it(tmp_path):
     frames = _taken_apart(_mp3())
     n = (len(frames) - 1) * 576                             # the first of them is no sound
     path = _write(tmp_path, "a.mp3", b''.join(frames))
-    assert blocks._mp3_length(path, 5 * SR) == (5 * SR, None, 0, 0, True)
+    assert blocks._mp3_length(path, 5 * SR) == (5 * SR, None, 0, 0, True, 0)
     path = _write(tmp_path, "b.mp3", _tagged(frames, 40))
     assert blocks._mp3_length(path, 40 * 576)[0] == n
     path = _write(tmp_path, "c.mp3", b''.join(frames[1:]))
-    assert blocks._mp3_length(path, n + 1000) == (n, None, 0, 0, True)
+    assert blocks._mp3_length(path, n + 1000) == (n, None, 0, 0, True, 0)
     assert blocks._mp3_length(path, n - 1)[1] is not None
 
 

@@ -369,6 +369,7 @@ WARNINGS_ALLOWED = {
     ('core/io.py', '_warn_non_finite', '{}: {} of {} sample(s)'): "names the file",
     ('core/io.py', '_undefined_peak', '{}: {} sample(s)'): "names the file",
     ('core/blocks.py', '_warn_first_not_finite', '{}: it has samples'): "names the file",
+    ('core/blocks.py', '_Read.warn', '{}: the header says'): "names the file",
     ('core/blocks.py', '_Read.warn_last', '{}: {} s could be read'): "names the file",
     ('core/dataset_score.py', '_load.read', '{} has {} channels'):
         "names the file of an item of score_dataset()",

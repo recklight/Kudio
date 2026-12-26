@@ -191,8 +191,10 @@ def find_gaps(y: np.ndarray, sr: int, *, min_seconds: float = 0.05) -> Gaps:
 
     It does not find a gap that was filled: some recorders and most calls play the last
     few milliseconds again, an MP3 decodes silence to values that are all a little
-    different, and dither added when the clip was saved again does the same. Digital silence
-    that belongs there, before a fade or under a noise gate, is found like any other.
+    different, and dither added when the clip was saved again does the same. Nor does it find
+    samples that were dropped with nothing put in their place, as by a recorder that cannot
+    keep up: the clip is only shorter. Digital silence that belongs there, before a fade or
+    under a noise gate, is found like any other.
 
     For a file too long to hold there are :func:`file_blocks` and :meth:`Gaps.join`.
 

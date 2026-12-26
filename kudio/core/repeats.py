@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import math
 import os
+from array import array
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple, Union
@@ -22,7 +23,7 @@ from kudio._numbers import within
 from kudio._paths import EMPTY, empty, given_path
 from kudio._samples import as_float, channels_last, finite, in_float32
 from kudio.core._policy import sample_rate
-from kudio.core.blocks import _EXACT, _reading, _source, _unreadable
+from kudio.core.blocks import _exact, _reading, _source, _unreadable
 from kudio.core.inspection import _at_least
 from kudio.core.io import PathLike, _nothing_to_read, _progress, _Unread, _warn_cut_wav
 from kudio.exceptions import AudioIOError, FeatureError
@@ -44,6 +45,8 @@ _MOST = 16
 _CHANGES = 64
 #: samples read at a time
 _BLOCK = 1 << 20
+#: so many pairs of places are compared between two calls of *progress*
+_OFTEN = 4096
 #: the hashes are told apart by this many of their bits before they are looked up
 _BITS = 22
 
@@ -129,7 +132,7 @@ def _opened(clips: Sequence, i: int, sr: Optional[float]) -> Union[_InMemory, _O
     try:
         fh = sf.SoundFile(str(path))
         # a file with no length in its header says 0 frames or more than there can be
-        if (fh.subtype.startswith(_EXACT) and fh.format != 'RAW' and fh.seekable()
+        if (_exact(fh) and fh.format != 'RAW' and fh.seekable()
                 and 0 < fh.frames < 2 ** 62):
             return _OnDisk(fh, path)
         fh.close()
@@ -218,6 +221,24 @@ class _Tables:
             self.inverse = _powers(pow(_BASE, -1, 2 ** 64), n)
 
 
+class _Passages:
+    """Passages ``(clip, start, start in this one, length)`` by where in this one they are. A
+    long recording can have thousands, and each new one is held against those around it only."""
+
+    def __init__(self, least: int):
+        self.width = max(least, 4096)       # any less, and a long one is in very many cells
+        self.cells: Dict[int, List[Tuple[int, int, int, int]]] = {}
+
+    def add(self, passage: Tuple[int, int, int, int]) -> None:
+        _, _, start, n = passage
+        for cell in range(start // self.width, (start + n - 1) // self.width + 1):
+            self.cells.setdefault(cell, []).append(passage)
+
+    def near(self, place: int) -> Sequence[Tuple[int, int, int, int]]:
+        """Those over *place*, and a few that are not."""
+        return self.cells.get(place // self.width, ())
+
+
 class _Index:
     """Hashes of the clips of one rate, and where each of them is.
 
@@ -239,12 +260,13 @@ class _Index:
         self.kept: Dict[int, List[Tuple[int, int]]] = {}        # hash: (clip, place)
 
     def _look_up(self, clip, tick: Callable[[], None]
-                 ) -> Tuple[Dict[int, List[int]], Dict[int, List[int]]]:
+                 ) -> Tuple[Dict[int, List[int]], Dict[int, array]]:
         """The places of *clip* to keep, by hash, and the places of every hash that was kept
         before that one, of it or of an earlier clip. *tick* is called after each block but the
         last."""
         own: Dict[int, List[int]] = {}
-        places: Dict[int, List[int]] = {}
+        # 8 bytes each: in noise under one step nearly every sample is one of them
+        places: Dict[int, array] = {}
         marked = self.tables.marked.copy()
         # *begin* is where in the clip y begins, *last* the place kept last, *ahead* the first
         # place that was not held against it yet, and all before *done* was looked up
@@ -283,7 +305,7 @@ class _Index:
             for key, place in zip(h[at].tolist(), (begin + at).tolist()):
                 # the first place of a hash has none before it in this clip
                 if key in self.kept or own.get(key, (place,))[0] != place:
-                    places.setdefault(key, []).append(place)
+                    places.setdefault(key, array('q')).append(place)
             if not more:
                 return own, places
             tick()
@@ -334,41 +356,51 @@ class _Index:
         for key, at in own.items():
             self.kept[key] = (self.kept.get(key, []) + [(j, q) for q in at])[:_MOST]
             self.tables.marked[key & (len(self.tables.marked) - 1)] = True
-        matches = [(i, q, p) for key, at in places.items() for i, q in self.kept[key]
-                   for p in at if (i, q) < (j, p)]
-        looked: Dict[Tuple[int, int], int] = {}         # clip and distance: up to where
-        long: List[Tuple[int, int, int, int]] = []
+        # by the earlier place, then by the later one. One at a time: in noise under one step
+        # there are 16 for nearly every sample
+        firsts = sorted((i, q, key) for key in places for i, q in self.kept[key])
+        matches = ((i, q, p) for i, q, key in firsts for p in places[key] if (i, q) < (j, p))
+        looked: Dict[int, int] = {}                     # distance: up to where
+        enough = _OFTEN
+        long, around = [], _Passages(self.least)
         other, of = clip, j
         try:
-            for i, q, p in sorted(matches):
-                if p < looked.get((i, p - q), 0):
-                    continue
+            for count, (i, q, p) in enumerate(matches, 1):
+                if not count % _OFTEN:
+                    tick()
                 if i != of:
                     if other is not clip:
                         other.close()
                     # the last one is let go of before the next is decoded
-                    other, of = clip, j
+                    other, of, looked = clip, j, {}
                     if i != j:
                         other, of = opened(i), i
+                if p < looked.get(p - q, 0):
+                    continue
+                if len(looked) > enough:                # those behind this place are done with
+                    looked = {apart: end for apart, end in looked.items() if end - apart > q}
+                    enough = 2 * len(looked) + _OFTEN
                 start = p - _equal_before(other, q, clip, p)
                 # a loop is equal to itself at every number of rounds. One that begins within a
                 # passage from an earlier place and does not go on after it is part of it
-                stop = next((s + n for k, f, s, n in long
+                stop = next((s + n for k, f, s, n in around.near(p)
                              if s <= start and p < s + n and (k, f) <= (i, start - p + q)), None)
                 if stop is None or _equal_after(other, stop - p + q, clip, stop, 1):
                     stop = p + _equal_after(other, q, clip, p)
-                    if stop - start >= self.least:
+                    if stop - start >= self.least and _changes_enough(clip, start, stop):
                         long.append((i, start - p + q, start, stop - start))
-                looked[i, p - q] = stop
+                        around.add(long[-1])
+                looked[p - q] = stop
         finally:
             if other is not clip:
                 other.close()
 
-        found: List[Tuple[int, int, int, int]] = []
-        for i, q, p, n in sorted(long):
-            if not any(s <= p and p + n <= s + m for _, _, s, m in found) and \
-                    _changes_enough(clip, p, p + n):
-                found.append((i, q, p, n))
+        found, around = [], _Passages(self.least)
+        for passage in sorted(long):
+            _, _, p, n = passage
+            if not any(s <= p and p + n <= s + m for _, _, s, m in around.near(p)):
+                found.append(passage)
+                around.add(passage)
         return sorted(found, key=lambda passage: passage[2])
 
 
@@ -403,8 +435,10 @@ def find_repeats(clips: Sequence[Union[np.ndarray, PathLike]], sr: Optional[int]
     other. A clip shorter than *min_seconds* is not told even where all of it is a copy. The
     channels of a clip are averaged first, so neither a passage that is repeated in one of them
     only is found, nor one in channels that cancel each other out. And of 64 samples that are in
-    more than 16 places, only the first 16 are looked at. That is enough unless nearly all of
-    them are 0: of clips whose noise is 0.13 of a 16-bit step even whole copies are missed.
+    more than 16 places, only the first 16 are looked at. A passage in which every sound is
+    also in more than 16 earlier places is told in pieces, against those places, as far as the
+    pieces are *min_seconds* long. Of clips whose noise is 0.13 of a 16-bit step, nearly all 0,
+    even whole copies are missed.
 
     WAV, AIFF and FLAC files are read a piece at a time, and what is kept of each is about two
     hashes every *min_seconds*, so many hours of them can be gone through. An MP3, an Ogg,
@@ -418,11 +452,12 @@ def find_repeats(clips: Sequence[Union[np.ndarray, PathLike]], sr: Optional[int]
     :param min_seconds: the shortest passage to tell, 128 samples or more. The memory grows with
         it: at 48 kHz it is 110 MB for 0.5 s, 220 MB for 10 s and 470 MB for 30 s. What is
         kept of the clips grows as it gets shorter: 4 MB an hour at 48 kHz for 0.5 s, 190 MB
-        for 0.01 s.
+        for 0.01 s. A short one is slow on a recording whose noise stays under one 16-bit
+        step: two minutes of that at 16 kHz took 19 s with 0.02 s.
     :param progress: optional ``callback(done, total, path)``: how many clips are done, and the
         path of the one that is being looked at, None for an array. It is called after each
-        clip, and in a long one every million samples as well, with the same *done*. What it
-        raises ends the run, and what was found until then is lost.
+        clip, and now and then in a long one, with the same *done*. What it raises ends the
+        run, and what was found until then is lost.
     :returns: a list of :class:`Repeat`, by the clip that repeats and the place in it.
     :raises FeatureError: for *clips* that are not one list of arrays or of paths, arrays
         without *sr*, paths with it, samples that are not finite, and a *min_seconds* under 128

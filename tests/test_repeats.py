@@ -204,6 +204,37 @@ def test_what_a_passage_holds_may_be_in_other_places_as_well(elsewhere):
         [(len(clips) - 2, 9000, len(clips) - 1, 1501, LEAST)]
 
 
+@pytest.mark.parametrize("others", [16, 17])
+def test_a_sound_may_be_in_16_places_before_the_passage(others):
+    """And in no more. The passage is silent but for 64 samples, and so are the places before
+    it, with less silence around them."""
+    burst, two = _noise(64, 4), _noise(3 * SR, 2)
+    one = np.zeros((others + 2) * 5000, np.float32)
+    for k in range(others):
+        one[5000 * k + 2500:5000 * k + 2564] = burst
+        # another mark in each, so that no two of them are a passage
+        one[[5000 * k + 2400 - k, 5000 * k + 2664 + k]] = 0.25
+    at = 5000 * others + 500
+    one[[at - 1, at + LEAST]] = 0.5
+    one[at + 2000:at + 2064] = burst
+    two[1501:1501 + LEAST] = one[at:at + LEAST]
+    assert _in_samples(find_repeats([one, two], SR)) == \
+        ([(0, at, 1, 1501, LEAST)] if others == 16 else [])
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_the_liveliest_part_of_a_passage_is_what_it_is_known_by(seed):
+    """A click in silence is in far more than 16 places here. The 64 samples of noise next to
+    it are in one."""
+    one, two = np.zeros(40 * SR, np.float32), _noise(3 * SR, 2)
+    one[2000::4500] = 0.5
+    at = 30 * SR + 700 * seed
+    one[at + 2000:at + 2064] = _noise(64, seed + 10)
+    one[[at - 1, at + LEAST]] = 0.25
+    two[1501:1501 + LEAST] = one[at:at + LEAST]
+    assert (0, at, 1, 1501, LEAST) in _in_samples(find_repeats([one, two], SR))
+
+
 @pytest.mark.parametrize("y", [
     np.zeros(5 * SR), np.full(5 * SR, 0.25), np.repeat([0.0, 0.25, 0.0], 2 * SR),
     np.tile(0.5 * np.sin(2 * np.pi * np.arange(80) / 80), 5 * SR // 80),
@@ -221,6 +252,17 @@ def test_a_recorder_that_got_stuck_is_told_as_one_passage(rounds):
     assert _in_samples(find_repeats([y], SR)) == [(0, 3000, 0, 8000, 5000 * (rounds - 1))]
 
 
+def test_a_loop_begun_at_another_point_is_told_from_where_it_first_is():
+    """The second clip begins 30 samples into it. From the next round on it is also what the
+    first clip has from its start, which is earlier than that."""
+    n = 6000
+    loop = _noise(n, 1)
+    one = np.concatenate((_noise(500, 2), np.tile(loop, 4), _noise(500, 3)))
+    two = np.concatenate((_noise(700, 4), np.tile(np.roll(loop, -30), 2), _noise(700, 5)))
+    assert _in_samples(find_repeats([one, two], SR)) == [
+        (0, 500, 0, 500 + n, 3 * n), (0, 530, 1, 700, 2 * n), (0, 500, 1, 670 + n, n + 30)]
+
+
 def test_what_comes_round_sooner_than_the_least_length_is_left_out():
     """It cannot be told from a tone, unless a shorter passage is asked for."""
     for n, told in ((LEAST, [(0, 0, 0, LEAST, 9 * LEAST)]), (LEAST - 1, [])):
@@ -231,10 +273,13 @@ def test_what_comes_round_sooner_than_the_least_length_is_left_out():
         [(0, 0, 0, LEAST - 1, 9 * (LEAST - 1))]
 
 
-@pytest.mark.parametrize("n,rounds", [(250, LEAST // 250), (LEAST - 1, 3)])
-def test_a_loop_that_is_left_out_is_so_in_two_clips_as_well(monkeypatch, n, rounds):
-    """Its first round has another only after it, its last round only before it."""
-    monkeypatch.setattr(repeats, '_BLOCK', 2 * LEAST)
+@pytest.mark.parametrize("n,rounds,block", [
+    (250, LEAST // 250, 2 * LEAST), (LEAST - 1, 3, 2 * LEAST), (LEAST - 1, 3, 4 * LEAST - 120)])
+def test_a_loop_that_is_left_out_is_so_in_two_clips_as_well(monkeypatch, n, rounds, block):
+    """Its first round has another only after it, its last round only before it. The last of the
+    blocks ends just after a place that would be kept in the third round, and the next such
+    place has the round before it *least* - 1 samples back."""
+    monkeypatch.setattr(repeats, '_BLOCK', block)
     loop = np.tile(_noise(n, 1), rounds)
     one, two = np.concatenate((loop, _noise(SR, 2))), np.concatenate((loop, _noise(SR, 3)))
     assert find_repeats([one, two], SR) == []
@@ -353,6 +398,16 @@ def test_files_give_what_their_samples_give(tmp_path, monkeypatch, name, subtype
     assert find_repeats([str(path) for path in paths]) == found
 
 
+@pytest.mark.parametrize("name,subtype", [("sds", "PCM_16"), ("paf", "PCM_24")])
+def test_a_file_in_packets_is_told_to_its_last_sample(tmp_path, monkeypatch, name, subtype):
+    """After a seek into the last packet, of 40 or 10 samples, libsndfile gives nothing of it."""
+    monkeypatch.setattr(repeats, '_BLOCK', 10)
+    paths = [tmp_path / f"{k}.{name}" for k in range(2)]
+    for path in paths:
+        soundfile.write(path, _noise(2 * SR), SR, subtype, format=name.upper())
+    assert _in_samples(find_repeats(paths)) == [(0, 0, 1, 0, 2 * SR)]
+
+
 def test_an_mp3_is_read_past_the_length_in_its_header(tmp_path):
     """Two takes in one file, with the header of the first: file_load stops there."""
     data = b''
@@ -460,6 +515,39 @@ def test_progress_is_called_within_a_long_clip(monkeypatch, tmp_path):
     calls = []
     find_repeats([path, path], progress=lambda *call: calls.append(call))
     assert calls == [(0, 2, path)] * 3 + [(1, 2, path)] * 4 + [(2, 2, path)]
+
+
+def test_the_pairs_of_places_take_no_memory(monkeypatch):
+    """In noise under one step there are 16 for nearly every sample. All of them at once are
+    1 GB in two and a half minutes at 16 kHz, and how far each distance was looked at 0.1 GB."""
+    one, two = (repeats._InMemory(_noise(60000, k), SR) for k in range(2))
+    index = repeats._Index(LEAST, repeats._Tables())
+    index.kept[1] = [(0, 0)]
+    monkeypatch.setattr(index, '_look_up', lambda clip, tick: ({}, {1: range(50000)}))
+    ticks = []
+    tracemalloc.start()
+    try:
+        assert index.add(1, two, lambda i: one, lambda: ticks.append(1)) == []
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 2e6 and len(ticks) == 50000 // 4096
+
+
+def test_what_progress_raises_ends_the_comparing_as_well(tmp_path):
+    path = tmp_path / "a.wav"
+    kudio.save_wave(path, _noise(8 * SR, 1, 0.2), SR)
+    calls = []
+
+    def stop(*call):
+        calls.append(call)
+        if len(calls) == 5:
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        find_repeats([path], min_seconds=0.02, progress=stop)
+    assert len(calls) == 5
+    path.unlink()                                   # Windows refuses it for an open file
 
 
 @pytest.mark.parametrize("n, done", [(SR - 1, 1), (3 * SR, 0)])
@@ -611,7 +699,9 @@ def test_a_place_that_nothing_is_like_is_kept_once():
     own, places = index._look_up(repeats._InMemory(y, SR), lambda: None)
     assert len(own) > 200 and places == {}
     twice = repeats._InMemory(np.concatenate((y, y[:SR])), SR)
-    assert len(index._look_up(twice, lambda: None)[1]) > 50
+    places = index._look_up(twice, lambda: None)[1]
+    # as lists they would be 0.5 GB more in an hour of noise under one step
+    assert len(places) > 50 and all(at.itemsize == 8 for at in places.values())
 
 
 def test_no_more_than_two_clips_are_held_at_a_time(monkeypatch):
