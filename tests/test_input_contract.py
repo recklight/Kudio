@@ -710,8 +710,7 @@ def test_a_flag_is_true_or_false(key, files):
 
 def test_one_place_reads_audio():
     """A reader of its own read past what io.py refuses: an empty file, a folder."""
-    where = {'io.py': "every reader", 'synth.py': "a header, to know whether it is seekable",
-             'dataset_score.py': "headers, for the rates"}
+    where = {'io.py': "every reader", 'dataset_score.py': "headers, for the rates"}
     found = sorted({p.name for p in KUDIO.rglob("*.py")
                     if re.search(r"\bsf\.(read|info|SoundFile|blocks)\(|\(sf\.SoundFile\)|"
                                  r"soundfile\.read\(",

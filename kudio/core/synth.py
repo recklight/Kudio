@@ -78,10 +78,6 @@ _LOOP_FADE_S = 0.010
 #: second 10 ** (snr / 10) is out of what a 64-bit one does.
 _SNR_RANGE = (-300.0, 3000.0)
 
-#: More frames than a file has. libsndfile gives the largest number there is
-#: for a FLAC that was written to a pipe, whose header has none.
-_ENDLESS = 2 ** 62
-
 #: An impulse response up to this many samples, 350 s of it at 48 kHz, is not
 #: made for the sake of finding out whether it fits in memory.
 _LONG_ROOM = 2 ** 24
@@ -201,27 +197,18 @@ def _header(path, what: str) -> _Header:
     filters are left as they are, so a warning that is an error for the caller
     is one here, where it can still keep the output folder from being emptied.
     """
-    import soundfile as sf
     try:
         with collecting(errors=True):
             info = audio_info(path, peak=False)
-            if info.format is None:                     # it is for ffmpeg
-                return _Header(info.sr, None)
-            with sf.SoundFile(str(path)) as f:
-                readable = f.seekable() and f.frames < _ENDLESS
-            if not readable:
-                # GSM in a WAV, a FLAC written to a pipe: the header does not
-                # say how many samples there are, or not before all are read
-                y, rate = _read_mono(path)
-                return _Header(rate, len(y))
     except (DependencyError, MemoryError):
         raise
     except Exception as e:                              # noqa: BLE001
         cause = e.__cause__ if isinstance(e, AudioIOError) and e.__cause__ else e
         raise SynthesisError(f"could not read {what} file {path}: "
                              f"{_reason(cause, path)}") from e
-    # of an MP3 that was cut the header still tells the whole length
-    return _Header(info.sr, None if info.format == 'MP3' else info.frames)
+    # a decoder may leave out the ends of an MP3, and what ffmpeg is for has its length in
+    # tenths of a second
+    return _Header(info.sr, None if info.format in (None, 'MP3') else info.frames)
 
 
 def _silent_clean(path) -> SynthesisError:

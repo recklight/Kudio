@@ -583,43 +583,6 @@ def _decoders(refused: str) -> list:
                   f"none: install ffmpeg and put it on the PATH")
 
 
-def _decode(path: PathLike, error: BaseException,
-            take: Optional[Callable[[bytes], Any]] = None) -> Tuple[int, int, float]:
-    """``(rate, channels, seconds)`` of a file soundfile refused with *error*,
-    the seconds being the header's. *take* gets the 16-bit samples, block by
-    block; without it nothing but the header is read.
-    """
-    refused = _left_to_ffmpeg(error, path)
-    invalid = _not_valid(error, path)
-    try:
-        decoders = _decoders(refused)
-    except _Unread:
-        if invalid:
-            raise _Unread(invalid) from error
-        raise
-    import audioread
-    cause: Optional[BaseException] = None
-    try:
-        # the whole path: ffmpeg takes what stands before a colon in a
-        # relative one for a protocol
-        with audioread.audio_open(os.path.abspath(str(path)), backends=decoders) as reader:
-            rate, channels = int(reader.samplerate), int(reader.channels)
-            got = take is None
-            if take is not None:
-                for block in reader:
-                    take(block)
-                    got = True
-            # a header with nothing behind it opens, and decodes to nothing
-            if got and rate > 0 and channels > 0:
-                return rate, channels, float(reader.duration)
-    except (audioread.DecodeError, EOFError, OSError) as e:
-        cause = e
-    if invalid:
-        raise _Unread(invalid) from cause or error
-    raise _Unread(f"{refused}, and it could not be decoded either: the file is damaged, "
-                  f"cut short or holds no audio") from cause
-
-
 def _warn_decoded(path: PathLike, error: BaseException, seconds: float,
                   header: float, counted: bool = True) -> None:
     """Say so when a file soundfile refused with *error* may not be what it
@@ -969,6 +932,9 @@ class _Source:
     rate: int
     channels: int
     frames: Optional[int]
+    #: soundfile's names, for what soundfile reads
+    format: Optional[str] = None
+    subtype: Optional[str] = None
     #: so many frames `after` asks memory for without having seen them: the most it has given
     full = 0
 
@@ -1033,6 +999,16 @@ class _Source:
     def warn_last(self) -> None:
         """Say what is known of it afterwards."""
 
+    @property
+    def length(self) -> Optional[int]:
+        """How many frames there are, as far as that is known without reading them."""
+        return self.frames
+
+    def missing(self) -> Optional[float]:
+        """How many seconds there should be that are not in the file. None where nothing
+        says how many there should be."""
+        return None
+
 
 class _Straight(sf.SoundFile):
     """A SoundFile that only reads on. soundfile's own seeks to where it is already after
@@ -1048,7 +1024,7 @@ class _Read(_Source):
 
     def __init__(self, path: Path) -> None:
         self.path, self.headed = path, None
-        samples = _samples(path)
+        self.samples = samples = _samples(path)
         head = samples and samples.head
         self.no_length = bool(head) and samples.told == 0
         self.fh = self._with(head, samples.skip) if head else _Straight(str(path))
@@ -1057,15 +1033,16 @@ class _Read(_Source):
             if why:
                 raise _Unread(why)
             self.rate, self.channels = int(self.fh.samplerate), int(self.fh.channels)
+            self.format, self.subtype = self.fh.format, self.fh.subtype
             self.front, self.at, self.over = self.room(0), 0, False
             # a FLAC written to a pipe has no length, and gets the largest there is
             self.frames = self.fh.frames if self.fh.frames < 2 ** 62 else None
             # an MP2 has no place for its length, and libsndfile guesses it from the size. Of
             # an SDS or PAF it may leave out the end
             self.counted = (self.frames is not None and not _in_packets(self.fh)
-                            and self.fh.subtype not in ('MPEG_LAYER_I', 'MPEG_LAYER_II'))
+                            and self.subtype not in ('MPEG_LAYER_I', 'MPEG_LAYER_II'))
             self.said = self.every = 0
-            if self.fh.subtype == 'MPEG_LAYER_III':
+            if self.subtype == 'MPEG_LAYER_III':
                 self._to_its_end()
         except BaseException:
             self.close()
@@ -1098,7 +1075,7 @@ class _Read(_Source):
     def go(self, place: int, rewind: bool = True) -> None:
         # of a FLAC with some damage in its header libsndfile gives nothing before the first
         # seek, and says so in the seek alone if there is nothing
-        if (rewind or self.fh.format == 'FLAC') and sf.SoundFile.seekable(self.fh):
+        if (rewind or self.format == 'FLAC') and sf.SoundFile.seekable(self.fh):
             if self.frames is not None and _exact(self.fh):
                 self.at = min(place, self.frames)
             # to 0 as well, as soundfile.read does: some samples of an MP3 move a step of
@@ -1125,18 +1102,39 @@ class _Read(_Source):
             _warn_cut(self.path, self.frames, self.rate)
         if self.no_length:
             _warn_zero_length(self.path, self.frames, self.rate)
-        if self.said and not self.every:
+        if self.said > (self.frames or 0) and not self.every:
             warn(f"{self.path}: the header says {self.said / self.rate:.2f} s and "
                  f"{self.frames / self.rate:.2f} s are there. The file may have been cut short.")
 
-    def warn_last(self) -> None:
+    def _unread(self) -> int:
+        """How many frames of those there should be did not come."""
         # an MP3 decoder drops up to three frames at the two ends. libsndfile reads some FLAC
         # files that break off to where they do, and says nothing
-        slack = 5 * 1152 if self.fh.subtype == 'MPEG_LAYER_III' and not self.every else 0
+        slack = 5 * 1152 if self.subtype == 'MPEG_LAYER_III' and not self.every else 0
         if self.over and self.counted and max(self.frames, self.every) - self.at > slack:
+            return max(self.frames, self.said, self.every) - self.at
+        return 0
+
+    def warn_last(self) -> None:
+        gone = self._unread()
+        if gone:
             warn(f"{self.path}: {self.at / self.rate:.2f} s could be read of the "
-                 f"{max(self.frames, self.said, self.every) / self.rate:.2f} s there should be. "
+                 f"{(self.at + gone) / self.rate:.2f} s there should be. "
                  f"The file is damaged, or was cut short.")
+
+    def missing(self) -> Optional[float]:
+        gone, samples = self._unread(), self.samples
+        if gone:
+            return gone / self.rate
+        if self.subtype == 'MPEG_LAYER_III':
+            there = max(self.said, self.every)
+            return max(0, there - self.frames) / self.rate if there else None
+        if self.format == 'FLAC':                # nothing shows it before all of it was read
+            return 0.0 if self.over and self.frames is not None else None
+        if samples is None or samples.head or samples.told is None or not samples.per_second:
+            return None
+        short = samples.told - samples.there
+        return short / samples.per_second if short > samples.block else 0.0
 
     def close(self) -> None:
         self.fh.close()
@@ -1151,9 +1149,14 @@ class _Decoded(_Source):
         self.path, self.error = path, error
         self.parts, self.left = _decoded(path, error), b''
         self.rate, self.channels, self.header = next(self.parts)
-        # the header's figure comes rounded down to a tenth of a second
+        # the header's figure comes rounded down to a tenth of a second, and nothing after
+        # `frames` is read
         self.frames = math.ceil((self.header + 0.1) * self.rate) if self.header > 0 else None
         self.count, self.over = 0, False
+
+    @property
+    def length(self) -> Optional[int]:
+        return round(self.header * self.rate) if self.header > 0 else None
 
     def go(self, place: int, rewind: bool = True) -> None:
         self.drop(place)
@@ -1184,8 +1187,8 @@ class _Decoded(_Source):
 
 
 def _decoded(path: Path, error: sf.LibsndfileError) -> Iterator[Any]:
-    """What :func:`_decode` hands to a function, one after the other: first
-    ``(rate, channels, seconds)`` as the header has them, then the 16-bit samples."""
+    """A file soundfile refused with *error*: first ``(rate, channels, seconds)`` as its
+    header has them, then its 16-bit samples, a few at a time."""
     refused, invalid = _left_to_ffmpeg(error, path), _not_valid(error, path)
     try:
         decoders = _decoders(refused)
@@ -1196,6 +1199,8 @@ def _decoded(path: Path, error: sf.LibsndfileError) -> Iterator[Any]:
     import audioread
     cause: Optional[BaseException] = None
     try:
+        # the whole path: ffmpeg takes what stands before a colon in a
+        # relative one for a protocol
         with audioread.audio_open(os.path.abspath(str(path)), backends=decoders) as reader:
             rate, channels, got = int(reader.samplerate), int(reader.channels), False
             if rate > 0 and channels > 0:
@@ -1300,8 +1305,8 @@ def _mp3_length(path: Path, frames: int
     Where libsndfile would read fewer or run into what it cannot, *head* is what to put in
     place of its first *skip* bytes, and *late* how many samples of the start get lost that
     way. *counted* is False for a file whose frames could not be counted. *said* is how many
-    samples the header gives where that is more than can be read, and *every* how many there
-    are where some are behind a gap that ends the reading; or else 0."""
+    samples the header gives, or 0, and *every* how many there are where some are behind a gap
+    that ends the reading, or 0."""
     if not stat.S_ISREG(os.stat(str(path)).st_mode):
         return frames, None, 0, 0, False, 0, 0
     with open(str(path), 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
@@ -1321,8 +1326,8 @@ def _mp3_length(path: Path, frames: int
             # On Windows mpg123 does not believe in more than 932,067 frames, 6.8 h at
             # 44.1 kHz, and guesses
             total = count * samples
-            return (min(frames, total) if frames >= total - 8192 else total, None, 0, 0, True, 0,
-                    behind)
+            total = min(frames, total) if frames >= total - 8192 else total
+            return total, None, 0, 0, True, total, behind
         # several files in one with the header of the first, or a file that was cut
         struct.pack_into('>I', tag, at + 8, count)
         # what to take off the end belonged to another end. It is 21 bytes into LAME's part,
@@ -1332,8 +1337,8 @@ def _mp3_length(path: Path, frames: int
         if lame + 23 < len(tag):
             tag[lame + 22] &= 0xF0
             tag[lame + 23] = 0
-        return (count * samples, bytes(tag), first + size, 0, True,
-                said * samples if said > count else 0, behind)
+        return (count * samples, bytes(tag), first + size, 0, True, max(said, count) * samples,
+                behind)
     behind = every * samples if every > count else 0
     if not behind and count * samples <= frames:
         return count * samples, None, 0, 0, True, 0, 0
@@ -1673,6 +1678,12 @@ class AudioInfo:
     ``frames`` the samples per channel, and ``path`` the file it describes,
     None for an array.
 
+    ``missing_seconds`` is how much shorter the file is than its header says,
+    0.0 for one that is whole. It is ``None`` where the header does not say or
+    cannot be held to it. A WAV, RF64, AIFF or AU says it, and an MP3 with its
+    number of frames in it, to about a tenth of a second; a FLAC does once its
+    samples were read, so not with ``peak=False``.
+
     >>> info = kudio.audio_info(np.zeros((8000, 2)), sr=16000)
     >>> info.sr, info.channels, info.frames, info.duration, info.peak
     (16000, 2, 8000, 0.5, 0.0)
@@ -1685,6 +1696,7 @@ class AudioInfo:
     path: Optional[Path] = None
     subtype: Optional[str] = None
     format: Optional[str] = None
+    missing_seconds: Optional[float] = None
 
     def __str__(self) -> str:  # pragma: no cover - presentation only
         name = self.path.name if self.path is not None else "<array>"
@@ -1704,9 +1716,12 @@ def audio_info(source: Union[PathLike, np.ndarray], sr: Optional[int] = None,
     >>> info.duration, info.sr, info.channels, info.subtype
     (3.5, 16000, 1, 'PCM_16')
 
-    The header alone answers rate, channels, frames and duration, so
-    ``peak=False`` never touches the samples and stays instant on a large file.
-    The default reads them, because every caller so far wanted the peak too.
+    ``peak=False`` takes everything but the peak from the header. Only the
+    frames of an MP3 are counted, and a FLAC without a length, which is what
+    an encoder writes to a pipe, is decoded for it. The default reads the
+    samples, because every caller so far wanted the peak too, and ``frames``
+    is then as many as :func:`file_load` gives. Without the samples it can be
+    some more where a decoder leaves out the ends: 1105 of an MP3 that was cut.
 
     What soundfile does not read (m4a, aac, webm) goes through audioread and
     ffmpeg, as in :func:`file_load`. ``frames`` and ``duration``
@@ -1714,8 +1729,8 @@ def audio_info(source: Union[PathLike, np.ndarray], sr: Optional[int] = None,
     header's, which is read to a tenth of a second, unless it gives no
     duration.
 
-    A WAV that ends before its header says is described as the shorter
-    recording it holds, with a warning. That takes no samples either.
+    A file that ends before its header says is described as the shorter
+    recording it holds, with a warning, and ``missing_seconds`` is the rest.
 
     :param source: a file, or a waveform.
     :param sr: the rate of a waveform in Hz; a file's comes from its header.
@@ -1758,87 +1773,43 @@ def audio_info(source: Union[PathLike, np.ndarray], sr: Optional[int] = None,
     if empty(source):
         # Path('') is '.', the folder this runs in, and was described as one
         raise AudioIOError(f"Could not read audio header: {EMPTY}")
-    path = Path(source)
-    fixed = None
+    path, doing = Path(source), "header"
     try:
-        gone = _nothing_to_read(path)
-        if gone:
-            raise _Unread(gone)
-        samples = _samples(path)
-        if samples and samples.head:
-            with open(str(path), 'rb') as f:
-                f.seek(samples.skip)
-                fixed = samples.head + f.read()
-        try:
-            meta = sf.info(str(path) if fixed is None else BytesIO(fixed))
-        except sf.LibsndfileError as e:
-            if _left_to_ffmpeg(e, path) is None:
-                raise
-            return _decoded_info(path, e, peak)
-        why = _headerless(path, meta.format)
-        if why:
-            raise _Unread(why)
-    except MemoryError:
+        with contextlib.closing(_source(path)) as file:
+            file.warn()
+            doing = "file"
+            frames, top, bad = file.length, None, 0
+            if peak or frames is None:
+                frames, top, bad = _looked_through(file)
+            file.warn_last()
+            missing = file.missing()
+    except (MemoryError, Warning):
         raise
     except Exception as e:
-        raise AudioIOError(f"Could not read audio header: {path} "
-                           f"({_reason(e, path)})") from e
-
-    top: Optional[float] = None
-    if peak:
-        top, bad = 0.0, 0
-        try:
-            with sf.SoundFile(str(path) if fixed is None else BytesIO(fixed)) as fh:
-                # GSM 6.10 or NMS ADPCM in a WAV, G.721 in an AU, DPCM in an XI:
-                # libsndfile cannot seek in them, and blocks() asks for a frame
-                # count first; read through, as file_load reads them
-                blocks = (fh.blocks(blocksize=1 << 20, dtype='float32') if fh.seekable()
-                          else _read_through(fh, 1 << 20))
-                for block in blocks:
-                    if block.size:
-                        bad += _count_non_finite(block)
-                        top = max(top, float(np.max(np.abs(block))))
-        except MemoryError:
-            raise
-        except Exception as e:
-            raise AudioIOError(f"Could not read audio file: {path} "
-                               f"({_reason(e, path)})") from e
-        if bad:
-            top = _undefined_peak(path, bad)
-
-    _warn_cut(path, meta.frames, meta.samplerate)
-    if fixed is not None and samples.told == 0:
-        _warn_zero_length(path, meta.frames, meta.samplerate)
-    return AudioInfo(sr=int(meta.samplerate), channels=int(meta.channels),
-                     frames=int(meta.frames),
-                     duration=float(meta.frames) / float(meta.samplerate)
-                     if meta.samplerate else 0.0,
-                     peak=top, path=path,
-                     subtype=meta.subtype, format=meta.format)
+        raise AudioIOError(f"Could not read audio {doing}: {path} ({_reason(e, path)})") from e
+    if not peak:
+        top = None
+    elif bad:
+        top = _undefined_peak(path, bad)
+    return AudioInfo(sr=file.rate, channels=file.channels, frames=frames,
+                     duration=frames / file.rate if file.rate else 0.0,
+                     peak=top, path=path, subtype=file.subtype, format=file.format,
+                     missing_seconds=missing)
 
 
-def _decoded_info(path: Path, error: BaseException, peak: bool) -> AudioInfo:
-    """:func:`audio_info` of a file soundfile refused with *error*. Decoded
-    block by block, so that a long file is not held whole."""
-    samples = loudest = 0
-
-    def take(block: bytes) -> None:
-        nonlocal samples, loudest
-        x = np.frombuffer(block, dtype='<i2')
-        if x.size:
-            samples += x.size
-            # int32 first: the absolute value of -32768 does not fit int16
-            loudest = max(loudest, int(np.max(np.abs(x.astype(np.int32)))))
-
-    rate, channels, header = _decode(path, error, take if peak else None)
-    if not peak and header <= 0:             # a live recording's header has none
-        _decode(path, error, take)
-    counted = peak or header <= 0
-    frames = samples // channels if counted else int(round(header * rate))
-    seconds = frames / rate if counted else float(header)
-    _warn_decoded(path, error, seconds, header, counted)
-    return AudioInfo(sr=rate, channels=channels, frames=frames, duration=seconds,
-                     peak=loudest / 32768.0 if peak else None, path=path)
+def _looked_through(file: _Source) -> Tuple[int, float, int]:
+    """The frames of *file*, its peak and how many samples are NaN or inf, a part at a time."""
+    room = file.room(max(1, (1 << 20) // file.channels))
+    frames, top, bad, n = 0, 0.0, 0, len(room)
+    file.go(0)
+    while n == len(room):
+        n = file.read(room)
+        frames += n
+        if n:
+            part = room[:n]
+            bad += _count_non_finite(part)
+            top = max(top, float(part.max()), -float(part.min()))
+    return frames, top, bad
 
 
 def _undefined_peak(name: Any, bad: int) -> float:
@@ -2547,15 +2518,6 @@ def save_wave(path: PathLike, wave: np.ndarray, sr: int,
         raise
     except Exception as e:
         raise _not_put(path, e) from e
-
-
-def _read_through(fh, size: int):
-    """Blocks of *size* frames of a file that cannot seek, to its end."""
-    while True:
-        block = fh.read(size, dtype='float32')
-        if not len(block):
-            return
-        yield block
 
 
 def copy_waves(path: PathLike, wave_: Any) -> List[Path]:

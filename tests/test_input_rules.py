@@ -997,7 +997,7 @@ def _out_of_memory(*args, **kwargs):
 #: what is made to run out of memory: where in soundfile, kudio or numpy
 _EXHAUSTED = {
     'read': ('soundfile.SoundFile.__init__', None),
-    'blocks': ('soundfile.SoundFile.blocks', None),
+    'samples': ('soundfile.SoundFile.read', None),
     'header': ('soundfile.info', None),
     'write': ('soundfile.write', None),
     'read back': ('soundfile.read', None),
@@ -1021,7 +1021,7 @@ _RUNS_OUT = {
     'load_wave': ('read', lambda: kudio.load_wave('src/a.wav')),
     'load_waves': ('read', lambda: kudio.load_waves('src')),
     'audio_info': ('read', lambda: kudio.audio_info('src/a.wav')),
-    'audio_info(peak)': ('blocks', lambda: kudio.audio_info('src/a.wav')),
+    'audio_info(peak)': ('samples', lambda: kudio.audio_info('src/a.wav')),
     'file_to_spectrogram': ('read', lambda: kudio.file_to_spectrogram('src/a.wav')),
     'melspectrogram': ('read', lambda: kudio.melspectrogram('src/a.wav')),
     'mfcc_from_files': ('read', lambda: kudio.mfcc_from_files(['src/a.wav'])),
@@ -1034,8 +1034,8 @@ _RUNS_OUT = {
     'enhance_folder': ('read', lambda: kudio.enhance_folder('src', 'o')),
     'enhance_folder(write)': ('write', lambda: kudio.enhance_folder('src', 'o')),
     'Synthesizer.syn': ('read', lambda: kudio.Synthesizer('src', 'src', 'mixed').syn(seed=0)),
-    'Synthesizer.syn(header)': ('header', lambda: kudio.Synthesizer('src', 'src', 'mixed').syn(
-        seed=0)),
+    'Synthesizer.syn(samples)': ('samples', lambda: kudio.Synthesizer(
+        'src', 'src', 'mixed').syn(seed=0)),
     'save_wave': ('write', lambda: kudio.save_wave('o.wav', Y, SR)),
     'save_wave(read back)': ('header', lambda: kudio.save_wave('o.wav', Y, SR)),
     'save_wave(ALAC read back)': ('read back', lambda: kudio.save_wave(
@@ -1043,8 +1043,8 @@ _RUNS_OUT = {
     'AudioDataManager.add_local_file': ('read', lambda: _manager_of('src/a.wav')),
     'AudioDataManager.save_all': ('write', lambda: _manager_of('src/a.wav').save_all('o')),
     'play_audio(path)': ('read', lambda: kudio.play_audio('src/a.wav')),
-    'score_dataset': ('header', lambda: kudio.score_dataset('src', reference='src',
-                                                            metrics=['snr'])),
+    'score_dataset': ('read', lambda: kudio.score_dataset('src', reference='src',
+                                                          metrics=['snr'])),
     'score_dataset(scoring)': ('compute', lambda: kudio.score_dataset(
         'src', reference='src', metrics=['snr'])),
     'eval_metrics': ('compute', lambda: kudio.eval_metrics(SR, Y, Y)),

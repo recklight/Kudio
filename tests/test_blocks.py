@@ -530,7 +530,7 @@ def test_an_mp3_is_left_as_it_is_where_libsndfile_reads_all_of_it(tmp_path):
     frames = _taken_apart(_mp3())
     n = (len(frames) - 1) * 576                             # the first of them is no sound
     path = _write(tmp_path, "a.mp3", b''.join(frames))
-    assert audio_io._mp3_length(path, 5 * SR) == (5 * SR, None, 0, 0, True, 0, 0)
+    assert audio_io._mp3_length(path, 5 * SR) == (5 * SR, None, 0, 0, True, 5 * SR, 0)
     path = _write(tmp_path, "b.mp3", _tagged(frames, 40))
     assert audio_io._mp3_length(path, 40 * 576)[0] == n
     path = _write(tmp_path, "c.mp3", b''.join(frames[1:]))
@@ -907,6 +907,113 @@ def test_the_real_ffmpeg(tmp_path, extension, codec):
     assert len(whole) / sr == pytest.approx(5, abs=0.15)
     assert np.array_equal(_joined(path, seconds=1, margin=0.1)[0], whole)
     assert np.array_equal(_joined(path, seconds=1, start=3)[0], whole[3 * sr:])
+
+
+# -- audio_info ----------------------------------------------------------------------------
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_audio_info_and_file_load_agree(files, kind):
+    path, whole, sr, said = files(kind)
+    with warnings.catch_warnings(record=True) as heard:
+        warnings.simplefilter("always")
+        info = kudio.audio_info(path)
+    assert (info.sr, info.frames, info.duration) == (sr, len(whole), len(whole) / sr)
+    assert info.channels == (1 if whole.ndim == 1 else whole.shape[1])
+    assert info.peak == np.abs(whole).max()
+    assert [str(w.message) for w in heard] == said
+
+
+#: how many more frames there are for `peak=False`, where a decoder leaves some out
+UNSEEN = {'cut.mp3': 1105, 'a.mp2': 1055, 'a.sds': 3, 'a.paf': 8}
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_audio_info_without_the_samples(files, kind):
+    path, whole, sr, said = files(kind)
+    with warnings.catch_warnings(record=True) as heard:
+        warnings.simplefilter("always")
+        info = kudio.audio_info(path, peak=False)
+    assert info.frames == len(whole) + UNSEEN.get(kind, 0)
+    assert (info.sr, info.duration, info.peak) == (sr, info.frames / sr, None)
+    assert [str(w.message) for w in heard] == said
+
+
+@pytest.mark.parametrize("peak", [True, False])
+def test_audio_info_counts_what_the_header_does_not_say(tmp_path, peak):
+    for name, data, frames in (("piped.flac", _flac(0), 5 * SR),
+                               ("no length.mp3", _no_length(kbits=1), None)):
+        path = _write(tmp_path, name, data)
+        frames = len(kudio.file_load(path)[0]) if frames is None else frames
+        info = kudio.audio_info(path, peak=peak)
+        assert (info.frames, info.duration) == (frames, frames / SR)
+        assert info.missing_seconds is None
+
+
+def test_audio_info_of_an_ogg_that_was_cut_comes_back(tmp_path):
+    """libsndfile 1.2.0 takes it for one without an end. It reads no sample of it for ever,
+    so this is done where it can be stopped."""
+    whole = _bytes('OGG', 'VORBIS', _sound(5 * 44100, 44100), 44100)
+    path = _write(tmp_path, "cut.ogg", whole[:len(whole) * 3 // 5])
+    code = ("import sys, kudio\n"
+            "for peak in (True, False):\n"
+            "    print(kudio.audio_info(sys.argv[1], peak=peak).frames)")
+    done = subprocess.run([sys.executable, "-c", code, str(path)], capture_output=True,
+                          text=True, timeout=120, check=True)
+    frames = len(kudio.file_load(path)[0])
+    assert 44100 < frames < 4 * 44100
+    assert done.stdout.split() == [str(frames)] * 2
+
+
+def test_audio_info_holds_a_part_of_many_channels(tmp_path):
+    path = _write(tmp_path, "a.wav", _bytes('WAV', 'PCM_16', np.zeros((100000, 64), 'int16')))
+    tracemalloc.start()
+    try:
+        assert kudio.audio_info(path).frames == 100000        # 26 MB of float32
+        assert tracemalloc.get_traced_memory()[1] < 12e6
+    finally:
+        tracemalloc.stop()
+
+
+@pytest.mark.parametrize("container, subtype", [
+    ('WAV', 'PCM_16'), ('WAV', 'IMA_ADPCM'), ('RF64', 'PCM_24'), ('AIFF', 'PCM_16'),
+    ('AU', 'ULAW'), ('MP3', 'MPEG_LAYER_III')])
+def test_audio_info_says_how_much_is_missing(tmp_path, container, subtype):
+    whole = _mp3() if container == 'MP3' else _bytes(container, subtype, _sound(5 * SR))
+    path = _write(tmp_path, "a", whole)
+    for peak in (True, False):
+        assert kudio.audio_info(path, peak=peak).missing_seconds == 0
+    path.write_bytes(whole[:len(whole) * 3 // 5])
+    with pytest.warns(UserWarning, match="cut short"):
+        info = kudio.audio_info(path)
+    # a frame or two at the ends of an MP3 are not sound
+    assert info.missing_seconds == pytest.approx(5 - info.duration, abs=0.15)
+    with pytest.warns(UserWarning, match="cut short"):
+        assert kudio.audio_info(path, peak=False).missing_seconds == info.missing_seconds
+
+
+def test_what_is_missing_of_a_flac_takes_its_samples(tmp_path):
+    whole = _write(tmp_path, "whole.flac", _flac(5 * SR))
+    short = _write(tmp_path, "short.flac", _flac(8 * SR))
+    assert kudio.audio_info(whole).missing_seconds == 0
+    with pytest.warns(UserWarning, match="5.00 s could be read of the 8.00 s"):
+        info = kudio.audio_info(short)
+    assert (info.duration, info.missing_seconds) == (5, 3)
+    for path in (whole, short):
+        assert kudio.audio_info(path, peak=False).missing_seconds is None
+
+
+@pytest.mark.parametrize("container, subtype", [
+    ('W64', 'PCM_16'), ('CAF', 'PCM_16'), ('OGG', 'VORBIS'), ('AIFF', 'GSM610')])
+def test_audio_info_does_not_know_whether_anything_is_missing(tmp_path, container, subtype):
+    path = _write(tmp_path, "a", _bytes(container, subtype, _sound(5 * SR)))
+    for peak in (True, False):
+        assert kudio.audio_info(path, peak=peak).missing_seconds is None
+    assert kudio.audio_info(np.zeros(9), sr=SR).missing_seconds is None
+
+
+@pytest.mark.filterwarnings("ignore:.*length of its samples as 0")
+def test_a_length_of_0_is_not_taken_for_one(files):
+    assert kudio.audio_info(files('zero.wav')[0]).missing_seconds is None
 
 
 # -- closing, warnings, errors -------------------------------------------------------------
