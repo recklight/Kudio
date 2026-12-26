@@ -247,9 +247,6 @@ BAD_HEADERS = {
     'no wave file': (lambda p: p.write_bytes(bytes(range(256)) * 8), "could not read"),
     'nothing in it': (lambda p: p.write_bytes(b''), "the file is empty, 0 bytes"),
     'half a header': (lambda p: _cut(_put(p, _tone(100)), 0.1), "could not read"),
-    'GSM, which is not read at a rate': (
-        lambda p: _put(p, _tone(2400), 8000, subtype='GSM610'), "non-seekable"),
-    'a FLAC without a length': (_endless_flac, "could not read"),
     'no frames': (lambda p: _put(p, np.zeros(0)), "(clean file has no signal|noise file is "
                                                    "empty)"),
     'one frame': (lambda p: _put(p, _tone(1)), "a single sample long at 16000 Hz"),
@@ -281,6 +278,20 @@ def test_extra_mode_looks_at_the_headers_too(folder, name, what):
     with pytest.raises(kudio.SynthesisError, match="bad.wav"):
         syx.syn_extra_mode(folder.root / "b", (5,), seed=0, is_pool=False)
     assert syx.seed is None and syx.synWavesList is None
+
+
+@pytest.mark.parametrize("what", ["clean", "noise"])
+def test_a_flac_without_a_length_is_mixed_as_if_it_had_one(folder, what):
+    made = []
+    for make in (lambda p: _put(p, _tone(4000), format='FLAC'), _endless_flac):
+        make(getattr(folder, what))
+        with folder.refused(kudio.FeatureError, match="surviving packets"):
+            folder.build(channel={'loss': 0.9, 'burst': 1}).syn(seed=0)
+        folder.build().syn(seed=0)
+        made.append(folder.now())
+        shutil.rmtree(folder.out)
+        folder.__init__(folder.root)
+    assert made[0] == made[1] and 'out/a_x_0dB.wav' in made[0]
 
 
 def test_extra_mode_looks_at_all_of_it_before_it_mixes_any(folder, monkeypatch):

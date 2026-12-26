@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""file_blocks: a file read a block at a time gives what file_load gives in one go."""
+"""file_load and file_blocks: what soundfile gives, in one go and a block at a time."""
 import gc
 import importlib.util
 import io
@@ -151,16 +151,22 @@ MORE = {'cut.mp3': r"cut\.mp3: the header says 5\.08 s and \d\.\d\d s are there\
 
 @pytest.fixture(scope="module")
 def files(tmp_path_factory):
-    """Each of KINDS as ``(path, what file_load gives, its rate, what file_load says)``."""
+    """Each of KINDS as ``(path, what soundfile gives, its rate, what file_load says)``."""
     folder, made = tmp_path_factory.mktemp("blocks"), {}
 
     def get(kind):
         if kind not in made:
             path = folder / kind
-            path.write_bytes(KINDS[kind]())
+            data = KINDS[kind]()
+            path.write_bytes(data)
+            if kind.startswith('zero'):
+                data = _length(data, len(data) - data.index(b'data') - 8)
+                whole, sr = sf.read(io.BytesIO(data), dtype='float32')
+            else:
+                whole, sr = sf.read(str(path), dtype='float32')
             with warnings.catch_warnings(record=True) as said:
                 warnings.simplefilter("always")
-                whole, sr = kudio.file_load(path, mono=False)
+                kudio.file_load(path)
             made[kind] = path, whole, sr, [str(w.message) for w in said]
         return made[kind]
     return get
@@ -186,6 +192,35 @@ def _joined(path, **times):
 
 
 # -- the whole file ------------------------------------------------------------------------
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.filterwarnings("ignore")
+def test_file_load_gives_what_soundfile_gives(files, kind):
+    path, whole, sr, _ = files(kind)
+    y, rate = kudio.file_load(path, mono=False)
+    assert rate == sr and y.dtype == np.float32 and np.array_equal(y, whole)
+    # with a rate it does without the seek to the first sample, and in an MP3 at a low rate
+    # that is another step of float32 here and there
+    if not kind.startswith('zero') and kind != 'gsm.wav':
+        with sf.SoundFile(str(path)) as f:
+            whole = f.read(dtype='float32')
+    y, rate = kudio.file_load(path, sr=sr, mono=False)
+    assert rate == sr and np.array_equal(y, whole)
+
+
+def test_a_file_that_is_as_long_as_it_says_is_read_in_one_piece(files, monkeypatch):
+    """An array that has to grow is there twice for a while, and what is left over of a
+    larger one takes time, for libsndfile fills it with 0."""
+    asked, room = [], audio_io._Source.room
+    monkeypatch.setattr(audio_io, "_ROOM", 1000)
+    monkeypatch.setattr(audio_io._Source, "room",
+                        lambda self, frames: asked.append(frames) or room(self, frames))
+    for kind in ('pcm16.wav', 'six.wav', 'ms.wav', 'a.flac'):
+        path, whole, *_ = files(kind)
+        asked.clear()
+        assert len(kudio.file_load(path, mono=False)[0]) == len(whole)
+        assert max(asked) == len(whole) and sorted(asked)[-2] <= 4096, kind
+
 
 @pytest.mark.parametrize("seconds, margin", [(0.037, 0), (1, 0), (1, 0.15), (0.6, 1), (99, 9)])
 @pytest.mark.parametrize("kind", KINDS)
@@ -499,6 +534,14 @@ def _peak(path, **times):
         tracemalloc.stop()
 
 
+def _loaded(path):
+    tracemalloc.start()
+    try:
+        return kudio.file_load(path)[0], tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
 def _wav_with(rate, channels, y, length=None):
     data = bytearray(_bytes('WAV', 'PCM_16', y))
     struct.pack_into('<HIIH', data, 22, channels, rate, 0, 2 * channels)
@@ -524,6 +567,35 @@ def test_a_flac_shorter_than_its_header_ends_where_it_ends(tmp_path, frames):
                                          r"there should be") as said:
         read, peak = _peak(path, seconds=1e8)
     assert len(said) == 1 and read == 5 * SR and peak < 200e6
+    with pytest.warns(UserWarning, match="5.00 s could be read of the") as said:
+        y, peak = _loaded(path)
+    assert len(said) == 1 and peak < 200e6
+    assert np.array_equal(y, _loaded(_write(tmp_path, "whole.flac", _flac(5 * SR)))[0])
+
+
+@pytest.mark.parametrize("sr", [None, SR, 8000])
+def test_file_load_reads_a_flac_without_a_length(tmp_path, sr):
+    """As an encoder leaves it that writes to a pipe, or that was stopped."""
+    whole = _write(tmp_path, "a.flac", _flac(5 * SR))
+    piped = _write(tmp_path, "piped.flac", _flac(0))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert np.array_equal(kudio.file_load(piped, sr=sr)[0], kudio.file_load(whole, sr=sr)[0])
+
+
+def test_a_cut_mp3_does_not_take_the_memory_its_header_asks_for(tmp_path):
+    """The header says 5 hours, which is 1.2 GB, and there are 3 s in the file."""
+    path = _write(tmp_path, "a.mp3", _tagged(_taken_apart(_mp3()), 500000)[:12000])
+    y, peak = _loaded(path)
+    assert 2 * SR < len(y) < 4 * SR and y.base is None and peak < 200e6
+
+
+@pytest.mark.parametrize("form, subtype", [('WAV', 'GSM610'), ('AIFF', 'DWVW_16')])
+def test_what_soundfile_cannot_seek_in_is_read_at_a_rate_too(tmp_path, form, subtype):
+    path = _write(tmp_path, "a." + form.lower(), _bytes(form, subtype, _sound(SR, 8000), 8000))
+    y, _ = kudio.file_load(path)
+    assert len(y) >= SR and np.array_equal(kudio.file_load(path, sr=8000)[0], y)
+    assert np.array_equal(kudio.file_load(path, sr=SR)[0], kudio.resample(y, 8000, SR))
 
 
 def test_a_block_larger_than_the_first_room_is_read_whole(files, monkeypatch):
@@ -619,6 +691,7 @@ def test_what_ffmpeg_decodes_is_the_same_in_blocks(tmp_path, audioread, channels
     with warnings.catch_warnings(record=True) as said:
         warnings.simplefilter("always")
         whole, _ = kudio.file_load(path, mono=False)
+        assert np.array_equal(whole, y.astype(np.float32) / 32768)
         before = len(said)
         for times in (dict(seconds=0.2), dict(seconds=0.3, margin=0.05), dict()):
             assert np.array_equal(_joined(path, **times)[0], whole)
@@ -778,17 +851,19 @@ def test_a_file_that_is_refused_is_closed(tmp_path, name, data):
     assert name in str(refused.value) and "object at" not in str(refused.value)
 
 
+@pytest.mark.parametrize("read_all", [lambda path: list(file_blocks(path)), kudio.file_load],
+                         ids=["file_blocks", "file_load"])
 @pytest.mark.parametrize("name", ["a.wav", "a.mp3", "a.m4a"])
 @pytest.mark.parametrize("n", [0, SR])
 @pytest.mark.filterwarnings("ignore:.*does not recognise it")
-def test_nothing_is_held_afterwards(tmp_path, audioread, name, n):
+def test_nothing_is_held_afterwards(tmp_path, audioread, name, n, read_all):
     """What is in a cycle stays until Python looks for those, and the block is in there."""
     audioread(np.zeros(n), SR, error=not n)
     path = _write(tmp_path, name, b'\0\0\0\x18ftypM4A ' + bytes(2000))
 
     def read():
         try:
-            return len(list(file_blocks(path))) == 1
+            return len(read_all(path)) > 0
         except AudioIOError:
             return n == 0
 

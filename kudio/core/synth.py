@@ -210,9 +210,10 @@ def _header(path, what: str) -> _Header:
             with sf.SoundFile(str(path)) as f:
                 readable = f.seekable() and f.frames < _ENDLESS
             if not readable:
-                # GSM in a WAV, a FLAC written to a pipe: libsndfile opens them
-                # and soundfile does not read them to the end
-                _read_mono(path)
+                # GSM in a WAV, a FLAC written to a pipe: the header does not
+                # say how many samples there are, or not before all are read
+                y, rate = _read_mono(path)
+                return _Header(rate, len(y))
     except (DependencyError, MemoryError):
         raise
     except Exception as e:                              # noqa: BLE001

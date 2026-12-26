@@ -1991,8 +1991,7 @@ def failing(monkeypatch):
     def install(error):
         def fail(*args, **kwargs):
             raise error
-        for name in ("read", "info", "SoundFile"):
-            monkeypatch.setattr(sf, name, fail)
+        monkeypatch.setattr(sf.SoundFile, "__init__", fail)
     return install
 
 
@@ -2192,9 +2191,10 @@ def test_every_kind_of_wav_is_held_to_its_header(tmp_path, subtype, channels):
     sf.write(str(path), y, 16000, subtype=subtype)
     _in_silence(file_load, path)                          # 16001 frames: an odd length
     _cut(path, 0.5)
-    # at its own rate: soundfile does not seek in GSM, which the rest would need
-    with pytest.warns(UserWarning, match=r"the header says 1\.0\d s and 0\.[45]\d s are there"):
-        file_load(path)
+    for sr in (None, 16000, 8000):
+        with pytest.warns(UserWarning,
+                          match=r"the header says 1\.0\d s and 0\.[45]\d s are there"):
+            file_load(path, sr=sr)
 
 
 @pytest.mark.parametrize("name", CUT_READS)

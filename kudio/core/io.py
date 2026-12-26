@@ -813,13 +813,13 @@ class _reading:
 # end. `go` moves to a place, once, before the first `read`; `read` fills an array and says how
 # much of it, less than all only at the end.
 
-def _source(path: Path) -> Union[_Read, _Decoded]:
+def _source(path: Path, mp3_to_its_end: bool = True) -> Union[_Read, _Decoded]:
     """*path* ready to be read, by soundfile or by what soundfile leaves it to."""
     gone = _nothing_to_read(path)
     if gone:
         raise _Unread(gone)
     try:
-        return _Read(path)
+        return _Read(path, mp3_to_its_end)
     except sf.LibsndfileError as e:
         if _left_to_ffmpeg(e, path) is None:
             raise
@@ -834,10 +834,11 @@ _ROOM = 1 << 24
 
 
 class _Source:
+    path: Path
     rate: int
     channels: int
     frames: Optional[int]
-    #: the most frames that `after` has given
+    #: so many frames `after` asks memory for without having seen them: the most it has given
     full = 0
 
     def room(self, frames: int) -> np.ndarray:
@@ -862,6 +863,26 @@ class _Source:
             larger = self.room(min(frames, 2 * n))
             larger[:n] = out
             out = larger
+
+    def whole(self) -> np.ndarray:
+        """All there is from where `go` went, for which that is 0.
+
+        An array that grows is there twice while it does, and most files are as long as they
+        say. So the length is believed where the file is large enough for it: four samples to
+        a byte is ADPCM, and more than that takes an MP3 or a FLAC of silence."""
+        frames = 2 ** 62 if self.frames is None else self.frames
+        if frames * self.channels <= max(_ROOM, 4 * os.path.getsize(self.path)):
+            self.full = frames
+        y = self.after(self.room(0), frames)
+        while len(y) == frames:
+            # few at a time: libsndfile fills with 0 what it has no samples for, and 64 MB of
+            # that took 15 ms, for a file read in 0.2
+            more = self.after(self.room(0), 4096)
+            if not len(more):
+                break
+            frames = self.full = 2 * frames + 4096
+            y = self.after(np.concatenate((y, more)), frames)
+        return y
 
     def drop(self, frames: int) -> None:
         """Read *frames* and forget them."""
@@ -894,7 +915,7 @@ class _Straight(sf.SoundFile):
 class _Read(_Source):
     """A file soundfile reads."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, mp3_to_its_end: bool = True) -> None:
         self.path, self.headed = path, None
         head = _zero_length_head(path)
         self.no_length = head is not None
@@ -913,7 +934,10 @@ class _Read(_Source):
                             and self.fh.subtype not in ('MPEG_LAYER_I', 'MPEG_LAYER_II'))
             self.said = 0
             if self.fh.subtype == 'MPEG_LAYER_III':
-                self._to_its_end()
+                if mp3_to_its_end:
+                    self._to_its_end()
+                else:
+                    self.counted = False
         except BaseException:
             self.close()
             raise
@@ -940,15 +964,15 @@ class _Read(_Source):
         self.fh.close()
         self.fh = self._with(head, skip)
 
-    def go(self, place: int) -> None:
-        if sf.SoundFile.seekable(self.fh):
+    def go(self, place: int, rewind: bool = True) -> None:
+        if rewind and sf.SoundFile.seekable(self.fh):
             if self.frames is not None and _exact(self.fh):
                 self.at = min(place, self.frames)
             # to 0 as well, as soundfile.read does: some samples of an MP3 move a step of
             # float32 without it
             self.fh.seek(self.at)
         if _in_packets(self.fh):
-            self.front = self.fh.read(self.frames, dtype='float32')     # as file_load does
+            self.front = self.fh.read(self.frames, dtype='float32')
             # of an SDS that was cut libsndfile gives the last packet over and over, and only
             # the seek that soundfile does after a read is an error
             self.fh.seek(len(self.front))
@@ -996,7 +1020,7 @@ class _Decoded(_Source):
         self.frames = math.ceil((self.header + 0.1) * self.rate) if self.header > 0 else None
         self.count, self.over = 0, False
 
-    def go(self, place: int) -> None:
+    def go(self, place: int, rewind: bool = True) -> None:
         self.drop(place)
 
     def read(self, out: np.ndarray) -> int:
@@ -1269,10 +1293,7 @@ def _mp3_kind(header: bytes) -> Tuple[int, int, bool]:
 
 def _read_native(path: PathLike, rewind: bool = True) -> Tuple[np.ndarray, int]:
     """*path* at its own rate: float32, 1-D or ``(frames, channels)``, and the
-    rate. Every function that reads audio from a file reads it here.
-
-    soundfile first, and audioread for what soundfile leaves to it
-    (:func:`_left_to_ffmpeg`).
+    rate. Every function that reads the whole of a file reads it here.
 
     *rewind* is what ``soundfile.read`` does before it reads, seek to the first
     frame. In a low-rate MP3 that moves some samples by a step of float32, so
@@ -1281,34 +1302,12 @@ def _read_native(path: PathLike, rewind: bool = True) -> Tuple[np.ndarray, int]:
     :raises _Unread: with the reason, when the file is not there or cannot be
         decoded. soundfile's own errors are passed on.
     """
-    gone = _nothing_to_read(path)
-    if gone:
-        raise _Unread(gone)
-    try:
-        if Path(path).suffix.lower() in _HEADED:
-            why = _headerless(path, sf.info(str(path)).format)
-            if why:
-                raise _Unread(why)
-        fixed = _zero_length_fix(path)
-        source = str(path) if fixed is None else BytesIO(fixed)
-        if rewind:
-            y, rate = sf.read(source, dtype='float32', always_2d=False)
-        else:
-            with sf.SoundFile(source) as f:
-                y, rate = f.read(dtype='float32', always_2d=False), f.samplerate
-        _warn_cut_wav(path, len(y), rate)
-        if fixed is not None:
-            _warn_zero_length(path, len(y), rate)
-        return y, int(rate)
-    except sf.LibsndfileError as e:
-        if _left_to_ffmpeg(e, path) is None:
-            raise
-        blocks: List[bytes] = []
-        rate, channels, header = _decode(path, e, blocks.append)
-        samples = np.frombuffer(b''.join(blocks), dtype='<i2')
-        y = samples[:samples.size - samples.size % channels].astype(np.float32) / 32768.0
-        _warn_decoded(path, e, y.size / channels / rate, header)
-        return (y if channels == 1 else y.reshape(-1, channels)), rate
+    with contextlib.closing(_source(Path(path), mp3_to_its_end=False)) as source:
+        source.warn()
+        source.go(0, rewind)
+        y = source.whole()
+        source.warn_last()
+        return y, source.rate
 
 
 def _read_mono(path: PathLike) -> Tuple[np.ndarray, int]:
