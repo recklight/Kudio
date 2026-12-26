@@ -21,7 +21,8 @@ from dataclasses import dataclass
 from functools import lru_cache
 from io import BytesIO, RawIOBase
 from pathlib import Path, PurePath
-from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple, Union
+from typing import (Any, BinaryIO, Callable, Dict, Iterator, List, NamedTuple, Optional, Sequence,
+                    Tuple, Union)
 
 import numpy as np
 import soundfile as sf
@@ -654,8 +655,176 @@ def _warn_decoded(path: PathLike, error: BaseException, seconds: float,
 #: sox leaves 0x7FFFF000 there, ffmpeg 0xFFFFFFFF, and others 0.
 _STREAMED = 0x7FFFF000
 
-#: the chunks looked through for the samples of a WAV, which has a dozen
+#: the chunks looked through for the samples of a file, which has a dozen
 _MOST_CHUNKS = 4096
+
+
+class _Samples(NamedTuple):
+    """The samples of a file as its header has them, all lengths in bytes."""
+    #: how long the header says they are, None where it says that it does not know
+    told: Optional[int]
+    #: how much there is from where they begin to the end of the file
+    there: int
+    #: what a second of them takes, and a block; 0 where the header is not held to `told`
+    per_second: float = 0
+    block: int = 0
+    #: a header that gives `there` for their length, where libsndfile would not read them by the
+    #: one they have, and how many bytes of the file it stands for
+    head: Optional[bytes] = None
+    skip: int = 0
+
+
+def _samples(path: PathLike) -> Optional[_Samples]:
+    """What the header of a WAV, RF64, AIFF, AU or CAF says of the samples; None for any other
+    file, and for one that is too broken to say.
+
+    A program that is stopped before it can go back to its header leaves 0 there for their
+    length, and libsndfile then reads none of them, however many follow."""
+    if not stat.S_ISREG(os.stat(str(path)).st_mode):                # a pipe is read by now
+        return None
+    with open(str(path), 'rb') as f:
+        start = f.read(12)
+        if start[8:] == b'WAVE' and start[:4] in (b'RIFF', b'RF64'):
+            return _riff_samples(f, start[:4])
+        if start[8:] in (b'AIFF', b'AIFC') and start[:4] == b'FORM':
+            return _aiff_samples(f, start[8:])
+        if start[:4] in (b'.snd', b'dns.') and len(start) == 12:
+            return _au_samples(f, start)
+        if start[:4] == b'caff':
+            f.seek(8)
+            return _caf_samples(f, start[:8])
+    return None
+
+
+def _chunks(f: BinaryIO, layout: str, pad: int = 2) -> Iterator[Tuple[bytes, int, bytes]]:
+    """The name, the length and the eight bytes or more that give them of each chunk from here
+    on, with the file at what is in it. They begin at multiples of *pad*."""
+    for _ in range(_MOST_CHUNKS):
+        chunk = f.read(struct.calcsize(layout))
+        if len(chunk) < struct.calcsize(layout):
+            return
+        name, length = struct.unpack(layout, chunk)
+        start = f.tell()
+        yield name, length, chunk
+        if not 0 <= length < 1 << 62:                 # no file goes that far, nor does a seek
+            return
+        f.seek(start + length + length % pad)
+
+
+def _left(f: BinaryIO) -> int:
+    return os.fstat(f.fileno()).st_size - f.tell()
+
+
+def _only_chunks(f: BinaryIO, layout: str, pad: int = 2) -> bool:
+    """Is what is left of the file whole chunks, one after the other? A file without samples
+    may have the name of a program behind them. The names have to be letters: digital silence
+    is chunks as well, each with four 0 for its name and 0 for its length."""
+    here, end = f.tell(), f.tell() + _left(f)
+    at = here
+    for name, length, _ in _chunks(f, layout, pad):
+        if not all(32 <= letter < 127 for letter in name) or length < 0:
+            break
+        at = f.tell() + length + length % pad
+    f.seek(here)
+    return at in (end, end + 1)                       # the last byte that fills up may be missing
+
+
+def _riff_samples(f: BinaryIO, form: bytes) -> Optional[_Samples]:
+    kept, long, per_second, block = b'', None, 0, 0
+    for name, length, chunk in _chunks(f, '<4sI'):
+        if name == b'ds64' and form == b'RF64':
+            sizes = f.read(16)
+            if len(sizes) < 16:
+                return None
+            long = struct.unpack('<QQ', sizes)[1]
+        elif name == b'data':
+            break
+        elif name in (b'fmt ', b'fact') and length < 1024:
+            # what says how to read the samples. A cover picture may be there as well
+            content = f.read(length + length % 2)
+            kept += chunk + content
+            if name == b'fmt ':
+                if len(content) < 16:
+                    return None
+                tag, _, rate, average, block, _ = struct.unpack('<HHIIHH', content[:16])
+                # a block is a frame in PCM, float, the G.711 codes and the
+                # extensible form of them; in a codec it is a packet
+                per_second = rate * block if tag in (1, 3, 6, 7, 0xFFFE) else average
+    else:
+        return None
+    there = _left(f)
+    if form == b'RF64':
+        if long is None or not kept:
+            return None
+        per_second, block = 0, 0
+        if length in (0, 0xFFFFFFFF):
+            length = long
+    if length or not there or _only_chunks(f, '<4sI'):
+        return _Samples(length, there, per_second, block)
+    # a WAV of 4 GB or more has no length to give, and libsndfile reads it to its end
+    size, more = min(there, 0xFFFFFFFF), b''
+    if form == b'RF64':
+        size = 0xFFFFFFFF
+        more = struct.pack('<4sIQQQI', b'ds64', 28, len(kept) + there + 48, there, 0, 0)
+    total = 0xFFFFFFFF if more else min(len(kept) + size + 12, 0xFFFFFFFF)
+    return _Samples(0, there, per_second, block,
+                    form + struct.pack('<I', total) + b'WAVE' + more + kept
+                    + struct.pack('<4sI', b'data', size), f.tell())
+
+
+def _aiff_samples(f: BinaryIO, form: bytes) -> Optional[_Samples]:
+    kept = b''
+    for name, length, chunk in _chunks(f, '>4sI'):
+        if name == b'SSND':
+            break
+        if name in (b'COMM', b'FVER') and length < 1024:
+            kept += chunk + f.read(length + length % 2)
+    else:
+        return None
+    before = f.read(8)                                # where in it the samples begin, nearly always 0
+    if len(before) < 8 or b'COMM' not in kept:
+        return None
+    there = _left(f)
+    if length < 8:                                    # ffmpeg leaves 0 in a pipe, which is read
+        return _Samples(None, there)
+    if length > 8 or not there or _only_chunks(f, '>4sI'):
+        return _Samples(length - 8, there)
+    size = there + 8 if there + 8 <= 0xFFFFFFFF else 0             # 0 is read to the end as well
+    total = min(len(kept) + there + 20, 0xFFFFFFFF)
+    return _Samples(0, there, head=b'FORM' + struct.pack('>I', total) + form + kept
+                    + struct.pack('>4sI', b'SSND', size) + before, skip=f.tell())
+
+
+def _au_samples(f: BinaryIO, start: bytes) -> Optional[_Samples]:
+    order = '>' if start[:1] == b'.' else '<'
+    begin, length = struct.unpack(order + 'II', start[4:])
+    f.seek(begin)
+    there = _left(f)
+    if length == 0xFFFFFFFF:
+        return _Samples(None, there)
+    if length or there <= 0:
+        return _Samples(length, max(there, 0))
+    return _Samples(0, there, head=start[:8] + b'\xff' * 4, skip=12)
+
+
+def _caf_samples(f: BinaryIO, start: bytes) -> Optional[_Samples]:
+    kept = b''
+    for name, length, chunk in _chunks(f, '>4sq', 1):
+        if name == b'data':
+            break
+        if name == b'desc' and length == 32:
+            kept = chunk + f.read(32)
+    else:
+        return None
+    edits = f.read(4)
+    # what a codec needs to be read comes behind the samples, or did not come
+    if len(edits) < 4 or kept[20:24] not in (b'lpcm', b'alaw', b'ulaw'):
+        return None
+    there, told = _left(f), None if length == -1 else max(length - 4, 0)
+    if told or (told == 0 and (not there or _only_chunks(f, '>4sq', 1))):
+        return _Samples(told, there)
+    return _Samples(told, there, head=start + kept + struct.pack('>4sq', b'data', there + 4)
+                    + edits, skip=f.tell())
 
 
 def _wav_shortfall(path: PathLike) -> Optional[Tuple[float, int]]:
@@ -663,74 +832,11 @@ def _wav_shortfall(path: PathLike) -> Optional[Tuple[float, int]]:
     long its header says it is, and how much of that is missing. None for one
     that is whole, or short by a block at most, and for any other file.
     """
-    found = os.stat(str(path))
-    if not stat.S_ISREG(found.st_mode):              # a pipe is read by now
+    samples = _samples(path)
+    if samples is None or not samples.per_second or not 0 < samples.told < _STREAMED:
         return None
-    with open(str(path), 'rb') as f:
-        head = f.read(12)
-        if head[:4] != b'RIFF' or head[8:] != b'WAVE':
-            return None
-        block = per_second = 0
-        for _ in range(_MOST_CHUNKS):
-            chunk = f.read(8)
-            if len(chunk) < 8:
-                return None
-            name, length = struct.unpack('<4sI', chunk)
-            if name == b'data':
-                missing = length - (found.st_size - f.tell())
-                if not 0 < length < _STREAMED or not per_second or missing <= block:
-                    return None
-                return length / per_second, missing
-            start = f.tell()
-            if name == b'fmt ':
-                described = f.read(16)
-                if len(described) < 16:
-                    return None
-                tag, _, rate, average, block, _ = struct.unpack('<HHIIHH', described)
-                # a block is a frame in PCM, float, the G.711 codes and the
-                # extensible form of them; in a codec it is a packet
-                per_second = rate * block if tag in (1, 3, 6, 7, 0xFFFE) else average
-            f.seek(start + length + length % 2)      # chunks begin at even bytes
-    return None
-
-
-def _zero_length_fix(path: PathLike) -> Optional[bytes]:
-    """The bytes of a RIFF WAV whose header gives the length of its samples as
-    0 while samples follow it, that length put right; None for any other file.
-
-    A recorder that stops before it can go back to its header leaves 0 there,
-    as sox leaves 0x7FFFF000 and ffmpeg 0xFFFFFFFF. libsndfile reads the last
-    two to the end of the file and the first as no samples at all, six seconds
-    of a file of six seconds coming back as none.
-    """
-    try:
-        found = os.stat(str(path))
-        if not stat.S_ISREG(found.st_mode):
-            return None
-        with open(str(path), 'rb') as f:
-            head = f.read(12)
-            if head[:4] != b'RIFF' or head[8:] != b'WAVE':
-                return None
-            for _ in range(_MOST_CHUNKS):
-                chunk = f.read(8)
-                if len(chunk) < 8:
-                    return None
-                name, length = struct.unpack('<4sI', chunk)
-                if name == b'data':
-                    if length or f.tell() >= found.st_size:
-                        return None
-                    at = f.tell() - 4
-                    break
-                f.seek(f.tell() + length + length % 2)
-            else:
-                return None
-            f.seek(0)
-            data = bytearray(f.read())
-    except OSError:
-        return None
-    struct.pack_into('<I', data, at, len(data) - at - 4)
-    struct.pack_into('<I', data, 4, len(data) - 8)
-    return bytes(data)
+    missing = samples.told - samples.there
+    return (samples.told / samples.per_second, missing) if missing > samples.block else None
 
 
 def _warn_zero_length(path: PathLike, frames: int, sr: int) -> None:
@@ -917,9 +1023,10 @@ class _Read(_Source):
 
     def __init__(self, path: Path) -> None:
         self.path, self.headed = path, None
-        head = _zero_length_head(path)
-        self.no_length = head is not None
-        self.fh = _Straight(str(path)) if head is None else self._with(*head)
+        samples = _samples(path)
+        head = samples and samples.head
+        self.no_length = bool(head) and samples.told == 0
+        self.fh = self._with(head, samples.skip) if head else _Straight(str(path))
         try:
             why = _headerless(path, self.fh.format)
             if why:
@@ -1140,40 +1247,6 @@ class _Headed(RawIOBase):
     def close(self) -> None:
         self.file.close()
         super().close()
-
-
-def _zero_length_head(path: Path) -> Optional[Tuple[bytes, int]]:
-    """A header for a RIFF WAV that gives the length of its samples as 0 while samples follow
-    it, and how many bytes of the file it stands for; None for any other file.
-    :func:`_zero_length_fix` puts the whole of the file right, in memory."""
-    found = os.stat(str(path))
-    if not stat.S_ISREG(found.st_mode):
-        return None
-    with open(str(path), 'rb') as f:
-        head, kept = f.read(12), b''
-        if head[:4] != b'RIFF' or head[8:] != b'WAVE':
-            return None
-        for _ in range(_MOST_CHUNKS):
-            chunk = f.read(8)
-            if len(chunk) < 8:
-                return None
-            name, length = struct.unpack('<4sI', chunk)
-            if name == b'data':
-                break
-            start = f.tell()
-            # what says how to read the samples. A cover picture may be there as well
-            if name in (b'fmt ', b'fact') and length < 1024:
-                kept += chunk + f.read(length + length % 2)
-            f.seek(start + length + length % 2)
-        else:
-            return None
-        at = f.tell()
-    if length or at >= found.st_size:
-        return None
-    # one of 4 GB or more has no length to give, and libsndfile reads it to its end
-    size = found.st_size - at
-    return (struct.pack('<4sI4s', b'RIFF', min(len(kept) + size + 12, 0xFFFFFFFF), b'WAVE')
-            + kept + struct.pack('<4sI', b'data', min(size, 0xFFFFFFFF))), at
 
 
 #: what an MP3 decoder is late by, in samples. mpg123 takes them off the start of a file
@@ -1662,7 +1735,11 @@ def audio_info(source: Union[PathLike, np.ndarray], sr: Optional[int] = None,
         gone = _nothing_to_read(path)
         if gone:
             raise _Unread(gone)
-        fixed = _zero_length_fix(path)
+        samples = _samples(path)
+        if samples and samples.head:
+            with open(str(path), 'rb') as f:
+                f.seek(samples.skip)
+                fixed = samples.head + f.read()
         try:
             meta = sf.info(str(path) if fixed is None else BytesIO(fixed))
         except sf.LibsndfileError as e:
@@ -1701,7 +1778,7 @@ def audio_info(source: Union[PathLike, np.ndarray], sr: Optional[int] = None,
             top = _undefined_peak(path, bad)
 
     _warn_cut_wav(path, meta.frames, meta.samplerate)
-    if fixed is not None:
+    if fixed is not None and samples.told == 0:
         _warn_zero_length(path, meta.frames, meta.samplerate)
     return AudioInfo(sr=int(meta.samplerate), channels=int(meta.channels),
                      frames=int(meta.frames),

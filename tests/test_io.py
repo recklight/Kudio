@@ -17,6 +17,7 @@ import soundfile as sf
 
 import kudio
 from kudio import check_input, file_load, load_waves, save_wave
+from kudio.core.blocks import file_blocks
 from kudio.core.io import check_file, check_path, copy_waves, LoadAudio
 from kudio.exceptions import AudioIOError
 
@@ -2294,6 +2295,32 @@ def test_the_seconds_of_samples_are_counted(tmp_path, average):
         kudio.audio_info(path, peak=False)
 
 
+@pytest.mark.parametrize("container", ['WAV', 'RF64', 'AIFF', 'AU', 'CAF'])
+def test_no_header_is_too_broken_for_its_samples_to_be_looked_for(tmp_path, sine, container):
+    from kudio.core.io import _samples
+    path = tmp_path / "take"
+    sf.write(str(path), sine[:500], 16000, 'PCM_16', format=container)
+    whole = path.read_bytes()
+    begin = len(whole) - 1000                         # a CAF has 4 kB before its samples
+    places = [*range(4, min(100, begin)), *range(begin - 16, begin + 16)]
+    rng = np.random.default_rng(0)
+    cut = [whole[:keep] for keep in (*range(120), *range(begin - 20, begin + 20))]
+    for _ in range(300):
+        broken = bytearray(whole[:int(rng.integers(begin + 16, len(whole)))])
+        for _ in range(int(rng.integers(1, 6))):
+            broken[int(rng.choice(places))] = int(rng.integers(0, 256))
+        cut.append(bytes(broken))
+    known = 0
+    for content in cut:
+        path.write_bytes(content)
+        samples = _samples(path)
+        if samples is not None:
+            known += 1
+            assert 0 <= samples.there <= len(content) and 0 <= samples.skip <= len(content)
+            assert samples.told is None or samples.told >= 0
+    assert known > 100
+
+
 def test_no_header_is_too_broken_to_be_looked_at(tmp_path, sine):
     """Whatever is in it, the answer is a number of bytes or none."""
     from kudio.core.io import _wav_shortfall
@@ -2414,6 +2441,134 @@ def test_a_wav_whose_header_says_0_samples_is_read_to_its_end(tmp_path):
     with pytest.warns(UserWarning, match=r"its header gives the length"):
         result = kudio.convert_folder(str(tmp_path), tmp_path / "out")
     assert result.written == 1 and not result.failed
+
+
+#: a container, and in it the numbers a program that is stopped has not come back to: the
+#: name of a chunk, how far behind it they are, what is there
+STOPPED = {
+    'RF64': [(b'ds64', 8, bytes(24)), (b'data', 4, b'\xff' * 4)],
+    'AIFF': [(b'SSND', 4, struct.pack('>I', 8)), (b'COMM', 10, bytes(4))],
+    'AU': [(b'.snd', 8, bytes(4))],
+    'CAF': [(b'data', 4, struct.pack('>q', 4))],
+}
+
+
+def _stopped(path, container, y, subtype='PCM_16'):
+    """*path* as soundfile leaves it to a program that is stopped, and its samples."""
+    sf.write(str(path), y, 16000, subtype, format=container)
+    whole, _ = sf.read(str(path), dtype='float32')
+    data = bytearray(path.read_bytes())
+    for name, at, number in STOPPED[container]:
+        at += data.index(name)
+        data[at:at + len(number)] = number
+    path.write_bytes(bytes(data))
+    assert len(sf.read(str(path))[0]) == 0, "read as it is, or this tests nothing"
+    return whole
+
+
+@pytest.mark.parametrize("container, subtype", [
+    (container, subtype) for container in STOPPED
+    for subtype in ('PCM_16', 'PCM_24', 'FLOAT', 'DOUBLE', 'ULAW')])
+@pytest.mark.parametrize("channels", [1, 2])
+def test_a_file_its_program_did_not_finish_is_read(tmp_path, sine, container, subtype, channels):
+    path = tmp_path / "take"
+    whole = _stopped(path, container, np.stack([sine, -sine], axis=1)[:, :channels], subtype)
+    assert len(whole) == len(sine)
+    for read in (lambda: file_load(path, mono=False)[0],
+                 lambda: np.concatenate([b.own for b in file_blocks(path, seconds=0.3)])):
+        with pytest.warns(UserWarning) as caught:
+            assert np.array_equal(read(), whole)
+        assert [str(w.message) for w in caught] == [
+            f"{path}: its header gives the length of its samples as 0, which a recorder that "
+            f"stopped before it could go back to its header leaves; the 1.00 s after the header "
+            f"were read"]
+    for peak in (True, False):
+        with pytest.warns(UserWarning, match="the length of its samples as 0"):
+            info = kudio.audio_info(path, peak=peak)
+        assert (info.frames, info.channels, info.format) == (len(whole), channels, container)
+
+
+def test_a_program_that_is_stopped_leaves_what_the_tests_make(tmp_path):
+    """The programs that write with soundfile, killed after a second of it."""
+    code = ("import os, sys, numpy as np, soundfile as sf\n"
+            "y = np.linspace(-0.5, 0.5, 16000)\n"
+            "files = [sf.SoundFile(sys.argv[1] + form, 'w', 16000, 1, 'PCM_16', format=form)\n"
+            "         for form in ('WAV', 'RF64', 'AIFF', 'AU', 'CAF')]\n"
+            "for f in files:\n"
+            "    f.write(y)\n"
+            "os._exit(1)\n")
+    subprocess.run([sys.executable, "-c", code, str(tmp_path / "a.")], timeout=300)
+    whole = np.round(np.linspace(-0.5, 0.5, 16000) * 32768) / 32768
+    for container in ('WAV', *STOPPED):
+        with pytest.warns(UserWarning, match="the length of its samples as 0"):
+            y, _ = file_load(tmp_path / f"a.{container}")
+        assert len(y) == 16000 and np.max(np.abs(y - whole)) < 1e-4, container
+
+
+def test_a_caf_that_does_not_know_its_length_is_read(tmp_path, sine):
+    """-1 is what the format has for that, and what ffmpeg writes to a pipe."""
+    path = tmp_path / "take.caf"
+    whole = _stopped(path, 'CAF', sine)
+    data = path.read_bytes()
+    at = data.index(b'data') + 4
+    path.write_bytes(data[:at] + b'\xff' * 8 + data[at + 8:])
+    assert np.array_equal(_in_silence(file_load, path)[0], whole)
+    assert _in_silence(kudio.audio_info, path).frames == len(whole)
+
+
+@pytest.mark.parametrize("length", [2 ** 63 - 1, -2 ** 63])
+def test_a_caf_with_a_chunk_that_goes_on_for_ever_is_refused(tmp_path, sine, length):
+    path = tmp_path / "take.caf"
+    sf.write(str(path), sine, 16000, 'PCM_16', format='CAF')
+    data = path.read_bytes()
+    path.write_bytes(data[:52] + struct.pack('>4sq', b'free', length) + data[52:])
+    for read in (file_load, kudio.audio_info):
+        with pytest.raises(AudioIOError, match="malformed"):
+            read(path)
+
+
+def test_an_aiff_that_does_not_know_its_length_is_read(tmp_path, sine):
+    """The least that is one is 8, for two numbers before the samples. ffmpeg leaves 0."""
+    path = tmp_path / "take.aiff"
+    whole = _stopped(path, 'AIFF', sine)
+    data = path.read_bytes()
+    at = data.index(b'SSND') + 4
+    path.write_bytes(data[:at] + bytes(4) + data[at + 4:])
+    assert np.array_equal(_in_silence(file_load, path)[0], whole)
+    assert _in_silence(kudio.audio_info, path).frames == len(whole)
+
+
+#: what may follow the samples: the name of the program, and a chunk of an odd length
+AFTER = {'<4sI': struct.pack('<4sI', b'LIST', 26) + b'INFOISFT\x0e\0\0\0Lavf62.0.100\0\0'
+                 + struct.pack('<4sI', b'junk', 3) + b'abc\0',
+         '>4sI': struct.pack('>4sI', b'NAME', 3) + b'abc\0' + struct.pack('>4sI', b'ANNO', 0),
+         '>4sq': struct.pack('>4sq', b'info', 7) + b'\0\0\0\0abc'}
+
+
+@pytest.mark.parametrize("container, layout", [
+    ('WAV', '<4sI'), ('RF64', '<4sI'), ('AIFF', '>4sI'), ('CAF', '>4sq')])
+def test_a_file_without_samples_is_empty_whatever_follows(tmp_path, container, layout):
+    path = tmp_path / "take"
+    sf.write(str(path), np.zeros(0), 16000, 'PCM_16', format=container)
+    empty = path.read_bytes()
+    for after in (AFTER[layout], AFTER[layout][:-1] if container == 'WAV' else b''):
+        path.write_bytes(empty + after)
+        assert len(_in_silence(file_load, path)[0]) == 0
+        assert _in_silence(lambda p: list(file_blocks(p)), path) == []
+        assert _in_silence(kudio.audio_info, path).frames == 0
+
+
+@pytest.mark.parametrize("container", ['WAV', *STOPPED])
+def test_silence_is_not_taken_for_chunks(tmp_path, container):
+    """Eight bytes of 0 are a chunk without a name and with nothing in it."""
+    path = tmp_path / "take"
+    if container == 'WAV':
+        path.write_bytes(_riff(FMT, _data(0, 32000)))
+    else:
+        _stopped(path, container, np.zeros(16000))
+    with pytest.warns(UserWarning, match="the 1.00 s after the header were read"):
+        y, _ = file_load(path)
+    assert len(y) == 16000
 
 
 def test_a_wav_with_no_samples_is_still_empty(tmp_path):
