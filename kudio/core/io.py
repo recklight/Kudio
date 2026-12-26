@@ -1804,9 +1804,9 @@ def audio_info(source: Union[PathLike, np.ndarray], sr: Optional[int] = None,
     >>> info.duration, info.sr, info.channels, info.subtype
     (3.5, 16000, 1, 'PCM_16')
 
-    ``peak=False`` takes everything but the peak from the header. Only the
-    frames of an MP3 are counted, and a FLAC without a length, which is what
-    an encoder writes to a pipe, is decoded for it. The default reads the
+    ``peak=False`` takes everything but the peak from the header. Only an MP3
+    is read to its end, to count its frames, and a FLAC without a length, which
+    is what an encoder writes to a pipe, is decoded for it. The default reads the
     samples, because every caller so far wanted the peak too, and ``frames``
     is then as many as :func:`file_load` gives. Without the samples it can be
     some more where a decoder leaves out the ends: 1105 of an MP3 that was cut.

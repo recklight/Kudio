@@ -64,9 +64,9 @@ clip.wav: 3.500s, 16000 Hz, 1ch, PCM_16, peak 0.4500
 
 [`audio_info`][kudio.core.io.audio_info] goes through the samples for the peak,
 2^20 of them at a time over all channels, and `frames` and `duration` are then
-what `file_load` gives. `peak=False` keeps to the header, except that it counts
-the frames of an MP3 and decodes a FLAC that gives no length. An array works
-too, with `sr=`. `kudio info` prints the same from a shell.
+what `file_load` gives. `peak=False` keeps to the header, except that it reads the
+whole of an MP3 to count its frames and decodes a FLAC that gives no length. An
+array works too, with `sr=`. `kudio info` prints the same from a shell.
 
 `missing_seconds` is what a file that broke off is short of its header:
 

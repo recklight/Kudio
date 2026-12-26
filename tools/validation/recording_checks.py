@@ -5,11 +5,13 @@ samples taken out at a seam, a passage copied.
 
 Run it from anywhere; it imports the kudio of the checkout it sits in::
 
-    python tools/validation/recording_checks.py
+    python tools/validation/recording_checks.py [--speech DIR]
 
 It needs numpy and scipy and nothing else; I ran it with numpy 2.5.5 and
 scipy 1.18.1 on Python 3.13.9 and with numpy 1.24.4 and scipy 1.10.1 on
-Python 3.9.13, and the counts are the same.
+Python 3.9.13, and the counts are the same. DIR holds recordings of speech:
+for me the test set of VoiceBank-DEMAND (doi:10.7488/ds/2117), its clean and
+its noisy files in a folder each.
 
 The noise is Gaussian, white or under a 4th-order Butterworth low-pass at
 1 kHz or 200 Hz, and its level is given in steps of 16 bits, so noise of one
@@ -26,7 +28,10 @@ What it checks:
    every start, end, value, around_std and step has to be equal.
 2. Seams at 16 kHz, 6000 in each noise: the ratio where the second clip goes
    on from the first, where 1 sample is missing between them and where 137
-   are.
+   are. With --speech also every .wav file under DIR, at 16 kHz, folder by
+   folder: the ratio at every place it can be cut and nothing left out,
+   worked out all at once and held to seam_ratio at 20 of them, and the
+   ratio at those 20 with 1 sample missing and with 137.
 3. Repeats at 48 kHz, in white noise of 20 steps. A passage of exactly
    min_seconds put from one clip of 2 s into another, 300 each at 500, 300,
    100 and 21.3 ms; the same with up to 90 % of the passage silent; 100
@@ -36,17 +41,18 @@ What it checks:
    chance.
 
 It prints each count and exits with 1 if one is past its limit. The run
-takes about two minutes.
+takes about two minutes, and 7 seconds more with the 1648 files of that set.
 """
 from __future__ import annotations
 
+import argparse
 import sys
 import tempfile
 import time
 from pathlib import Path
 
 import numpy as np
-from scipy import signal
+from scipy import ndimage, signal
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
@@ -158,6 +164,17 @@ def check_blocks():
 
 # ------------------------------------------------------------------ seams
 
+def _ratios(y, at, lost):
+    return np.array([kudio.seam_ratio(y[p - 512:p], y[p + lost:p + lost + 512]) for p in at])
+
+
+def _over(name, lost, got):
+    over = np.count_nonzero(got > 2)
+    print(f"  {name}, {lost} missing: {100 * np.mean(got > 1):.2f} %, "
+          f"{100 * over / len(got):.2f} %, {np.nanmax(got):.2f}")
+    return over
+
+
 def check_seams():
     rng = np.random.default_rng(5)
     sr, seams = 16000, 6000
@@ -166,16 +183,50 @@ def check_seams():
         y = noise(rng, 60 * sr, sr, below)
         for lost in (0, 1, 137):
             at = rng.integers(512, len(y) - 512 - lost, seams)
-            got = np.array([kudio.seam_ratio(y[p - 512:p], y[p + lost:p + lost + 512])
-                            for p in at])
-            over = np.count_nonzero(got > 2)
-            print(f"  {name}, {lost} missing: {100 * np.mean(got > 1):.2f} %, "
-                  f"{100 * over / seams:.2f} %, {got.max():.2f}")
+            over = _over(name, lost, _ratios(y, at, lost))
             if not lost:
                 result(f'seam_ratio: over 2 with nothing missing, {name}', seams, over)
             elif lost == 137 and below:
                 result(f'seam_ratio: not over 2 with 137 missing, {name}', seams, seams - over,
                        round((0.01 if below == 200 else 0.3) * seams))
+
+
+def _everywhere(y):
+    """The ratio at every place *y* can be cut and nothing left out, all of them at once."""
+    bends = np.abs(np.diff(y.astype(np.float64), 2))
+    cuts = np.arange(512, len(y) - 511)
+    # the largest of the 510 bends that begin at each place
+    most = ndimage.maximum_filter1d(bends, 510, origin=-255, mode='constant')
+    most = np.maximum(most[cuts - 512], most[cuts])
+    return np.divide(np.maximum(bends[cuts - 2], bends[cuts - 1]), most,
+                     out=np.full(len(cuts), np.nan), where=most > 0)
+
+
+def check_speech(folder):
+    rng = np.random.default_rng(9)
+    for where in sorted({path.parent for path in Path(folder).rglob('*.wav')}):
+        places = over = differ = 0
+        most, got = 0.0, {1: [], 137: []}
+        for path in sorted(where.glob('*.wav')):
+            y, _ = kudio.file_load(path, sr=16000)
+            if len(y) <= 512 + 137 + 512:
+                continue
+            whole = _everywhere(y)
+            places += len(whole)
+            over += np.count_nonzero(whole > 2)
+            most = np.fmax.reduce(whole, initial=most)
+            at = rng.integers(512, len(y) - 512 - 137, 20)
+            differ += not np.array_equal(whole[at - 512], _ratios(y, at, 0), equal_nan=True)
+            for lost, ratios in got.items():
+                ratios.append(_ratios(y, at, lost))
+        files = len(got[1])
+        print(f"The recordings in {where.name}, {files} files: over 2 at {over} of the {places} "
+              f"places with nothing missing, {most:.2f} at the most; at 20 places in each file")
+        for lost, ratios in got.items():
+            _over(where.name, lost, np.concatenate(ratios))
+        result(f'seam_ratio: over 2 with nothing missing, {where.name}', places, over,
+               places // 100000)
+        result(f'seam_ratio: not the same worked out at once, {where.name}', files, differ)
 
 
 # ---------------------------------------------------------------- repeats
@@ -268,6 +319,12 @@ def check_nothing_repeated():
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    parser.add_argument('--speech', metavar='DIR',
+                        help="a folder of recordings to cut and measure the seams of")
+    args = parser.parse_args()
+    if args.speech and not any(Path(args.speech).rglob('*.wav')):
+        parser.error(f"--speech: there is no .wav file under {args.speech}")
     import scipy
     start = time.perf_counter()
     print(f"kudio {kudio.__version__} from {Path(kudio.__file__).parent}; numpy "
@@ -278,17 +335,19 @@ def main():
     check_blocks()
     print()
     check_seams()
+    if args.speech:
+        check_speech(args.speech)
     print()
     check_repeats()
     check_stuck()
     check_nothing_repeated()
     width = max(len(r[0]) for r in RESULTS)
-    print(f"\n{'check':<{width}} {'cases':>5} {'count':>5} {'limit':>5}")
+    print(f"\n{'check':<{width}} {'cases':>8} {'count':>5} {'limit':>5}")
     failed = False
     for check, cases, wrong, allowed in RESULTS:
         over = wrong > allowed
         failed |= over
-        print(f"{check:<{width}} {cases:>5} {wrong:>5} {allowed:>5}{'  PAST' if over else ''}")
+        print(f"{check:<{width}} {cases:>8} {wrong:>5} {allowed:>5}{'  PAST' if over else ''}")
     print(f"\n{time.perf_counter() - start:.0f} s; "
           + ("SOME COUNTS ARE PAST THEIR LIMIT" if failed else "every count within its limit"))
     return 1 if failed else 0

@@ -271,13 +271,14 @@ def seam_ratio(previous: np.ndarray, following: np.ndarray) -> float:
     two of them. The last 512 samples of one file and the first 512 of the next are put
     together, and the bend at a sample is the second difference there. In a recording
     that goes on, the seam is a place like any other, and is the sharpest of the 1022
-    about once in 500 times; hardly ever is it twice as sharp as the rest. So a ratio
-    over 2 says that these two do not belong together.
+    about once in 500 times; it is twice as sharp as the rest at about four places in a
+    million of speech at 16 kHz. So a ratio over 2 most likely means that samples were
+    lost between these two, or that they do not belong together.
 
     A ratio under 2 does not say that nothing was lost. How much shows depends on how
     smooth the sound is: with 137 samples missing at 16 kHz, the ratio is over 2 in nearly
-    all seams of noise below 200 Hz, in three of four below 1 kHz and in none of white
-    noise. Most of what is lost in speech does not show.
+    all seams of noise below 200 Hz, in three of four below 1 kHz, in three of ten in
+    speech and in none of white noise. Most of what is lost in speech does not show.
 
     :param previous: the clip that ends at the seam, mono; its last 512 samples will do.
     :param following: the clip that begins there, at the same rate; its first 512 will do.

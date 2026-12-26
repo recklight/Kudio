@@ -36,7 +36,7 @@
 | `audio_report` 的 `clipped_samples`、`full_scale_samples` | 沒有可比對的實作；1000 個平滑波峰、409 個削掉的正弦波、一段過載的人聲 | 沒有平滑波峰被算到；推到 1.01 倍以上的正弦波，平台全部完整算到 |
 | `audio_report` 的 `sample_step`、`grid_bits` | 沒有可比對的實作；7 種已知格點和 4 段沒有格點的 | 0 |
 | `find_gaps` | 沒有可比對的實作；放進雜訊的 200 段空白、90 分鐘沒有空白的雜訊；同樣的檔案整個讀和分塊讀 | 200 段都找到，沒有多報；90 分鐘裡一段都沒有，但雜訊不到半階時，其中六分鐘最多有 2290 段 `unsure`；分塊和整個讀相差 0 |
-| `seam_ratio` | 沒有可比對的實作；三種雜訊各切 6000 刀，少 0、1、137 個樣本 | 沒少時最大 1.36；少 137 個時，200 Hz 以下有 99.7% 的接縫超過 2，1 kHz 以下 75.0%，白雜訊沒有 |
+| `seam_ratio` | 沒有可比對的實作；三種雜訊各切 6000 刀，少 0、1、137 個樣本；語音也一樣，乾淨的和有雜訊的都有，沒少時算過全部 6500 萬個位置 | 沒少時，雜訊最大 1.36，語音的 6500 萬個位置有 224 個超過 2；少 137 個時，200 Hz 以下有 99.7% 的接縫超過 2，1 kHz 以下 75.0%，語音 30.7%，白雜訊沒有 |
 | `find_repeats` | 沒有可比對的實作；從一段複製到另一段的 1800 段，長度剛好是 `min_seconds`；2 小時沒有重複的雜訊 | 1800 段都在正確的位置找到，沒有多報；2 小時裡一段都沒有 |
 
 ## Hu 與 Loizou 的指標和綜合指標 {#hu-and-loizous-measures-and-the-composite}
@@ -251,15 +251,21 @@ pyloudnorm 0.2.0 讀出來的不一樣，差在它的濾波器，差多少要看
 :   kudio 自己的規則。把前一段最後 512 個樣本和後一段最前面 512 個接起來，用跨在接縫上的兩個
     二階差分裡較大的一個，除以其他 1020 個裡最大的。
 
-腳本在 16 kHz 的一分鐘雜訊上切 6000 刀，切口各少 0、1、137 個樣本。比值超過 2 的接縫有：
+腳本在 16 kHz 的一分鐘雜訊上切 6000 刀，切口各少 0、1、137 個樣本。加上 `--speech DIR`，錄音也照樣切。
+我用的是 VoiceBank-DEMAND 的測試集[^vbd]，兩位說話者的 824 句，乾淨的和有雜訊的各一份，腳本會從
+48 kHz 降到 16 kHz。少 1 個和少 137 個時每個檔切 20 個位置；沒少時把能切的位置全部算過，乾淨的和
+有雜訊的各 3200 萬個。比值超過 2 的接縫有：
 
-| 雜訊 | 沒少 | 少 1 個 | 少 137 個 | 沒少時最大的比值 |
+| 訊號 | 沒少 | 少 1 個 | 少 137 個 | 沒少時最大的比值 |
 |---|---|---|---|---|
 | 白雜訊 | 0 | 0 | 0 | 1.36 |
-| 1 kHz 以下 | 0 | 8.65% | 74.97% | 1.12 |
-| 200 Hz 以下 | 0 | 73.32% | 99.73% | 1.02 |
+| 1 kHz 以下的雜訊 | 0 | 8.65% | 74.97% | 1.12 |
+| 200 Hz 以下的雜訊 | 0 | 73.32% | 99.73% | 1.02 |
+| 語音 | 0.0004% | 0.25% | 31.58% | 3.27 |
+| 有雜訊的語音 | 0.0003% | 0.21% | 29.80% | 3.06 |
 
-所以超過 2 有意義，沒超過 2 沒有。語音在 1 kHz 以上的成分比後兩列多得多，掉的東西大多看不出來。
+最小的兩個是 142 和 82 個位置，一百萬個裡約 4 個和 3 個。所以超過 2 多半是掉了樣本，或兩段本來就
+不相連；沒超過 2 什麼都不能說，語音掉的東西大多看不出來。
 
 ## 重複：`find_repeats` {#repeats-find_repeats}
 
@@ -498,7 +504,7 @@ pysepm 和 pySIIB 是 GPL-3.0，只在 kudio 旁邊執行，kudio 裡沒有它�
 | `stats.py [--repetitions N]` | `bootstrap_ci`、`paired_ci`、`rate_ci`、`paired_rate_ci`、`permutation_test`、`holm` | scipy | 85 s；`--repetitions 500` 時 30 s |
 | `band_limit.py` | `audio_report` 的頻寬上限 | 不需要 | 2 分鐘 |
 | `report_checks.py` | `tonal_lines`，以及 `audio_report` 的削波計數和樣本格點 | 不需要 | 2 分鐘 |
-| `recording_checks.py` | `find_gaps`、`seam_ratio`、`find_repeats` | 不需要 | 2 分鐘 |
+| `recording_checks.py [--speech DIR]` | `find_gaps`、`seam_ratio`、`find_repeats` | 不需要；DIR 是放錄音的資料夾，這裡的數字用的是 VoiceBank-DEMAND 的測試集 | 2 分鐘 |
 | `enhancement_gains.py` | 降噪那一頁[幫不上忙的情況](guide/enhancement.md#where-it-does-not-help)的表和底下的數字 | 不需要 | 5 s |
 | `against_librosa.py [--all] [--long]` | 重新取樣、短時傅立葉轉換與反轉換、梅爾頻帶與 MFCC、靜音切割、`f0`、`time_stretch` | librosa | librosa 0.11 約 1 分鐘、1.0 約 1.5 分鐘；加 `--all --long` 是 6 和 4.5 分鐘 |
 
@@ -594,6 +600,7 @@ librosa 1.0.1；scipy 低於 1.12 的那一段，用的是 numpy 1.24.4、scipy 
 [^yin]: A. de Cheveigné and H. Kawahara, "YIN, a fundamental frequency estimator for speech and music", J. Acoust. Soc. Am. 111(4), pp. 1917-1930, 2002, doi:10.1121/1.1458024.
 [^pyin]: M. Mauch and S. Dixon, "pYIN: A fundamental frequency estimator using probabilistic threshold distributions", Proc. ICASSP 2014, pp. 659-663, doi:10.1109/ICASSP.2014.6853678.
 [^fg66]: J. L. Flanagan and R. M. Golden, "Phase vocoder", Bell System Technical Journal 45(9), pp. 1493-1509, 1966, doi:10.1002/j.1538-7305.1966.tb01706.x.
+[^vbd]: C. Valentini-Botinhao, "Noisy speech database for training speech enhancement algorithms and TTS models", University of Edinburgh, 2017, doi:10.7488/ds/2117.
 [^kr87]: R. M. Karp and M. O. Rabin, "Efficient randomized pattern-matching algorithms", IBM J. Res. Dev. 31(2), pp. 249-260, 1987, doi:10.1147/rd.312.0249.
 [^sch03]: S. Schleimer, D. S. Wilkerson and A. Aiken, "Winnowing: local algorithms for document fingerprinting", Proc. ACM SIGMOD 2003, pp. 76-85, doi:10.1145/872757.872770.
 [^ld99]: J. Laroche and M. Dolson, "Improved phase vocoder time-scale modification of audio", IEEE Trans. Speech Audio Process. 7(3), pp. 323-332, 1999, doi:10.1109/89.759041.

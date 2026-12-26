@@ -48,8 +48,9 @@ may still change in the next minor version:
   that do not overlap, because a gap across an edge would be missed. A `min_seconds`
   is 16 samples or more.
 - `seam_ratio` tells how sharply the signal bends where one file takes over from
-  the last. Over 2, samples were lost between them or they do not belong together;
-  under 2 says nothing.
+  the last. Over 2, most likely samples were lost between them or they do not belong
+  together: speech at 16 kHz with nothing missing is over 2 at about four places in a
+  million. Under 2 says nothing.
 - `find_repeats` finds the passages that are in a list of files or arrays twice,
   sample for sample: a file under two names, a buffer written again. The memory
   grows with `min_seconds`. In a long file at 48 kHz it is 116 MB for 0.5 s, the
@@ -73,7 +74,11 @@ a program wrote to a pipe:
   count of its frames they were a guess.
 - `audio_info(path, peak=False)` goes through the whole of an MP3 to count its frames,
   and decodes a FLAC that gives no length. It looked at the header only, and for any
-  other file soundfile reads it still does.
+  other file soundfile reads it still does. An MP3 of 5 minutes, stereo at 44.1 kHz
+  and 112 kbit/s, takes 4.7 ms instead of 0.3, one of an hour 50 ms instead of 0.4,
+  and a folder with 200 of 5 minutes 0.96 s instead of 0.05. That is with the files
+  in the system's cache: the first time the whole of each comes off the disk, and a
+  slow one or a network drive takes as long over it as over reading the file.
 - An MP3 is read to its end, so some come out longer: one without a count of its
   frames, which stopped where the guess did; on Windows one of more than 932,067
   frames, 6.8 h at 44.1 kHz and 9.3 h at 16, whose count was guessed as well, whatever
@@ -133,8 +138,8 @@ What takes less time:
 
 The times are from an Intel Core i5-13600K under Windows 11 with Python 3.13.9,
 numpy 2.5.5 and scipy 1.18.1 where no others are named, each the middle of
-several runs: eleven for the Synthesizer, seven for `srmr` and `ncm` and for `sdr`
-and the rest of its entry, five for `enhance_folder` and `mcd`.
+several runs: eleven for the Synthesizer, seven for `audio_info`, for `srmr` and
+`ncm` and for `sdr` and the rest of its entry, five for `enhance_folder` and `mcd`.
 
 ### Fixed
 

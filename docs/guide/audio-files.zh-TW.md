@@ -62,8 +62,8 @@ clip.wav: 3.500s, 16000 Hz, 1ch, PCM_16, peak 0.4500
 
 [`audio_info`][kudio.core.io.audio_info] 為了峰值會把樣本讀過一遍，每次讀 2^20 個，所有聲道
 合計；這時 `frames` 和 `duration` 就是 `file_load` 會給的長度。`peak=False` 只看檔頭，例外是
-MP3 要數音框，檔頭沒寫長度的 FLAC 要解碼一遍。也可以傳陣列，同時給 `sr=`。在 shell 裡
-`kudio info` 印出一樣的內容。
+MP3 要整支讀一遍來數音框，檔頭沒寫長度的 FLAC 要解碼一遍。也可以傳陣列，同時給 `sr=`。在
+shell 裡 `kudio info` 印出一樣的內容。
 
 `missing_seconds` 是中途斷掉的檔案比檔頭說的少幾秒：
 

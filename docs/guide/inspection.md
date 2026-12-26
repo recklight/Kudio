@@ -185,13 +185,15 @@ print(f"{kudio.seam_ratio(first, second[160:]):.1f}")      # 10 ms lost between 
 A recorder that starts a new file every few minutes is meant to lose nothing
 between two of them. [`seam_ratio`][kudio.core.inspection.seam_ratio] is how
 sharply the signal bends at the seam, over the sharpest bend in the 512 samples on
-either side. Over 2, the two do not belong together.
+either side. Over 2, most likely samples were lost between the two or they do not
+belong together: in speech at 16 kHz with nothing missing, it is over 2 at about
+four places in a million.
 
 Under 2 says nothing. How much shows depends on how smooth the sound is: with 137
 samples missing at 16 kHz the ratio is over 2 in 99.7% of the seams of noise under
-200 Hz, in 75.0% of those of noise under 1 kHz and in none of white noise ([the
-counts](../validation.md#seams-seam_ratio)). Most of what is lost in speech does
-not show.
+200 Hz, in 75.0% of those of noise under 1 kHz, in 31.6% of those of speech and in
+none of white noise ([the counts](../validation.md#seams-seam_ratio)). Most of what
+is lost in speech does not show.
 
 ### The same passage twice
 

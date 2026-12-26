@@ -41,7 +41,7 @@ scripts, since their recordings are not committed.
 | `audio_report`'s `clipped_samples`, `full_scale_samples` | no implementation; 1000 smooth peaks, 409 cut sines, an overdriven voice | no smooth peak counted; every plateau of a sine driven 1.01 times or more counted in full |
 | `audio_report`'s `sample_step`, `grid_bits` | no implementation; 7 known grids and 4 clips without one | 0 |
 | `find_gaps` | no implementation; 200 gaps put into noise, 90 minutes of noise without one; the same files whole and in blocks | all 200 found and nothing else; none in the 90 minutes, but up to 2290 stretches in six of them are `unsure` where the noise is under half a step; 0 between blocks and whole |
-| `seam_ratio` | no implementation; 6000 cuts in each of three noises, with 0, 1 and 137 samples missing | with none missing 1.36 at the most; with 137 missing over 2 in 99.7% of the seams under 200 Hz, 75.0% under 1 kHz, none in white noise |
+| `seam_ratio` | no implementation; 6000 cuts in each of three noises, with 0, 1 and 137 samples missing; the same in speech, clean and in noise, with 0 missing at all of its 65 million places | with none missing 1.36 at the most in noise, and over 2 at 224 of the 65 million places in speech; with 137 missing over 2 in 99.7% of the seams under 200 Hz, 75.0% under 1 kHz, 30.7% in speech, none in white noise |
 | `find_repeats` | no implementation; 1800 passages of exactly `min_seconds` copied from one clip into another; 2 hours of noise without a copy | all 1800 found in the right place and nothing else; none in the 2 hours |
 
 ## Hu and Loizou's measures and the composite
@@ -306,16 +306,25 @@ Defined by
     samples of both, over the largest of the other 1020.
 
 The script cuts a minute of noise at 16 kHz in 6000 places and leaves out none,
-1 or 137 samples there. These are the seams with a ratio over 2:
+1 or 137 samples there. With `--speech DIR` it does so in recordings too. I gave
+it the test set of VoiceBank-DEMAND,[^vbd] 824 sentences of two speakers, clean
+and in noise, which it resamples from 48 to 16 kHz: 20 places in each file for 1
+and for 137 samples, and with nothing missing every place it can be cut at, 32
+million in the clean files and as many in the noisy ones. These are the seams
+with a ratio over 2:
 
-| Noise | nothing missing | 1 sample | 137 samples | largest with nothing missing |
+| Signal | nothing missing | 1 sample | 137 samples | largest with nothing missing |
 |---|---|---|---|---|
-| white | 0 | 0 | 0 | 1.36 |
-| under 1 kHz | 0 | 8.65% | 74.97% | 1.12 |
-| under 200 Hz | 0 | 73.32% | 99.73% | 1.02 |
+| white noise | 0 | 0 | 0 | 1.36 |
+| noise under 1 kHz | 0 | 8.65% | 74.97% | 1.12 |
+| noise under 200 Hz | 0 | 73.32% | 99.73% | 1.02 |
+| speech | 0.0004% | 0.25% | 31.58% | 3.27 |
+| speech in noise | 0.0003% | 0.21% | 29.80% | 3.06 |
 
-So a ratio over 2 means something and one under 2 does not. Speech has far more
-above 1 kHz than the last two rows, and most of what is lost in it does not show.
+The two small ones are 142 and 82 places, four and three in a million. So a ratio
+over 2 most likely comes from a loss, or from two clips that do not belong
+together, and one under 2 says nothing: most of what is lost in speech does not
+show.
 
 ## Repeats: `find_repeats`
 
@@ -617,7 +626,7 @@ kudio.
 | `stats.py [--repetitions N]` | `bootstrap_ci`, `paired_ci`, `rate_ci`, `paired_rate_ci`, `permutation_test`, `holm` | scipy | 85 s; 30 s with `--repetitions 500` |
 | `band_limit.py` | the band limit of `audio_report` | nothing | 2 minutes |
 | `report_checks.py` | `tonal_lines`, and the clipping count and sample grid of `audio_report` | nothing | 2 minutes |
-| `recording_checks.py` | `find_gaps`, `seam_ratio`, `find_repeats` | nothing | 2 minutes |
+| `recording_checks.py [--speech DIR]` | `find_gaps`, `seam_ratio`, `find_repeats` | nothing; DIR, a folder of recordings, VoiceBank-DEMAND's test set for the numbers here | 2 minutes |
 | `enhancement_gains.py` | the table and figures under [Where it does not help](guide/enhancement.md#where-it-does-not-help) on the Denoising page | nothing | 5 s |
 | `against_librosa.py [--all] [--long]` | resampling, the transform and its inverse, mel bands and MFCC, cutting at silence, `f0`, `time_stretch` | librosa | 1 minute with librosa 0.11, 1.5 with 1.0; 6 and 4.5 with `--all --long` |
 
@@ -723,6 +732,7 @@ on a pair that has something to score.
 [^yin]: A. de Cheveigné and H. Kawahara, "YIN, a fundamental frequency estimator for speech and music", J. Acoust. Soc. Am. 111(4), pp. 1917-1930, 2002, doi:10.1121/1.1458024.
 [^pyin]: M. Mauch and S. Dixon, "pYIN: A fundamental frequency estimator using probabilistic threshold distributions", Proc. ICASSP 2014, pp. 659-663, doi:10.1109/ICASSP.2014.6853678.
 [^fg66]: J. L. Flanagan and R. M. Golden, "Phase vocoder", Bell System Technical Journal 45(9), pp. 1493-1509, 1966, doi:10.1002/j.1538-7305.1966.tb01706.x.
+[^vbd]: C. Valentini-Botinhao, "Noisy speech database for training speech enhancement algorithms and TTS models", University of Edinburgh, 2017, doi:10.7488/ds/2117.
 [^kr87]: R. M. Karp and M. O. Rabin, "Efficient randomized pattern-matching algorithms", IBM J. Res. Dev. 31(2), pp. 249-260, 1987, doi:10.1147/rd.312.0249.
 [^sch03]: S. Schleimer, D. S. Wilkerson and A. Aiken, "Winnowing: local algorithms for document fingerprinting", Proc. ACM SIGMOD 2003, pp. 76-85, doi:10.1145/872757.872770.
 [^ld99]: J. Laroche and M. Dolson, "Improved phase vocoder time-scale modification of audio", IEEE Trans. Speech Audio Process. 7(3), pp. 323-332, 1999, doi:10.1109/89.759041.
