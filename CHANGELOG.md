@@ -144,7 +144,8 @@ and the rest of its entry, five for `enhance_folder` and `mcd`.
   been there, and put that back. Calls now take turns at setting them, and do so only
   while their workers start.
 - Files `file_load` refused are read: a FLAC without a length, as an encoder writes
-  it to a pipe; one with fewer samples than its header says, with a warning; a CAF
+  it to a pipe; one with fewer samples than its header says, with a warning, though
+  not one cut in the middle of a frame where soundfile brings libsndfile 1.2.2; a CAF
   ffmpeg wrote to a pipe; DWVW in an AIFF; GSM 6.10 in a WAV when asked for another
   rate; and an MP3 with a hole in it, up to the hole, with a warning.
 - With soundfile 0.12.1, which has libsndfile 1.2.0, an Ogg that was cut short was
