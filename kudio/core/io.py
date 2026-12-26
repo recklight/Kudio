@@ -665,7 +665,7 @@ def _samples(path: PathLike) -> Optional[_Samples]:
             return _aiff_samples(f, start[8:])
         if start[:4] in (b'.snd', b'dns.') and len(start) == 12:
             return _au_samples(f, start)
-        if start[:4] == b'caff':
+        if start[:4] == b'caff' and len(start) == 12:
             f.seek(8)
             return _caf_samples(f, start[:8])
     return None
@@ -679,11 +679,14 @@ def _chunks(f: BinaryIO, layout: str, pad: int = 2) -> Iterator[Tuple[bytes, int
         if len(chunk) < struct.calcsize(layout):
             return
         name, length = struct.unpack(layout, chunk)
-        start = f.tell()
+        start, left = f.tell(), _left(f)
         yield name, length, chunk
-        if not 0 <= length < 1 << 62:                 # no file goes that far, nor does a seek
+        length += length % pad
+        # Windows goes past the end and reads nothing there. For Linux a seek past the largest
+        # file the disk can have, 4 GB on FAT32, is an error
+        if not 0 <= length < left:
             return
-        f.seek(start + length + length % pad)
+        f.seek(start + length)
 
 
 def _told(length: int, block: int) -> Optional[int]:
@@ -806,8 +809,7 @@ def _au_samples(f: BinaryIO, start: bytes) -> Optional[_Samples]:
         return None
     code, rate, channels = struct.unpack(order + 'III', more)
     block = channels * _AU_WIDTHS.get(code, 0)
-    f.seek(begin)
-    there = max(_left(f), 0)
+    there = max(f.tell() + _left(f) - begin, 0)
     # libsndfile adds the two up in 32 bits with a sign, and past 2 GB reads nothing. Only for
     # 0xFFFFFFFF, a length that is not known, does it read to the end of the file
     lost = length == 0 or begin + length >= 1 << 31 and length != 0xFFFFFFFF
@@ -1320,7 +1322,7 @@ class _Headed(RawIOBase):
         out = memoryview(out).cast('B')
         n = len(self.head[self.at:self.at + len(out)])
         out[:n] = self.head[self.at:self.at + n]
-        if n < len(out):
+        if n < len(out) and self.at + n < self.size:
             # over the end of the head as well: libsndfile takes less for the end of the file
             self.file.seek(self.at + n - len(self.head) + self.skip)
             n += self.file.readinto(out[n:])

@@ -365,6 +365,9 @@ def test_an_mp3_that_does_not_say_how_long_it_is_is_read_to_its_end(tmp_path, sr
     guessed = sf.read(str(path), dtype='float32')[0]
     assert len(guessed) < 0.7 * len(y), "guessed well, or this tests nothing"
     assert np.array_equal(y[:len(guessed)], guessed)
+    # with a small frame in front the guess is too long, and libsndfile gets to the end itself
+    small = _write(tmp_path, "c.mp3", _no_length(sr=sr, channels=channels, kbits=1))
+    assert np.array_equal(y, sf.read(str(small), dtype='float32')[0])
     # and what comes after is the sound: 1105 samples late, as every MP3 is, and one frame
     whole = kudio.file_load(_write(tmp_path, "b.mp3", _mp3(5, sr, channels)), mono=False)[0]
     late = each + 1105
@@ -452,7 +455,8 @@ def test_an_mp3_of_more_frames_than_mpg123_believes_is_read_to_its_end(tmp_path,
     path = _write(tmp_path, "a.mp3", data)
     with contextlib.closing(audio_io._source(path)) as source:
         assert 0 <= n * 576 - source.frames < (3000 if tagged else 1)
-        assert source.fh.frames >= source.frames
+        # where a C long has 64 bits, the first 529 samples were read before the header was made
+        assert len(source.front) + source.fh.frames >= source.frames
 
 
 @pytest.mark.parametrize("sr, channels", [(44100, 2), (16000, 1), (8000, 1)])

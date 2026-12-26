@@ -2530,9 +2530,92 @@ def test_the_seconds_of_samples_are_counted(tmp_path, average):
         kudio.audio_info(path, peak=False)
 
 
+class _OnACard(io.FileIO):
+    """A file on a disk that cannot have a larger one. On Linux a seek past that is an error,
+    from 4 GB on with FAT32; Windows goes there and reads nothing."""
+
+    def seek(self, offset, whence=os.SEEK_SET):
+        end = os.fstat(self.fileno()).st_size
+        if offset + (0, self.tell(), end)[whence] > end:
+            raise OSError(22, "Invalid argument")
+        return super().seek(offset, whence)
+
+
+def _sent_on(container, length):
+    """500 samples, where a header or what looks like one sends whoever reads it *length* bytes
+    on: from the samples, from what is in front of them, or from the sound itself, which begins
+    like a chunk and has no length."""
+    out = io.BytesIO()
+    noise = np.random.default_rng(0).integers(-9000, 9000, 500).astype(np.int16)
+    sf.write(out, noise, 16000, 'PCM_16', format=container)
+    data = out.getvalue()
+    if container == 'AU':
+        told = struct.pack('>I', length)
+        return {'samples': data[:8] + told + data[12:], 'before': data[:4] + told + data[8:]}
+    layout, name, lead = {'AIFF': ('>4sI', b'SSND', 8), 'CAF': ('>4sq', b'data', 4)}.get(
+        container, ('<4sI', b'data', 0))
+    at, size = data.index(name), struct.calcsize(layout)
+    head, body, long = data[:at], data[at + size:], length
+    if container == 'RF64':
+        length = min(length, 0xFFFFFFFF)
+
+    def file(told, long, before=b'', sound=body):
+        first = head
+        if container == 'RF64':
+            place = head.index(b'ds64') + 16
+            first = head[:place] + struct.pack('<Q', long) + head[place + 8:]
+        return first + before + struct.pack(layout, name, told) + sound
+
+    like = struct.pack(layout, b'take', length)
+    return {'samples': file(length, long), 'before': file(len(body), len(body), like),
+            'sound': file(lead, 0, b'', body[:lead] + like + body[lead + size:])}
+
+
+@pytest.mark.parametrize("container, length", [
+    *((container, 0xFFFFFFFF) for container in ('WAV', 'RF64', 'AIFF', 'AU', 'CAF')),
+    *((container, length) for container in ('RF64', 'CAF') for length in (1 << 45, (1 << 62) - 1))])
+def test_no_header_sends_it_past_the_end_of_a_card(tmp_path, monkeypatch, container, length):
+    def heard(read, path):
+        with warnings.catch_warnings(record=True) as said:
+            warnings.simplefilter("always")
+            try:
+                return read(path), [str(w.message) for w in said]
+            except AudioIOError as e:
+                return str(e)
+
+    reads = (audio_io._samples, lambda p: file_load(p)[0].tolist(), kudio.audio_info,
+             lambda p: kudio.audio_info(p, peak=False),
+             lambda p: [block.own.tolist() for block in file_blocks(p, seconds=0.01)],
+             lambda p: kudio.find_repeats([p], min_seconds=0.01))
+    for where, data in _sent_on(container, length).items():
+        path = tmp_path / where
+        path.write_bytes(data)
+        expected = [heard(read, path) for read in reads]
+        with monkeypatch.context() as patch:
+            patch.setattr(audio_io, "open", lambda path, mode: _OnACard(path), raising=False)
+            assert [heard(read, path) for read in reads] == expected, where
+        if where == 'sound':
+            assert len(expected[1][0]) == 500
+
+
+def test_a_header_put_right_ends_where_its_file_does(tmp_path, monkeypatch):
+    monkeypatch.setattr(audio_io, "open", lambda path, mode: _OnACard(path), raising=False)
+    path = tmp_path / "take"
+    path.write_bytes(b'0123456789')
+    with contextlib.closing(audio_io._Headed(path, b'ab', 7)) as f:
+        assert f.read() == b'ab789'
+        for place in (5, 6, 1 << 45):
+            f.seek(place)
+            assert f.read(4) == b''
+        f.seek(1)
+        assert f.read(3) == b'b78'
+
+
 @pytest.mark.parametrize("container", ['WAV', 'RF64', 'AIFF', 'AU', 'CAF'])
-def test_no_header_is_too_broken_for_its_samples_to_be_looked_for(tmp_path, sine, container):
+def test_no_header_is_too_broken_for_its_samples_to_be_looked_for(tmp_path, monkeypatch, sine,
+                                                                  container):
     from kudio.core.io import _samples
+    monkeypatch.setattr(audio_io, "open", lambda path, mode: _OnACard(path), raising=False)
     path = tmp_path / "take"
     sf.write(str(path), sine[:500], 16000, 'PCM_16', format=container)
     whole = path.read_bytes()
