@@ -160,7 +160,9 @@ encoding  : WAV / PCM_24
 peak      : 0.2922
 ```
 
-The header, and the peak read a block at a time ([`audio_info`][kudio.core.io.audio_info]).
+The samples are read a block at a time, for the peak and the length
+([`audio_info`][kudio.core.io.audio_info]). A file that ends before its header says is
+described as what is there, with a warning.
 
 ### report
 

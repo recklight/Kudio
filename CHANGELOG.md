@@ -32,7 +32,59 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   sooner on four threads each than on one with clips of 10 s, and 7 % later with
   clips of 60 s; eight finish 12 % later with clips of 10 s.
 
+For recordings too long to hold, and what goes wrong in them. `file_blocks`,
+`Block`, `find_gaps`, `Gaps`, `seam_ratio` and `find_repeats` are new in 5.3, and
+may still change in the next minor version:
+
+- `file_blocks` reads a file a block at a time, where `file_load` takes 1.4 GB for
+  an hour of stereo at 48 kHz. A `Block` has its `samples`, where in the file they
+  are, and, with `margin=`, some of the blocks on either side. The `own` samples of
+  the blocks, joined, are what `file_load(path, mono=False)` gives, to the bit.
+- `find_gaps` lists the stretches of 50 ms or more where the value does not change,
+  because no samples arrived or the input was driven flat. What a very quiet
+  recording does by itself is kept apart, in `Gaps.unsure`. `Gaps.join` makes what
+  was found in blocks the same as in the whole file.
+- `seam_ratio` tells how sharply the signal bends where one file takes over from
+  the last. Over 2, samples were lost between them or they do not belong together;
+  under 2 says nothing.
+- `find_repeats` finds the passages that are in a list of files or arrays twice,
+  sample for sample: a file under two names, a buffer written again. The memory
+  grows with `min_seconds`. In a long file at 48 kHz it is 116 MB for 0.5 s, the
+  default, 239 MB for 10 s, 661 MB for 30 s and 940 MB for 43.69 s, the most it
+  takes.
+- `AudioInfo.missing_seconds` is how much shorter a file is than its header says:
+  0.0 for one that is whole, None where the header does not say.
+
 ### Changed
+
+What a file gives, for whoever comes from 5.2.0. A whole one gives the same samples:
+
+- `frames` and `duration` of `audio_info` are what is in the file. For an MP3 that
+  was cut short they were what its header says, and that is now `duration +
+  missing_seconds`, to a tenth of a second. For an MP3 without a count of its frames
+  they were a guess.
+- An MP3 is read to its end, so some come out longer: one without a count of its
+  frames, which stopped where the guess did, and several put one behind the other,
+  of which only the first was read. One from an encoder that was stopped, with a
+  count of 0 in its header, also begins earlier, by 529 samples in those I made with
+  ffmpeg, since the encoder's delay is now taken off. MP3 files of different rates,
+  or one mono and one stereo, are still read only as far as the first goes, without a
+  warning.
+- More files that are shorter than their header says give the warning a WAV gave:
+  RF64, AIFF, AU, a WAV of 2 GB or more by its header, and an MP3. Where warnings
+  are errors, that stops the program.
+
+Refused now:
+
+- `audio_info(path, peak=False)` refuses a FLAC that gives no length and cannot be
+  decoded. It gave 2^63 - 1 frames.
+- With soundfile 0.12.1, `file_load(path, sr=...)` refuses a FLAC whose damaged
+  header gives it nothing to read, as it did without `sr`. It gave 0 samples and no
+  warning.
+- `find_gaps` takes a `min_seconds` of 16 samples or more, and `find_repeats` one of
+  128 to 2,097,152. The message says what to set at the rate of the file.
+
+What takes less time:
 
 - `srmr` and `ncm` work on their bands on several threads. On four, a clip of 10 s
   at 16 kHz takes `srmr` 223 ms instead of 549, 2.46 times as fast, and `ncm` 173
@@ -81,6 +133,26 @@ and the rest of its entry, five for `enhance_folder` and `mcd`.
   for the rest of the process: the second took what the first had set for what had
   been there, and put that back. Calls now take turns at setting them, and do so only
   while their workers start.
+- Files `file_load` refused are read: a FLAC without a length, as an encoder writes
+  it to a pipe; one with fewer samples than its header says, with a warning; a CAF
+  ffmpeg wrote to a pipe; DWVW in an AIFF; GSM 6.10 in a WAV when asked for another
+  rate; and an MP3 with a hole in it, up to the hole, with a warning.
+- With soundfile 0.12.1, which has libsndfile 1.2.0, an Ogg that was cut short was
+  refused by `file_load`, and `audio_info` never came back from one. It is read as
+  far as it goes, as with later versions. There is no warning, because an Ogg does
+  not say how long it is.
+- An RF64, AIFF, AU or CAF from a recorder that stopped before it could write the
+  length into its header is read to its end, with a warning, as a WAV was. It gave
+  0 samples without a word, or was refused. An AU that gives a length of 2 GB or
+  more is read as well, where it gave 0 samples.
+- A whole WAV of 24 bits or six channels whose header has the length some programs
+  leave when they write to a pipe, 0x7FFFF000 rounded down to a whole frame, is no
+  longer said to be cut short.
+- An empty WAV with a LIST chunk behind it has 0 samples. The chunk was read as
+  sound, with a warning: 17 samples of noise where it held the name of a program.
+- `audio_info` reads 2^20 samples at a time over all channels, where it was 2^20 for
+  each of them. An MP3 of 40 KB whose header says five hours is no longer given the
+  memory for five hours.
 
 ## [5.2.0] - 2026-12-16
 

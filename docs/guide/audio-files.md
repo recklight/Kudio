@@ -39,6 +39,7 @@ the files this block makes; run it in an empty folder.
 |---|---|
 | see a file's rate, length, format and peak without loading it | [`audio_info`][kudio.core.io.audio_info] |
 | load a file as float32, at its own rate or another | [`file_load`][kudio.core.io.file_load] |
+| go through a recording too long to hold, a block at a time | [`file_blocks`][kudio.core.blocks.file_blocks] |
 | write an array to a file | [`save_wave`][kudio.core.io.save_wave] |
 | change the rate of an array already in memory | [`resample`][kudio.core.io.resample] |
 | collect the `.wav` files of folders and lists | [`check_input`][kudio.core.io.check_input], [`load_waves`][kudio.core.io.load_waves], [`copy_waves`][kudio.core.io.copy_waves] |
@@ -61,9 +62,28 @@ clip.wav: 3.500s, 16000 Hz, 1ch, PCM_16, peak 0.4500
 56000 3.5 PCM_16 WAV
 ```
 
-[`audio_info`][kudio.core.io.audio_info] reads everything but the peak from the
-header. The peak is read 2^20 frames at a time; `peak=False` skips it. An
-array works too, with `sr=`. `kudio info` prints the same from a shell.
+[`audio_info`][kudio.core.io.audio_info] goes through the samples for the peak,
+2^20 of them at a time over all channels, and `frames` and `duration` are then
+what `file_load` gives. `peak=False` keeps to the header, except that it counts
+the frames of an MP3 and decodes a FLAC that gives no length. An array works
+too, with `sr=`. `kudio info` prints the same from a shell.
+
+`missing_seconds` is what a file that broke off is short of its header:
+
+```python
+data = Path("clip.wav").read_bytes()
+Path("cut.wav").write_bytes(data[:len(data) // 2])     # a copy that broke off
+info = kudio.audio_info("cut.wav")
+print(info.duration, info.missing_seconds)
+```
+
+```text
+1.7493125 1.7506875
+```
+
+It warns as well. A file that is whole has 0.0, and None means that the header
+does not say or cannot be held to it, as in an Ogg. A FLAC shows it only once its
+samples were read, so not with `peak=False`.
 
 ## Loading a file
 
@@ -109,6 +129,59 @@ it reads an m4a that somebody named `.wav`.
 An encoder pads its last block, so 2 s of sound comes back as 2.043 s from a
 bare AAC stream and 2.000 s from an m4a: [line such files
 up](metrics.md#finding-the-delay) before comparing them sample by sample.
+
+### Files cut short or joined
+
+A WAV, RF64, AIFF, AU or MP3 that ends before its header says is read as far as
+it goes, with a warning. An Ogg does not say how long it is, so one that was cut
+short loads as a shorter clip and nothing tells you. A CAF cut short is refused.
+Of a FLAC cut in the middle of a frame, libsndfile 1.2.0 gives what comes before
+it, with a warning from kudio, and 1.2.2 gives nothing.
+
+MP3 files put one behind the other are read to the end of the last, as long as
+they have the same rate and the same number of channels. Where the second has
+another rate, or one is mono and the other stereo, **only the first is read, and
+there is no warning**: look at the duration.
+
+Between two frames of an MP3 the decoder skips tags and up to 1023 bytes of
+anything else. A larger hole ends the reading, with a warning if there is more
+behind it. Behind the last frame such bytes do no harm where the file says how
+many frames it has, in a Xing or Info header. Without one, over 1 kB of them has
+a file of constant bit rate refused, and may have one of variable bit rate
+refused, though all of its sound is there.
+
+## Reading a long file in blocks
+
+`file_load` puts the whole of a recording in memory, 1.4 GB for an hour of stereo
+at 48 kHz. [`file_blocks`][kudio.core.blocks.file_blocks] gives it a block at a
+time. It is new in 5.3, and may still change in the next minor version.
+
+```python
+for block in kudio.file_blocks("clip.wav", seconds=1, margin=0.1):
+    begins = (block.offset + block.before) / block.sr
+    rms = np.sqrt(np.mean(block.own ** 2))
+    print(f"{begins:.3f} s: {len(block.samples)} samples, {len(block.own)} its own, RMS {rms:.3f}")
+```
+
+```text
+0.000 s: 15600 samples, 14000 its own, RMS 0.318
+0.875 s: 17200 samples, 14000 its own, RMS 0.318
+1.750 s: 17200 samples, 14000 its own, RMS 0.318
+2.625 s: 15600 samples, 14000 its own, RMS 0.318
+```
+
+`seconds` is the most a block may be. Where the length is known the blocks are
+equally long, so that the last is no scrap. Their `own` samples, joined, are those
+of `file_load(path, mono=False)`: the file's own rate, channels last. `samples`
+has the margins too, `margin` seconds of the block before and of the one after,
+for a filter or a frame that has to see across the edge. `offset` is the place of
+`samples[0]` in the file. [Gaps in a long
+file](inspection.md#gaps-in-a-long-file) is an example of it.
+
+`start=` and `end=` take a part of the file, in seconds. An MP3, an Ogg and
+whatever goes through ffmpeg are decoded from the beginning even so, since a
+decoder that begins in the middle gives other samples for a while. Read a long one
+in one go rather than in parts.
 
 ## Writing a file
 
@@ -284,8 +357,9 @@ returns `False` without writing when two clips would land on one file.
 
 | Function | Refuses | Goes on |
 |---|---|---|
-| [`file_load`][kudio.core.io.file_load] | a file it cannot read, with the path and the reason (`AudioIOError`): a missing file, an empty path, a folder, a file named `.wav`, `.flac` and so on that is not one, a FLAC cut short, m4a and the like without the `compressed` extra or ffmpeg; NaN or inf samples when asked for another rate, since a resampler would spread them (`AudioIOError`); a rate of 0, NaN, `True` or 16000.5 (`ValueError`) | a WAV that ends before its header says is read as far as it goes, with a warning such as `take.wav: the header says 6.00 s and 3.00 s are there, 96022 bytes fewer`; a header that gives the length of the samples as 0, which a recorder that stopped before it could go back to its header leaves, is read to the end of the file, with a warning that says how much was read; 0x7FFFF000 and up, which streaming writers leave, is not held against it. NaN or inf at the file's own rate load, with a warning that counts them |
-| [`audio_info`][kudio.core.io.audio_info] | a file it cannot read, an empty path, a folder (`AudioIOError`) | |
+| [`file_load`][kudio.core.io.file_load] | a file it cannot read, with the path and the reason (`AudioIOError`): a missing file, an empty path, a folder, a file named `.wav`, `.flac` and so on that is not one, a CAF cut short, a FLAC the decoder gives up on, an MP3 with too much behind its last frame ([which ones](#files-cut-short-or-joined)), m4a and the like without the `compressed` extra or ffmpeg; NaN or inf samples when asked for another rate, since a resampler would spread them (`AudioIOError`); a rate of 0, NaN, `True` or 16000.5 (`ValueError`) | a WAV, RF64, AIFF, AU, FLAC or MP3 that ends before its header says is read as far as it goes, with a warning such as `take.wav: the header says 6.00 s and 3.00 s are there, 96022 bytes fewer`; a WAV, RF64, AIFF, AU or CAF whose header gives the length of the samples as 0, which a recorder that stopped before it could go back to its header leaves, is read to the end of the file, with a warning that says how much was read; the lengths streaming writers leave, 0x7FFFF000 and 0xFFFFFFFF among them, are not held against a file. NaN or inf at the file's own rate load, with a warning that counts them |
+| [`audio_info`][kudio.core.io.audio_info] | a file it cannot read, an empty path, a folder (`AudioIOError`) | a file cut short is described as what is there, with the warning `file_load` gives, and `missing_seconds` is the rest |
+| [`file_blocks`][kudio.core.blocks.file_blocks] | what `file_load` refuses, at the first block, or at the one where the decoder gives up (`AudioIOError`); a time that is not finite, `seconds` of 0 or less, a negative `margin` or `start`, an `end` that is not after `start` (`ValueError`) | the warnings are those of `file_load`; NaN or inf is given as it is, with a warning that says where the first is; a `start` past the end gives no block |
 | [`save_wave`][kudio.core.io.save_wave] | NaN or inf samples, samples past 3.4e38 in a subtype it writes from float32, such as `PCM_16`, `PCM_24` or `FLOAT` (`PCM_32` and `DOUBLE`, written from float64, take them), a subtype the container does not hold, a rate its header cannot hold, more channels than the format takes (FLAC up to 8, with the most it takes in the message), OGG Vorbis with 256 channels or more or above 200000 Hz, a DWVW subtype in any container, RAW included, which libsndfile writes and cannot read, samples libsndfile would write wrong, an empty path, a path that is a folder or lies below a file (`notes/out.wav` where `notes` is a file), an ALAC file libsndfile wrote wrong, as it writes loud noise (`AudioIOError`); int64 samples, channels first, a rate that is not a positive whole number (`ValueError`) | samples past full scale in an integer subtype are clipped, with a warning that counts them |
 | [`resample`][kudio.core.io.resample] | when it changes the rate: NaN or inf, and samples past 3.4e38, which float32, the type it works in, cannot hold (`ValueError`) | |
 | [`convert_folder`][kudio.core.io.convert_folder] | `peak=` with `lufs=`, `dst` the same folder as `src`, also through a link, a `dst` that is a file, lies below a file or is an empty path (`ValueError`); a source that is not there, has no `.wav` file in it, or is given as an empty path (`AudioIOError`) | a file that fails goes into `failed` with its reason, and the result is falsy; under `lufs=` that is a file shorter than 0.4 s. A quiet file with one loud transient is pushed past full scale, with a warning, and clipped when written |

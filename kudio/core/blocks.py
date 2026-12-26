@@ -86,10 +86,10 @@ def file_blocks(path: PathLike, *, seconds: float = 60.0, margin: float = 0.0,
     rather than in parts that each begin at 0 again.
 
     A file that ends before its header says is read as far as it goes. There is a warning for
-    a WAV, a FLAC, an MP3 whose header gives the number of its frames, and what is left to
-    ffmpeg. There is none for an Ogg, an AIFF or any other: libsndfile takes what is there for
-    the whole of it. One the decoder gives up on is an error at the block where it does; the
-    blocks before it you have by then.
+    a WAV, an RF64, an AIFF, an AU, a FLAC, an MP3 whose header gives the number of its frames,
+    and what is left to ffmpeg. There is none for an Ogg or any other: libsndfile takes what is
+    there for the whole of it. One the decoder gives up on is an error at the block where it
+    does; the blocks before it you have by then.
 
     The file is closed after the last block, or when you leave the loop. If you keep the
     iterator in a variable and stop early, call its ``close()``.

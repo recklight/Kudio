@@ -257,9 +257,8 @@ def seam_ratio(previous: np.ndarray, following: np.ndarray) -> float:
 
     A ratio under 2 does not say that nothing was lost. How much shows depends on how
     smooth the sound is: with 137 samples missing at 16 kHz, the ratio is over 2 in nearly
-    all seams of noise below 200 Hz, in three of four below 1 kHz, in fewer than three of
-    ten of speech and in none of white noise. One missing sample hardly ever shows in
-    speech.
+    all seams of noise below 200 Hz, in three of four below 1 kHz and in none of white
+    noise. Most of what is lost in speech does not show.
 
     :param previous: the clip that ends at the seam, mono; its last 512 samples will do.
     :param following: the clip that begins there, at the same rate; its first 512 will do.
@@ -298,7 +297,7 @@ def find_transients(y: np.ndarray, sr: int, *, min_rise_db: float = 15.0) -> Lis
     down from its loudest within 100 ms. This says that there was a sound, not what it was.
 
     It is meant for a recording that is steady otherwise: a machine that runs, a room at night.
-    In speech the beginnings of words are told as well, about 9 a minute. In steady noise,
+    In speech the beginnings of words are told as well. In steady noise,
     knocks 20 dB above it are all found, and one in ten of those 15 dB above it, since their
     loudest 5 ms seldom fall into one frame.
 

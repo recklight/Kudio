@@ -1493,7 +1493,11 @@ def file_load(wav_dir: PathLike, sr: Optional[int] = None, mono: bool = True
     whichever *sr* is asked for; neither comes with kudio. A file that gives
     less than its header promises, or is not recognised as what its extension
     says, is read with a warning. An MP3 is read to its end, also where its
-    header gives fewer frames than there are, or none.
+    header gives fewer frames than there are, or none, and where several were
+    put one behind the other. One of another rate or another number of channels
+    ends it: only what comes before that is read, without a warning. An MP3 that
+    does not say how many frames it has can be refused for what stands behind the
+    last one, from about 1 kB of anything but a tag.
 
     Multi-channel audio (``mono=False``) comes back **channels last**, shaped
     ``(frames, channels)`` -- the layout soundfile uses and the one

@@ -38,6 +38,7 @@ kudio 載入的波形都是 float32 的 NumPy 陣列，±1.0 是滿刻度：單�
 |---|---|
 | 不載入就看檔案的取樣率、長度、格式和峰值 | [`audio_info`][kudio.core.io.audio_info] |
 | 把檔案載入成 float32，用它自己的取樣率或另一個 | [`file_load`][kudio.core.io.file_load] |
+| 一塊一塊讀完一段長到放不進記憶體的錄音 | [`file_blocks`][kudio.core.blocks.file_blocks] |
 | 把陣列寫成檔案 | [`save_wave`][kudio.core.io.save_wave] |
 | 改變已經在記憶體裡的陣列的取樣率 | [`resample`][kudio.core.io.resample] |
 | 蒐集資料夾和清單裡的 `.wav` 檔 | [`check_input`][kudio.core.io.check_input]、[`load_waves`][kudio.core.io.load_waves]、[`copy_waves`][kudio.core.io.copy_waves] |
@@ -59,9 +60,26 @@ clip.wav: 3.500s, 16000 Hz, 1ch, PCM_16, peak 0.4500
 56000 3.5 PCM_16 WAV
 ```
 
-[`audio_info`][kudio.core.io.audio_info] 除了峰值以外都從檔頭讀。峰值每次讀 2^20 個
-frame；`peak=False` 就不讀。也可以傳陣列，同時給 `sr=`。在 shell 裡 `kudio info`
-印出一樣的內容。
+[`audio_info`][kudio.core.io.audio_info] 為了峰值會把樣本讀過一遍，每次讀 2^20 個，所有聲道
+合計；這時 `frames` 和 `duration` 就是 `file_load` 會給的長度。`peak=False` 只看檔頭，例外是
+MP3 要數音框，檔頭沒寫長度的 FLAC 要解碼一遍。也可以傳陣列，同時給 `sr=`。在 shell 裡
+`kudio info` 印出一樣的內容。
+
+`missing_seconds` 是中途斷掉的檔案比檔頭說的少幾秒：
+
+```python
+data = Path("clip.wav").read_bytes()
+Path("cut.wav").write_bytes(data[:len(data) // 2])     # a copy that broke off
+info = kudio.audio_info("cut.wav")
+print(info.duration, info.missing_seconds)
+```
+
+```text
+1.7493125 1.7506875
+```
+
+這時也會發出警告。完整的檔案是 0.0；None 表示檔頭沒寫長度，或寫了但不能當真，Ogg 就是這樣。FLAC 要把
+樣本讀過才知道，所以 `peak=False` 時沒有。
 
 ## 載入檔案 {#loading-a-file}
 
@@ -101,6 +119,48 @@ pip install "kudio[compressed]"
 
 編碼器會補滿最後一個區塊，所以 2 s 的聲音，從裸的 AAC 串流讀回來是 2.043 s，從 m4a
 是 2.000 s：逐樣本比較之前，先[對齊這類檔案](metrics.md#finding-the-delay)。
+
+### 剪斷的檔案和接在一起的檔案 {#files-cut-short-or-joined}
+
+WAV、RF64、AIFF、AU 和 MP3 比檔頭說的短時，讀到哪算到哪，並發出警告。Ogg 沒有寫自己多長，
+剪斷了就只是一段比較短的錄音，不會有任何提示。剪斷的 CAF 會被拒絕。FLAC 斷在一個音框中間時，
+libsndfile 1.2.0 給得出前面的部分，kudio 會發出警告；1.2.2 什麼都不給。
+
+幾支 MP3 接成一支，會一路讀到最後一支的結尾，條件是取樣率和聲道數都相同。後面那支的取樣率
+不同，或是一支單聲道、一支立體聲，**就只讀到第一支，而且沒有警告**，要自己看長度對不對。
+
+MP3 的兩個音框之間，解碼器會跳過標籤，以及最多 1023 個位元組的其他東西。洞再大就讀到那裡
+為止，後面還有聲音的話會發出警告。最後一個音框後面有這類位元組，只要檔案自己寫了有幾個音框
+（Xing 或 Info 檔頭），就沒有影響。沒寫的話，超過 1 kB 時，固定位元率的檔案會被拒絕，可變
+位元率的也可能被拒絕，雖然聲音全都在。
+
+## 一塊一塊讀長檔 {#reading-a-long-file-in-blocks}
+
+`file_load` 會把整段錄音放進記憶體，48 kHz 立體聲一小時是 1.4 GB。
+[`file_blocks`][kudio.core.blocks.file_blocks] 一次給一塊。它是 5.3 新加的，下一個次版本還
+可能改。
+
+```python
+for block in kudio.file_blocks("clip.wav", seconds=1, margin=0.1):
+    begins = (block.offset + block.before) / block.sr
+    rms = np.sqrt(np.mean(block.own ** 2))
+    print(f"{begins:.3f} s: {len(block.samples)} samples, {len(block.own)} its own, RMS {rms:.3f}")
+```
+
+```text
+0.000 s: 15600 samples, 14000 its own, RMS 0.318
+0.875 s: 17200 samples, 14000 its own, RMS 0.318
+1.750 s: 17200 samples, 14000 its own, RMS 0.318
+2.625 s: 15600 samples, 14000 its own, RMS 0.318
+```
+
+`seconds` 是一塊最長多長。知道總長度時每塊一樣長，最後才不會剩一小截。把每塊的 `own` 接起來，
+就是 `file_load(path, mono=False)` 給的樣本：檔案自己的取樣率，聲道在後。`samples` 還包含前後
+兩塊各 `margin` 秒的樣本，給需要看到邊界另一側的濾波器或音框用。`offset` 是 `samples[0]` 在
+檔案裡的位置。[長檔裡的空白](inspection.md#gaps-in-a-long-file)是一個例子。
+
+`start=` 和 `end=` 只取檔案的一段，單位是秒。MP3、Ogg 和要靠 ffmpeg 的格式還是得從頭解碼，因為
+解碼器從中間開始時，前面一小段給的樣本不一樣。所以長檔請一次讀完，不要分成好幾段各讀各的。
 
 ## 寫入檔案 {#writing-a-file}
 
@@ -262,8 +322,9 @@ take.v2_2.wav
 
 | 函式 | 拒絕 | 照做 |
 |---|---|---|
-| [`file_load`][kudio.core.io.file_load] | 讀不了的檔案，寫明路徑和原因（`AudioIOError`）：不存在的檔案、空的路徑、資料夾、副檔名是 `.wav`、`.flac` 這類卻不是那種檔的檔案、截斷的 FLAC、沒裝 `compressed` 套件組或 ffmpeg 時的 m4a 這類檔案；要換取樣率時含 NaN 或 inf 的樣本，因為重新取樣會把它們擴散出去（`AudioIOError`）；取樣率是 0、NaN、`True` 或 16000.5（`ValueError`） | 資料比檔頭說的短的 WAV 會讀到哪算到哪，並發出警告，例如 `take.wav: the header says 6.00 s and 3.00 s are there, 96022 bytes fewer`；檔頭把樣本長度寫成 0 的（錄音程式來不及回頭改檔頭就停了，會留下這種檔）會讀到檔尾，並發出警告說讀了多少；0x7FFFF000 以上（串流寫入程式會留下這種值）不算問題。含 NaN 或 inf 的檔案以原取樣率照常載入，並發出警告算出個數 |
-| [`audio_info`][kudio.core.io.audio_info] | 讀不了的檔案、空的路徑、資料夾（`AudioIOError`） | |
+| [`file_load`][kudio.core.io.file_load] | 讀不了的檔案，寫明路徑和原因（`AudioIOError`）：不存在的檔案、空的路徑、資料夾、副檔名是 `.wav`、`.flac` 這類卻不是那種檔的檔案、剪斷的 CAF、解碼器讀不下去的 FLAC、最後一個音框後面多了太多東西的 MP3（[哪些](#files-cut-short-or-joined)）、沒裝 `compressed` 套件組或 ffmpeg 時的 m4a 這類檔案；要換取樣率時含 NaN 或 inf 的樣本，因為重新取樣會把它們擴散出去（`AudioIOError`）；取樣率是 0、NaN、`True` 或 16000.5（`ValueError`） | 比檔頭說的短的 WAV、RF64、AIFF、AU、FLAC 和 MP3 會讀到哪算到哪，並發出警告，例如 `take.wav: the header says 6.00 s and 3.00 s are there, 96022 bytes fewer`；檔頭把樣本長度寫成 0 的 WAV、RF64、AIFF、AU 和 CAF（錄音程式來不及回頭改檔頭就停了，會留下這種檔）會讀到檔尾，並發出警告說讀了多少；串流寫入程式會留下的長度（0x7FFFF000、0xFFFFFFFF 這些）不算問題。含 NaN 或 inf 的檔案以原取樣率照常載入，並發出警告算出個數 |
+| [`audio_info`][kudio.core.io.audio_info] | 讀不了的檔案、空的路徑、資料夾（`AudioIOError`） | 剪斷的檔案照實際有的部分描述，警告和 `file_load` 一樣，`missing_seconds` 是少掉的部分 |
+| [`file_blocks`][kudio.core.blocks.file_blocks] | `file_load` 會拒絕的檔案，在讀第一塊時，或解碼器讀不下去的那一塊（`AudioIOError`）；不是有限數的時間、`seconds` 是 0 或負的、`margin` 或 `start` 是負的、`end` 不在 `start` 之後（`ValueError`） | 警告和 `file_load` 一樣；NaN 或 inf 照原樣給，並發出警告說第一個在哪裡；`start` 超過檔尾時一塊都沒有 |
 | [`save_wave`][kudio.core.io.save_wave] | NaN 或 inf 樣本、用 float32 寫的 subtype（例如 `PCM_16`、`PCM_24`、`FLOAT`；`PCM_32` 和 `DOUBLE` 用 float64 寫，收得下）裡超過 3.4e38 的樣本、容器不收的 subtype、檔頭存不了的取樣率、超過格式上限的聲道數（FLAC 最多 8 個，訊息會寫出上限）、256 個聲道以上或高於 200000 Hz 的 OGG Vorbis、任何容器裡的 DWVW subtype（RAW 也一樣，libsndfile 寫得出來卻讀不回來）、libsndfile 會寫錯的樣本、空的路徑、是資料夾或上一層是檔案的路徑（`notes` 是檔案時的 `notes/out.wav`）、libsndfile 寫錯的 ALAC 檔（響的雜訊會這樣）（`AudioIOError`）；int64 樣本、聲道在前、不是正整數的取樣率（`ValueError`） | 整數 subtype 裡超過滿刻度的樣本會被削峰，並發出警告算出個數 |
 | [`resample`][kudio.core.io.resample] | 要換取樣率時：NaN 或 inf，以及超過 3.4e38、float32（它計算用的型別）放不下的樣本（`ValueError`） | |
 | [`convert_folder`][kudio.core.io.convert_folder] | `peak=` 和 `lufs=` 一起給、`dst` 和 `src` 是同一個資料夾（經連結通到也算）、`dst` 是檔案、上一層是檔案或是空的路徑（`ValueError`）；來源不存在、裡面沒有 `.wav` 檔，或給了空的路徑（`AudioIOError`） | 失敗的檔案連同原因放進 `failed`，結果為假；`lufs=` 之下短於 0.4 s 的檔案就是這樣。只有一個大聲暫態的小聲檔案會被推過滿刻度，發出警告，寫出時被削峰 |

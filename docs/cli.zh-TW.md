@@ -147,7 +147,8 @@ encoding  : WAV / PCM_24
 peak      : 0.2922
 ```
 
-檔頭資訊，以及分塊讀出的峰值（[`audio_info`][kudio.core.io.audio_info]）。
+為了峰值和長度，樣本會一塊一塊讀過（[`audio_info`][kudio.core.io.audio_info]）。檔案比檔頭說的
+短時，照實際有的部分描述，並發出警告。
 
 ### report {#report}
 

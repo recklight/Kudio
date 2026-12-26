@@ -23,6 +23,9 @@ take = 0.05 * voice * words + 0.002 * rng.standard_normal(t.size)
 |---|---|---|
 | Is it technically sound? | [`audio_report`][kudio.core.report.audio_report] | the core install |
 | Does a hum or a whine stand out? | [`tonal_lines`][kudio.core.lines.tonal_lines] | the core install |
+| Were samples lost, and where? | [`find_gaps`][kudio.core.inspection.find_gaps] | the core install |
+| Does this file go on where the last one ended? | [`seam_ratio`][kudio.core.inspection.seam_ratio] | the core install |
+| Is anything in it twice? | [`find_repeats`][kudio.core.repeats.find_repeats] | the core install |
 | How loud does it sound? | [`loudness`][kudio.core.loudness.loudness] and the functions beside it | the core install |
 | How reverberant is it? | [`srmr`][kudio.core.srmr.srmr] | the core install |
 | How far is the speech above its noise? | [`wada_snr`][kudio.core.wada.wada_snr] | the core install |
@@ -107,6 +110,113 @@ on hiss with a 50 Hz hum and a 1 kHz whine it reports `6 lines, the
 strongest at 49.9 Hz, 35 dB above its neighbourhood; 50.00 Hz comb, 5 lines
 (harmonics 1-5)`. It says which frequencies stand out, not why; a held vowel is
 a comb too.
+
+## Gaps, seams and repeats
+
+A report measures the clip as a whole, and half a second of nothing in an hour
+moves none of its numbers. These three look for the place itself. They are new in
+5.3, and may still change in the next minor version.
+
+### Gaps
+
+```python
+lossy = np.round(take * 32768) / 32768          # as a 16-bit file holds it
+lossy[5 * sr:5 * sr + 1600] = 0                 # 0.1 s that never arrived
+gaps = kudio.find_gaps(lossy, sr)
+for gap in gaps.spans:
+    print(f"{gap.start:.2f}-{gap.end:.2f} s, held at {gap.value:g}")
+```
+
+```text
+5.00-5.10 s, held at 0
+```
+
+[`find_gaps`][kudio.core.inspection.find_gaps] lists the stretches where the value
+does not change for 50 ms (`min_seconds=`) or longer. A microphone and its
+preamplifier always hiss, so a value that stays put means that no samples arrived,
+or, at full scale, that the input was driven flat. In 16 bits a very quiet
+recording rests on one value by itself. Where the 0.1 s beside a stretch moves by
+less than one step, the stretch is therefore in `unsure` and not in `spans`.
+
+Silence that belongs there, under a noise gate or before a fade, is listed like
+any other. Not found are gaps that something filled: a recorder or a call that
+plays the last few milliseconds again, an MP3, which decodes silence to values
+that are all a little different, dither added later. Samples that were dropped
+with nothing put in their place leave no gap either.
+
+### Gaps in a long file
+
+```python
+kudio.save_wave("long.wav", lossy, sr)
+blocks = kudio.file_blocks("long.wav", seconds=6, margin=0.15)
+found = kudio.Gaps.join((block, kudio.find_gaps(block.samples, block.sr)) for block in blocks)
+print(found == gaps)
+```
+
+```text
+True
+```
+
+[`Gaps.join`][kudio.core.inspection.Gaps.join] makes the gaps of the blocks those
+of the whole file, with a `margin` of `min_seconds` and 0.1 s or more. `find_gaps`
+takes one channel at a time: of a file with several, pass `block.samples[:, 0]` and
+so on, and join each channel by itself.
+
+### Where one file ends and the next begins
+
+```python
+rumble = kudio.lowpass(np.random.default_rng(1).standard_normal(t.size), sr, 200)
+first, second = rumble[:8 * sr], rumble[8 * sr:]
+print(f"{kudio.seam_ratio(first, second):.1f}")
+print(f"{kudio.seam_ratio(first, second[160:]):.1f}")      # 10 ms lost between them
+```
+
+```text
+0.4
+271.9
+```
+
+A recorder that starts a new file every few minutes is meant to lose nothing
+between two of them. [`seam_ratio`][kudio.core.inspection.seam_ratio] is how
+sharply the signal bends at the seam, over the sharpest bend in the 512 samples on
+either side. Over 2, the two do not belong together.
+
+Under 2 says nothing. How much shows depends on how smooth the sound is: with 137
+samples missing at 16 kHz the ratio is over 2 in 99.7% of the seams of noise under
+200 Hz, in 75.0% of those of noise under 1 kHz and in none of white noise ([the
+counts](../validation.md#seams-seam_ratio)). Most of what is lost in speech does
+not show.
+
+### The same passage twice
+
+```python
+again = np.concatenate((take[:3 * sr], take[2 * sr:]))     # one second written twice
+for repeat in kudio.find_repeats([again], sr):
+    print(f"{repeat.duration:.2f} s, at {repeat.first_start:.2f} s "
+          f"and again at {repeat.second_start:.2f} s")
+```
+
+```text
+1.00 s, at 2.00 s and again at 3.00 s
+```
+
+Two recordings of one sound never hold the same samples, because the noise in them
+is not the same. So half a second (`min_seconds=`) that is equal sample for sample
+was copied: a file under two names, a take pasted into another, a recorder that
+wrote a buffer again. [`find_repeats`][kudio.core.repeats.find_repeats] takes a list
+of arrays, or of paths, and `first` and `second` are the numbers of the clips in it:
+`kudio.find_repeats(sorted(Path("takes").glob("*.wav")))` goes through a folder.
+
+A copy with other samples is not found: one that was resampled, made louder or
+quieter, or stored as MP3. Nor is a passage repeated in one channel only, since the
+channels are averaged first. What comes round sooner than `min_seconds` in the same
+clip is left out, as silence, a hum and a test tone do; a short buffer written over
+and over goes with them unless `min_seconds` is less than its length.
+
+WAV, AIFF and FLAC files are read a piece at a time, and the memory it takes grows
+with `min_seconds`. In a long file at 48 kHz it is 116 MB for the default 0.5 s,
+239 MB for 10 s, 661 MB for 30 s and 940 MB for 43.69 s, the longest it takes. An
+MP3 or an Ogg is decoded whole.
 
 ## How loud it sounds
 
@@ -256,6 +366,9 @@ test set's mean SRMR, WADA-SNR or DNSMOS ([Command line](../cli.md#score)).
 |---|---|---|
 | [`audio_report`][kudio.core.report.audio_report] | two channels, an empty clip, a rate that is not a positive number, samples so large that the power of a frame is past what float64 holds ([`FeatureError`][kudio.exceptions.FeatureError]) | NaN or inf samples are measured anyway, with a warning, and their count is the only finding; `lufs` is nan under 0.4 s |
 | [`tonal_lines`][kudio.core.lines.tonal_lines] | two channels, NaN or inf, samples so large that the power of a frame is past what float64 holds (`FeatureError`) | |
+| [`find_gaps`][kudio.core.inspection.find_gaps] | two channels, NaN or inf; a `min_seconds` under 16 samples, which the default is at 300 Hz and below (`FeatureError`) | |
+| [`seam_ratio`][kudio.core.inspection.seam_ratio] | two channels, NaN or inf (`FeatureError`) | nan for a clip shorter than 512 samples, and between two clips of silence |
+| [`find_repeats`][kudio.core.repeats.find_repeats] | arrays without `sr=`, paths with it, both in one list, NaN or inf; a `min_seconds` under 128 samples or over 2,097,152, 43.69 s at 48 kHz (`FeatureError`); a file that is not there or cannot be read (`AudioIOError`) | a clip shorter than `min_seconds` is passed over; files of different rates are not compared |
 | [`loudness`][kudio.core.loudness.loudness] | a clip shorter than one 400 ms block, pointing at `block_size=`; more than five channels; samples so large that the sum of their squares over a block is past what float64 holds (`FeatureError`) | NaN or inf give nan, with a warning; silence reads `-inf` |
 | [`loudness_over_time`][kudio.core.loudness.loudness_over_time], [`loudness_range`][kudio.core.loudness.loudness_range] | a clip shorter than the 3 s window; samples so large that the sum of their squares over a block is past what float64 holds (`FeatureError`); `loudness_over_time` takes a shorter window for a shorter clip | |
 | [`normalize_lufs`][kudio.core.loudness.normalize_lufs] | samples so large that the sum of their squares over a block is past what float64 holds; for a float32 clip, a target that would take it past 3.4e38, which float32 cannot hold (`FeatureError`) | samples it pushes past full scale come back past 1.0, with a warning |

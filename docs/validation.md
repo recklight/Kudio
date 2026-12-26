@@ -2,10 +2,11 @@
 
 Each metric in the table below was compared with the implementation its
 published numbers come from, or, where there is none, with its definition
-worked out a second way; `tonal_lines` and the band limit, clipping count and
-sample grid of `audio_report` have neither and are checked on signals whose
-answer is known. The sections under the table say where each definition comes
-from, and the last ones how to run the scripts in `tools/validation/`.
+worked out a second way; `tonal_lines`, `find_gaps`, `seam_ratio`,
+`find_repeats` and the band limit, clipping count and sample grid of
+`audio_report` have neither and are checked on signals whose answer is known.
+The sections under the table say where each definition comes from, and the last
+ones how to run the scripts in `tools/validation/`.
 Differences are absolute unless marked relative.
 
 The tests store the reference implementations' numbers for pairs of their own,
@@ -39,6 +40,9 @@ scripts, since their recordings are not committed.
 | `tonal_lines` | no implementation; 720 sines, 90 noise clips, 40 pairs of combs | 0.162 Hz and 0.52 dB on the sines; no line in noise; 40 of 40 combs grouped right |
 | `audio_report`'s `clipped_samples`, `full_scale_samples` | no implementation; 1000 smooth peaks, 409 cut sines, an overdriven voice | no smooth peak counted; every plateau of a sine driven 1.01 times or more counted in full |
 | `audio_report`'s `sample_step`, `grid_bits` | no implementation; 7 known grids and 4 clips without one | 0 |
+| `find_gaps` | no implementation; 200 gaps put into noise, 90 minutes of noise without one; the same files whole and in blocks | all 200 found and nothing else; none in the 90 minutes, but up to 2290 stretches in six of them are `unsure` where the noise is under half a step; 0 between blocks and whole |
+| `seam_ratio` | no implementation; 6000 cuts in each of three noises, with 0, 1 and 137 samples missing | with none missing 1.36 at the most; with 137 missing over 2 in 99.7% of the seams under 200 Hz, 75.0% under 1 kHz, none in white noise |
+| `find_repeats` | no implementation; 1800 passages of exactly `min_seconds` copied from one clip into another; 2 hours of noise without a copy | all 1800 found in the right place and nothing else; none in the 2 hours |
 
 ## Hu and Loizou's measures and the composite
 
@@ -265,6 +269,72 @@ Defined by
     common divisor of the gaps between neighbouring values; `sample_step` is
     the step as a fraction of full scale and `grid_bits` is
     `log2(2 / sample_step)`. Under 15.95 bits is a finding.
+
+## Gaps: `find_gaps`
+
+Defined by
+:   kudio itself. A gap is `min_seconds` or more of samples with one value. It
+    is held against the step of the clip, the smallest difference between two
+    neighbouring samples that are not equal: the standard deviation of the
+    0.1 s before the gap and that of the 0.1 s after it are taken, and where
+    the lesser is a step or more the gap is in `spans`, else in `unsure`. A
+    side cut short by the end of the clip, or held at one value itself, is
+    left out.
+
+`tools/validation/recording_checks.py` puts 200 gaps of 50.5 to 500 ms into
+noise of 30 steps, 48 kHz and 16 bits: white, under 1 kHz and under 200 Hz. All
+200 are in `spans`, and nothing else is told. Six minutes of each noise with no
+gap in it give no `spans` at any level. The low ones do rest on one value for
+50 ms where they are faint, and those stretches are in `unsure`:
+
+| Standard deviation of the noise, in steps | 0.2 | 0.3 | 0.5 | 1 | 30 |
+|---|---|---|---|---|---|
+| white | 0 | 0 | 0 | 0 | 0 |
+| under 1 kHz | 1125 | 0 | 0 | 0 | 0 |
+| under 200 Hz | 2290 | 602 | 0 | 0 | 0 |
+
+A gap of 100 ms in white noise of one step is in `spans` 100 times out of 100,
+and in noise of half a step in `unsure` 100 times out of 100. Last, 300 files
+with 2498 gaps in all are read whole and in blocks of 0.3 to 4 s:
+`Gaps.join` gives the same start, end, value, surroundings and step for each.
+
+## Seams: `seam_ratio`
+
+Defined by
+:   kudio itself. The last 512 samples of one clip and the first 512 of the
+    next are put together. The larger of the two second differences that have
+    samples of both, over the largest of the other 1020.
+
+The script cuts a minute of noise at 16 kHz in 6000 places and leaves out none,
+1 or 137 samples there. These are the seams with a ratio over 2:
+
+| Noise | nothing missing | 1 sample | 137 samples | largest with nothing missing |
+|---|---|---|---|---|
+| white | 0 | 0 | 0 | 1.36 |
+| under 1 kHz | 0 | 8.65% | 74.97% | 1.12 |
+| under 200 Hz | 0 | 73.32% | 99.73% | 1.02 |
+
+So a ratio over 2 means something and one under 2 does not. Speech has far more
+above 1 kHz than the last two rows, and most of what is lost in it does not show.
+
+## Repeats: `find_repeats`
+
+Defined by
+:   kudio itself. A repeat is `min_seconds` or more of samples equal to those
+    of an earlier place, in the same clip or in another, that change from one
+    sample to the next at least 64 times. What comes round sooner than
+    `min_seconds` in one clip is left out. The places are looked up by the
+    rolling hash of Karp and Rabin[^kr87] over 64 samples, thinned out by
+    winnowing[^sch03], and then compared sample for sample, so a hash that
+    agrees by chance is never told.
+
+The script copies passages of exactly `min_seconds` from one clip of 2 s at 48 kHz
+into another, 300 each at 500, 300, 100 and 21.3 ms, and 600 of 500 ms of which
+20, 50 or 90% is silence. All 1800 are found where they were put, and nothing
+else is told. Of 100 passages one sample short of 500 ms none is told. A buffer
+written 2, 17 or 30 times is one passage. Nothing is told in silence, in tones of
+50, 441 and 1000 Hz, and in 30 minutes each of noise of 0.1, 0.12, 0.2 and 0.5
+steps, where most samples are 0 and long stretches are equal by chance.
 
 ## SNR, SI-SDR, STOI and SDR
 
@@ -547,10 +617,11 @@ kudio.
 | `stats.py [--repetitions N]` | `bootstrap_ci`, `paired_ci`, `rate_ci`, `paired_rate_ci`, `permutation_test`, `holm` | scipy | 85 s; 30 s with `--repetitions 500` |
 | `band_limit.py` | the band limit of `audio_report` | nothing | 2 minutes |
 | `report_checks.py` | `tonal_lines`, and the clipping count and sample grid of `audio_report` | nothing | 2 minutes |
+| `recording_checks.py` | `find_gaps`, `seam_ratio`, `find_repeats` | nothing | 2 minutes |
 | `enhancement_gains.py` | the table and figures under [Where it does not help](guide/enhancement.md#where-it-does-not-help) on the Denoising page | nothing | 5 s |
 | `against_librosa.py [--all] [--long]` | resampling, the transform and its inverse, mel bands and MFCC, cutting at silence, `f0`, `time_stretch` | librosa | 1 minute with librosa 0.11, 1.5 with 1.0; 6 and 4.5 with `--all --long` |
 
-The numbers on this page come from six environments:
+The numbers on this page come from seven environments:
 
 - Python 3.9.13, numpy 2.0.2, scipy 1.13.1, librosa 0.11.0, soxr 1.1.0 and
   scikit-learn 1.6.1: `lsd.py`, `wada.py`, `wer.py`, `verification.py`,
@@ -576,6 +647,8 @@ The numbers on this page come from six environments:
   2.5.4 and scipy 1.18.1, and `stoi.py`, whose output on Python 3.13.9 with
   numpy 2.5.5 differs only in the spread of pystoi's own calls on a noise floor,
   1.1e-16 there.
+- Python 3.13.9, numpy 2.5.5 and scipy 1.18.1: `recording_checks.py`, whose
+  counts are the same on Python 3.9.13 with numpy 1.24.4 and scipy 1.10.1.
 
 `against_librosa.py` ran with librosa 0.11.0 on Python 3.9.13 and librosa 1.0.1
 on Python 3.13.9, and with librosa 0.11.0 on numpy 1.24.4 and scipy 1.10.1 for
@@ -650,4 +723,6 @@ on a pair that has something to score.
 [^yin]: A. de Cheveigné and H. Kawahara, "YIN, a fundamental frequency estimator for speech and music", J. Acoust. Soc. Am. 111(4), pp. 1917-1930, 2002, doi:10.1121/1.1458024.
 [^pyin]: M. Mauch and S. Dixon, "pYIN: A fundamental frequency estimator using probabilistic threshold distributions", Proc. ICASSP 2014, pp. 659-663, doi:10.1109/ICASSP.2014.6853678.
 [^fg66]: J. L. Flanagan and R. M. Golden, "Phase vocoder", Bell System Technical Journal 45(9), pp. 1493-1509, 1966, doi:10.1002/j.1538-7305.1966.tb01706.x.
+[^kr87]: R. M. Karp and M. O. Rabin, "Efficient randomized pattern-matching algorithms", IBM J. Res. Dev. 31(2), pp. 249-260, 1987, doi:10.1147/rd.312.0249.
+[^sch03]: S. Schleimer, D. S. Wilkerson and A. Aiken, "Winnowing: local algorithms for document fingerprinting", Proc. ACM SIGMOD 2003, pp. 76-85, doi:10.1145/872757.872770.
 [^ld99]: J. Laroche and M. Dolson, "Improved phase vocoder time-scale modification of audio", IEEE Trans. Speech Audio Process. 7(3), pp. 323-332, 1999, doi:10.1109/89.759041.

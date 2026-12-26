@@ -1,8 +1,8 @@
 # 指標的驗證方式 {#how-the-metrics-are-checked}
 
 下表的每個指標，都拿去和算出文獻數字的那份實作比對過；沒有這種實作的，就用第二種
-方式把定義重新算一遍來比對。`tonal_lines` 和 `audio_report` 的頻寬上限、削波計數、
-樣本格點兩者都沒有，就用答案已知的訊號檢查。表下各節說明定義出自哪裡，最後幾節說明
+方式把定義重新算一遍來比對。`tonal_lines`、`find_gaps`、`seam_ratio`、`find_repeats` 和
+`audio_report` 的頻寬上限、削波計數、樣本格點兩者都沒有，就用答案已知的訊號檢查。表下各節說明定義出自哪裡，最後幾節說明
 怎麼執行 `tools/validation/` 裡的腳本。沒有註明「相對」的差異都是絕對差異。
 
 測試裡存著參考實作在測試自己的配對上算出的數字，所以不用安裝參考實作，`pytest` 也會
@@ -35,6 +35,9 @@
 | `tonal_lines` | 沒有可比對的實作；720 個正弦波、90 段雜訊、40 組梳狀 | 正弦波上 0.162 Hz、0.52 dB；雜訊裡沒有線；40 組梳狀都分對 |
 | `audio_report` 的 `clipped_samples`、`full_scale_samples` | 沒有可比對的實作；1000 個平滑波峰、409 個削掉的正弦波、一段過載的人聲 | 沒有平滑波峰被算到；推到 1.01 倍以上的正弦波，平台全部完整算到 |
 | `audio_report` 的 `sample_step`、`grid_bits` | 沒有可比對的實作；7 種已知格點和 4 段沒有格點的 | 0 |
+| `find_gaps` | 沒有可比對的實作；放進雜訊的 200 段空白、90 分鐘沒有空白的雜訊；同樣的檔案整個讀和分塊讀 | 200 段都找到，沒有多報；90 分鐘裡一段都沒有，但雜訊不到半階時，其中六分鐘最多有 2290 段 `unsure`；分塊和整個讀相差 0 |
+| `seam_ratio` | 沒有可比對的實作；三種雜訊各切 6000 刀，少 0、1、137 個樣本 | 沒少時最大 1.36；少 137 個時，200 Hz 以下有 99.7% 的接縫超過 2，1 kHz 以下 75.0%，白雜訊沒有 |
+| `find_repeats` | 沒有可比對的實作；從一段複製到另一段的 1800 段，長度剛好是 `min_seconds`；2 小時沒有重複的雜訊 | 1800 段都在正確的位置找到，沒有多報；2 小時裡一段都沒有 |
 
 ## Hu 與 Loizou 的指標和綜合指標 {#hu-and-loizous-measures-and-the-composite}
 
@@ -218,6 +221,59 @@ pyloudnorm 0.2.0 讀出來的不一樣，差在它的濾波器，差多少要看
     滿刻度的兩個值之後還有 16 個以上不同的值時，格距就是相鄰值之差的最大公因數；
     `sample_step` 是格距佔滿刻度的比例，`grid_bits` 是 `log2(2 / sample_step)`。少於
     15.95 位元算一項發現。
+
+## 空白：`find_gaps` {#gaps-find_gaps}
+
+定義出處
+:   kudio 自己的規則。空白是連續 `min_seconds` 以上、值都一樣的樣本。判斷時和這段錄音的一階比，
+    一階是相鄰兩個不相等的樣本之間最小的差：取空白前 0.1 s 和後 0.1 s 各自的標準差，較小的
+    一邊有一階以上就放進 `spans`，不到就放進 `unsure`。被檔案頭尾截短的一邊，或自己也停在
+    同一個值的一邊，不看。
+
+`tools/validation/recording_checks.py` 把 200 段 50.5 到 500 ms 的空白放進 30 階的雜訊，48 kHz、
+16 位元，有白雜訊、1 kHz 以下和 200 Hz 以下三種。200 段都在 `spans` 裡，沒有多報。沒放空白的
+雜訊各六分鐘，任何音量下 `spans` 都是空的。很小聲的低頻雜訊確實會在同一個值上停 50 ms 以上，
+這些都在 `unsure`：
+
+| 雜訊的標準差（階） | 0.2 | 0.3 | 0.5 | 1 | 30 |
+|---|---|---|---|---|---|
+| 白雜訊 | 0 | 0 | 0 | 0 | 0 |
+| 1 kHz 以下 | 1125 | 0 | 0 | 0 | 0 |
+| 200 Hz 以下 | 2290 | 602 | 0 | 0 | 0 |
+
+一階的白雜訊裡，100 段 100 ms 的空白全部在 `spans`；半階的，100 段全部在 `unsure`。最後拿 300 個
+檔案、共 2498 段空白，整個讀一次，再分成 0.3 到 4 s 的塊讀一次：`Gaps.join` 給的起點、終點、
+值、旁邊的起伏和一階的大小全部相同。
+
+## 接縫：`seam_ratio` {#seams-seam_ratio}
+
+定義出處
+:   kudio 自己的規則。把前一段最後 512 個樣本和後一段最前面 512 個接起來，用跨在接縫上的兩個
+    二階差分裡較大的一個，除以其他 1020 個裡最大的。
+
+腳本在 16 kHz 的一分鐘雜訊上切 6000 刀，切口各少 0、1、137 個樣本。比值超過 2 的接縫有：
+
+| 雜訊 | 沒少 | 少 1 個 | 少 137 個 | 沒少時最大的比值 |
+|---|---|---|---|---|
+| 白雜訊 | 0 | 0 | 0 | 1.36 |
+| 1 kHz 以下 | 0 | 8.65% | 74.97% | 1.12 |
+| 200 Hz 以下 | 0 | 73.32% | 99.73% | 1.02 |
+
+所以超過 2 有意義，沒超過 2 沒有。語音在 1 kHz 以上的成分比後兩列多得多，掉的東西大多看不出來。
+
+## 重複：`find_repeats` {#repeats-find_repeats}
+
+定義出處
+:   kudio 自己的規則。重複是和前面某個地方逐個樣本相同、長度在 `min_seconds` 以上的一段，同一段
+    錄音或另一段都算，而且裡面相鄰樣本要有 64 次以上的變化。在同一段裡隔不到 `min_seconds` 就
+    再出現的不算。位置用 Karp 和 Rabin 的滾動雜湊[^kr87]查，每 64 個樣本算一個，用 winnowing[^sch03] 挑出
+    要留的，查到再逐個樣本比對，所以碰巧相同的雜湊不會被當成重複。
+
+腳本在 48 kHz、2 s 的片段之間複製長度剛好是 `min_seconds` 的一段：500、300、100 和 21.3 ms 各
+300 段，另外 600 段是 500 ms、其中 20、50 或 90% 是靜音。1800 段都在放進去的位置找到，沒有多報。
+比 500 ms 少一個樣本的 100 段都沒有報。緩衝區連寫 2、17 或 30 次，報成一段。靜音、50、441 和
+1000 Hz 的純音，以及 0.1、0.12、0.2 和 0.5 階的雜訊各 30 分鐘，都沒有報；這麼小聲的雜訊大多數
+樣本是 0，很長一段碰巧相同是常事。
 
 ## SNR、SI-SDR、STOI 和 SDR {#snr-si-sdr-stoi-and-sdr}
 
@@ -442,10 +498,11 @@ pysepm 和 pySIIB 是 GPL-3.0，只在 kudio 旁邊執行，kudio 裡沒有它�
 | `stats.py [--repetitions N]` | `bootstrap_ci`、`paired_ci`、`rate_ci`、`paired_rate_ci`、`permutation_test`、`holm` | scipy | 85 s；`--repetitions 500` 時 30 s |
 | `band_limit.py` | `audio_report` 的頻寬上限 | 不需要 | 2 分鐘 |
 | `report_checks.py` | `tonal_lines`，以及 `audio_report` 的削波計數和樣本格點 | 不需要 | 2 分鐘 |
+| `recording_checks.py` | `find_gaps`、`seam_ratio`、`find_repeats` | 不需要 | 2 分鐘 |
 | `enhancement_gains.py` | 降噪那一頁[幫不上忙的情況](guide/enhancement.md#where-it-does-not-help)的表和底下的數字 | 不需要 | 5 s |
 | `against_librosa.py [--all] [--long]` | 重新取樣、短時傅立葉轉換與反轉換、梅爾頻帶與 MFCC、靜音切割、`f0`、`time_stretch` | librosa | librosa 0.11 約 1 分鐘、1.0 約 1.5 分鐘；加 `--all --long` 是 6 和 4.5 分鐘 |
 
-這一頁的數字來自六個環境：
+這一頁的數字來自七個環境：
 
 - Python 3.9.13、numpy 2.0.2、scipy 1.13.1、librosa 0.11.0、soxr 1.1.0 和 scikit-learn 1.6.1：
   `lsd.py`、`wada.py`、`wer.py`、`verification.py`、`stats.py`、`siib.py`、`band_limit.py` 和
@@ -467,6 +524,8 @@ pysepm 和 pySIIB 是 GPL-3.0，只在 kudio 旁邊執行，kudio 裡沒有它�
   `loudness.py`，它在 Python 3.13.9、numpy 2.5.4、scipy 1.18.1 上印出的結果相同；以及
   `stoi.py`，它在 Python 3.13.9、numpy 2.5.5 上只有停頓有底噪時 pystoi 自己各次呼叫的差不同，
   那裡是 1.1e-16。
+- Python 3.13.9、numpy 2.5.5 和 scipy 1.18.1：`recording_checks.py`，它在 Python 3.9.13、
+  numpy 1.24.4、scipy 1.10.1 上數出來的都相同。
 
 `against_librosa.py` 用的是 Python 3.9.13 上的 librosa 0.11.0 和 Python 3.13.9 上的
 librosa 1.0.1；scipy 低於 1.12 的那一段，用的是 numpy 1.24.4、scipy 1.10.1 上的 librosa 0.11.0。時間是在一台桌上型電腦的 CPU 上量的。
@@ -535,4 +594,6 @@ librosa 1.0.1；scipy 低於 1.12 的那一段，用的是 numpy 1.24.4、scipy 
 [^yin]: A. de Cheveigné and H. Kawahara, "YIN, a fundamental frequency estimator for speech and music", J. Acoust. Soc. Am. 111(4), pp. 1917-1930, 2002, doi:10.1121/1.1458024.
 [^pyin]: M. Mauch and S. Dixon, "pYIN: A fundamental frequency estimator using probabilistic threshold distributions", Proc. ICASSP 2014, pp. 659-663, doi:10.1109/ICASSP.2014.6853678.
 [^fg66]: J. L. Flanagan and R. M. Golden, "Phase vocoder", Bell System Technical Journal 45(9), pp. 1493-1509, 1966, doi:10.1002/j.1538-7305.1966.tb01706.x.
+[^kr87]: R. M. Karp and M. O. Rabin, "Efficient randomized pattern-matching algorithms", IBM J. Res. Dev. 31(2), pp. 249-260, 1987, doi:10.1147/rd.312.0249.
+[^sch03]: S. Schleimer, D. S. Wilkerson and A. Aiken, "Winnowing: local algorithms for document fingerprinting", Proc. ACM SIGMOD 2003, pp. 76-85, doi:10.1145/872757.872770.
 [^ld99]: J. Laroche and M. Dolson, "Improved phase vocoder time-scale modification of audio", IEEE Trans. Speech Audio Process. 7(3), pp. 323-332, 1999, doi:10.1109/89.759041.
