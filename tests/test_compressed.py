@@ -674,7 +674,7 @@ def test_ffmpeg_never_reads_a_damaged_file_in_silence(tmp_path, ffmpeg, name, su
         path.write_bytes(_damaged(whole, how, rng))
         try:
             by_soundfile = len(sf.read(str(path))[0])
-        except sf.SoundFileError:
+        except (sf.SoundFileError, ValueError):      # soundfile 0.12 of an Ogg without an end
             by_soundfile = None
         for sr in (None, 44100):
             with warnings.catch_warnings(record=True) as caught:
@@ -686,12 +686,16 @@ def test_ffmpeg_never_reads_a_damaged_file_in_silence(tmp_path, ffmpeg, name, su
                     continue
             said = [str(w.message) for w in caught if w.category is UserWarning]
             if by_soundfile is None:
-                assert len(said) == 1 and "soundfile does not recognise it as the" in said[0]
+                # soundfile 0.12 gives up on a FLAC that breaks off. file_load reads up to there
+                assert len(said) == 1 and ("soundfile does not recognise it as the" in said[0]
+                                           or "could be read of the" in said[0])
             else:
-                # soundfile reads it, and how long it was meant to be is in the
-                # header of a WAV alone
-                assert read == by_soundfile
-                assert len(said) == (name == "a.wav" and how.startswith("cut"))
+                # soundfile reads it. How long an MP3 is it guesses where the header does
+                # not say, which is up to a frame of 1152 off here
+                assert abs(read - by_soundfile) <= (1152 if name == "a.mp3" else 0)
+                # how long it was meant to be is not in the header of the other two
+                assert len(said) == (name in ("a.wav", "a.aiff", "a.mp3")
+                                     and how.startswith("cut"))
                 assert not said or "may have been cut short" in said[0]
 
 

@@ -648,6 +648,35 @@ def test_a_flac_shorter_than_its_header_ends_where_it_ends(tmp_path, frames):
     assert np.array_equal(y, _loaded(_write(tmp_path, "whole.flac", _flac(5 * SR)))[0])
 
 
+@pytest.mark.parametrize("missing", [slice(40, 52), slice(42, 82)], ids=str)
+def test_a_damaged_flac_is_read_with_a_rate_if_it_is_without(tmp_path, missing):
+    """libsndfile 1.2.0 reads the first of the two and not the second, 1.2.2 neither."""
+    data = _flac(5 * SR)
+    path = _write(tmp_path, "a.flac", data[:missing.start] + data[missing.stop:])
+    try:
+        frames = len(kudio.file_load(path)[0])
+    except kudio.AudioIOError:
+        with pytest.raises(kudio.AudioIOError):
+            kudio.file_load(path, sr=SR)
+    else:
+        assert frames == len(kudio.file_load(path, sr=SR)[0]) == 5 * SR
+
+
+@pytest.mark.parametrize("length", [0, 5 * SR])
+@pytest.mark.parametrize("behind", ['nothing', 'zeros', 'half a frame'])
+def test_a_flac_without_a_sample_is_refused(tmp_path, length, behind):
+    """Nor with a rate to read it at, where nothing seeks in the file."""
+    data = _flac(length)
+    first = data.index(b'\xff\xf8')  # what every frame begins with
+    data = data[:first] + {'nothing': b'', 'zeros': bytes(900),
+                           'half a frame': data[first:first + 900]}[behind]
+    path = _write(tmp_path, "a.flac", data)
+    for read in (kudio.file_load, lambda path: kudio.file_load(path, sr=8000),
+                 lambda path: list(file_blocks(path))):
+        with pytest.raises(kudio.AudioIOError):
+            read(path)
+
+
 @pytest.mark.parametrize("sr", [None, SR, 8000])
 def test_file_load_reads_a_flac_without_a_length(tmp_path, sr):
     """As an encoder leaves it that writes to a pipe, or that was stopped."""

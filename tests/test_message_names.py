@@ -365,7 +365,7 @@ WARNINGS_ALLOWED = {
     ('core/io.py', '_warn_decoded', '{}: soundfile does not recognise'): "names the file",
     ('core/io.py', '_warn_decoded', '{}: {} s could be decoded'): "names the file",
     ('core/io.py', '_warn_zero_length', '{}: its header gives'): "names the file",
-    ('core/io.py', '_warn_cut_wav', '{}: the header says'): "names the file",
+    ('core/io.py', '_warn_cut', '{}: the header says'): "names the file",
     ('core/io.py', '_warn_non_finite', '{}: {} of {} sample(s)'): "names the file",
     ('core/io.py', '_undefined_peak', '{}: {} sample(s)'): "names the file",
     ('core/io.py', '_Read.warn', '{}: the header says'): "names the file",

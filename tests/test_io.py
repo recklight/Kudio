@@ -2,6 +2,8 @@
 import contextlib
 import logging
 import os
+import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -2220,17 +2222,38 @@ def test_a_block_is_not_counted_for_a_cut(tmp_path, short, said):
 
 
 # 0 is read to the end with a warning: test_a_wav_whose_header_says_0_samples_is_read_to_its_end
-@pytest.mark.parametrize("length", [0x7FFFF000, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF], ids=hex)
+@pytest.mark.parametrize("length", [0x7FFFF000, 0x7FFFFFFF, 0x80000000, 0x80000FFF, 0xFFFFF000,
+                                    0xFFFFFFFF], ids=hex)
 @pytest.mark.parametrize("name", ['file_load', 'audio_info', 'audio_info of the header'])
 def test_a_length_left_by_a_program_that_streams_is_none(tmp_path, name, length):
     path = _listed(tmp_path / "a.wav", FMT, _data(length, 32000))
     _in_silence(CUT_READS[name], path)
 
 
-def test_the_longest_length_that_is_one_is_held_to(tmp_path):
-    path = _listed(tmp_path / "a.wav", FMT, _data(0x7FFFEFFE, 32000))
-    with pytest.warns(UserWarning, match="cut short"):
+@pytest.mark.parametrize("length", [0x7FFFEFFE, 0x80001000, 3000000000, 0xFFFFEFFE], ids=hex)
+def test_a_long_length_that_is_one_is_held_to(tmp_path, length):
+    path = _listed(tmp_path / "a.wav", FMT, _data(length, 32000))
+    with pytest.warns(UserWarning, match=rf"says {length / 32000:.2f} s and 1\.00 s are there"):
         kudio.audio_info(path, peak=False)
+
+
+@pytest.mark.parametrize("container, first", [('WAV', 0x7FFFF000), ('AIFF', 0x7F000000)])
+@pytest.mark.parametrize("subtype, channels", [("PCM_16", 1), ("PCM_24", 1), ("PCM_24", 2),
+                                               ("PCM_16", 6)])
+def test_what_sox_leaves_is_whole_blocks(tmp_path, container, first, subtype, channels):
+    """Its source, 14.4.2, rounds *first* down to that for the header of a pipe. Frames of
+    three or six bytes do not go into it, and a file that is whole was taken for a cut one."""
+    path = tmp_path / "take"
+    sf.write(str(path), np.zeros((16000, channels)), 16000, subtype, format=container)
+    block = channels * (3 if subtype == "PCM_24" else 2)
+    data = bytearray(path.read_bytes())
+    at = data.index(b'data' if container == 'WAV' else b'SSND') + 4
+    length = first // block * block
+    data[at:at + 4] = (struct.pack('<I', length) if container == 'WAV'
+                       else struct.pack('>I', length + 8))
+    path.write_bytes(bytes(data))
+    assert len(_in_silence(file_load, path)[0]) == 16000
+    _in_silence(kudio.audio_info, path)
 
 
 LIST = (b'LIST', 26, b'INFOISFT' + (14).to_bytes(4, 'little') + b'Lavf62.0.100\x00\x00')
@@ -2263,11 +2286,11 @@ def test_the_samples_are_found_behind_other_chunks(tmp_path, chunks):
 
 
 @pytest.mark.parametrize("container, kwargs", [
-    ('RF64', {}), ('W64', {}), ('AIFF', {}), ('CAF', {}), ('AU', {}),
-    ('WAV', {'endian': 'BIG'})], ids=str)
-def test_only_a_riff_wav_is_held_to_its_header(tmp_path, sine, container, kwargs):
+    ('W64', {}), ('CAF', {}), ('WAV', {'endian': 'BIG'}), ('AIFF', {'subtype': 'IMA_ADPCM'}),
+    ('AIFF', {'subtype': 'GSM610'}), ('AU', {'subtype': 'G721_32'})], ids=str)
+def test_what_is_not_held_to_its_header(tmp_path, sine, container, kwargs):
     path = tmp_path / "take.wav"
-    sf.write(str(path), sine, 16000, format=container, subtype='PCM_16', **kwargs)
+    sf.write(str(path), sine, 16000, format=container, **{'subtype': 'PCM_16', **kwargs})
     _cut(path, 0.5)
     try:
         expected = len(sf.read(str(path))[0])
@@ -2278,13 +2301,109 @@ def test_only_a_riff_wav_is_held_to_its_header(tmp_path, sine, container, kwargs
     _in_silence(kudio.audio_info, path)
 
 
+@pytest.mark.parametrize("container, subtype, endian", [
+    (container, subtype, endian) for container, endian in (
+        ('RF64', 'FILE'), ('AIFF', 'FILE'), ('AIFF', 'LITTLE'), ('AU', 'FILE'), ('AU', 'LITTLE'))
+    for subtype in ('PCM_S8', 'PCM_U8', 'PCM_16', 'PCM_24', 'PCM_32', 'FLOAT', 'DOUBLE', 'ULAW',
+                    'ALAW') if sf.check_format(container, subtype, endian)])
+@pytest.mark.parametrize("channels", [1, 2])
+def test_an_rf64_an_aiff_and_an_au_are_held_to_their_headers(tmp_path, container, subtype, endian,
+                                                             channels):
+    path = tmp_path / "take"
+    y = 0.3 * np.sin(np.arange(16001 * channels) / 9).reshape(-1, channels)
+    sf.write(str(path), y, 16000, subtype, endian, container)
+    for read in (file_load, kudio.audio_info):
+        _in_silence(read, path)
+    _cut(path, 0.5)
+    expected, _ = sf.read(str(path), dtype='float32', always_2d=True)
+    for name in ('file_load in stereo', 'audio_info', 'audio_info of the header'):
+        with pytest.warns(UserWarning) as caught:
+            got = CUT_READS[name](path)
+        assert len(caught) == 1
+        assert re.search(r": the header says 1\.00 s and 0\.(49|50) s are there, \d+ bytes fewer",
+                         str(caught[0].message)), caught[0].message
+        if name == 'file_load in stereo':
+            assert np.array_equal(got[0].reshape(-1, channels), expected)
+
+
+@pytest.mark.parametrize("container, subtype", [
+    ('WAV', 'PCM_U8'), ('RF64', 'PCM_U8'), ('RF64', 'PCM_24'), ('AIFF', 'PCM_S8'),
+    ('AIFF', 'PCM_24'), ('AIFF', 'ULAW')])
+def test_the_byte_that_fills_up_is_not_missed(tmp_path, container, subtype):
+    """Samples of an odd length have one more behind them, and not every program writes it."""
+    path = tmp_path / "take"
+    sf.write(str(path), 0.3 * np.sin(np.arange(16001) / 9), 16000, subtype, format=container)
+    whole = path.read_bytes()
+    name = b'SSND' if container == 'AIFF' else b'data'
+    odd = whole[:whole.index(name) + (16 if container == 'AIFF' else 8)
+                + 16001 * (3 if subtype == 'PCM_24' else 1)]
+    assert len(odd) % 2 and len(whole) - len(odd) in (0, 1)
+    for data in (odd, odd + b'\0'):
+        path.write_bytes(data)
+        # in an AIFF libsndfile counts it for a sample of 8 bits
+        frames = len(sf.read(str(path))[0])
+        assert frames in (16001, 16002)
+        assert len(_in_silence(file_load, path)[0]) == frames
+        assert _in_silence(kudio.audio_info, path).frames == frames
+
+
+@pytest.mark.parametrize("container, codecs", [
+    ('wav', ['pcm_u8', 'pcm_s16le', 'pcm_s24le', 'pcm_f32le', 'pcm_mulaw', 'adpcm_ima_wav',
+             'adpcm_ms']),
+    ('rf64', ['pcm_u8', 'pcm_s16le', 'pcm_s24le', 'pcm_f32le']),
+    ('aiff', ['pcm_s8', 'pcm_s16be', 'pcm_s16le', 'pcm_s24be', 'pcm_f32be', 'pcm_alaw']),
+    ('au', ['pcm_s8', 'pcm_s16be', 'pcm_s24be', 'pcm_f32be', 'pcm_mulaw']),
+    ('caf', ['pcm_s16le', 'pcm_s24le', 'pcm_f32le']), ('w64', ['pcm_s16le'])])
+def test_what_ffmpeg_writes_is_not_taken_for_a_cut_file(tmp_path, container, codecs):
+    """Into a file, with its name and more behind the samples, and into a pipe, where it does
+    not know their length."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        if os.environ.get("KUDIO_REQUIRE_FFMPEG") == "1":
+            pytest.fail("ffmpeg not installed, and KUDIO_REQUIRE_FFMPEG=1")
+        pytest.skip("ffmpeg not installed")
+    path = tmp_path / "take"
+    y = np.round(9000 * np.sin(np.arange(4001 * 2) / 9)).astype('<i2').tobytes()
+    form = ['-rf64', 'always', '-f', 'wav'] if container == 'rf64' else ['-f', container]
+    for codec in codecs:
+        for out in (str(path), 'pipe:1'):
+            done = subprocess.run(
+                [ffmpeg, '-y', '-loglevel', 'error', '-f', 's16le', '-ar', '16000', '-ac', '2',
+                 '-i', '-', '-metadata', 'title=abc', '-c:a', codec, *form, out],
+                input=y, stdout=subprocess.PIPE, check=True)
+            if out == 'pipe:1':
+                path.write_bytes(done.stdout)
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                frames = len(file_load(path)[0]), kudio.audio_info(path).frames
+            assert frames[0] == frames[1] and 4001 <= frames[0] < 4001 + 2048, (codec, out)
+            # of an RF64 in a pipe it leaves the length as 0
+            said = {str(w.message).split(": ")[1] for w in caught}
+            zero = container == 'rf64' and out == 'pipe:1'
+            assert said == ({"its header gives the length of its samples as 0, which a recorder "
+                             "that stopped before it could go back to its header leaves; the "
+                             "0.25 s after the header were read"} if zero else set()), codec
+
+
+def test_an_rf64_of_more_than_4_gb_is_held_to_its_header(tmp_path, sine):
+    path = tmp_path / "take.wav"
+    sf.write(str(path), sine, 16000, 'PCM_16', format='RF64')
+    data = bytearray(path.read_bytes())
+    at = data.index(b'ds64') + 8
+    data[at:at + 24] = struct.pack('<QQQ', 5000000100, 5000000000, 2500000000)
+    data[data.index(b'data') + 4:][:4] = b'\xff' * 4
+    path.write_bytes(bytes(data))
+    with pytest.warns(UserWarning, match=r"says 156250\.00 s and 1\.00 s are there"):
+        assert len(file_load(path)[0]) == 16000
+
+
 @pytest.mark.parametrize("head", [{'riff': b'RF64'}, {'riff': b'RIFX'}, {'riff': b'FORM'},
                                   {'form': b'AVI '}], ids=str)
 def test_the_same_chunks_in_another_container_are_not_judged(tmp_path, head):
-    from kudio.core.io import _wav_shortfall
+    from kudio.core.io import _shortfall
     path = _listed(tmp_path / "a.wav", FMT, _data(32000, 16000))
-    assert _wav_shortfall(path) == (1.0, 16000)
-    assert _wav_shortfall(_listed(path, FMT, _data(32000, 16000), **head)) is None
+    assert _shortfall(path) == (1.0, 16000)
+    assert _shortfall(_listed(path, FMT, _data(32000, 16000), **head)) is None
 
 
 @pytest.mark.parametrize("average", [0, 1, 0xFFFFFFFF])
@@ -2323,7 +2442,7 @@ def test_no_header_is_too_broken_for_its_samples_to_be_looked_for(tmp_path, sine
 
 def test_no_header_is_too_broken_to_be_looked_at(tmp_path, sine):
     """Whatever is in it, the answer is a number of bytes or none."""
-    from kudio.core.io import _wav_shortfall
+    from kudio.core.io import _shortfall
     path = tmp_path / "take.wav"
     save_wave(path, sine[:500], 16000)
     whole = path.read_bytes()
@@ -2336,10 +2455,10 @@ def test_no_header_is_too_broken_to_be_looked_at(tmp_path, sine):
         cut.append(bytes(broken))
     for content in cut:
         path.write_bytes(content)
-        short = _wav_shortfall(path)
+        short = _shortfall(path)
         assert short is None or (short[0] > 0 and short[1] > 0)
     path.write_bytes(_riff(*[(b'JUNK', 0, b'')] * 10000, FMT, _data(32000, 10)))
-    assert _wav_shortfall(path) is None, "given up after so many"
+    assert _shortfall(path) is None, "given up after so many"
 
 
 def test_a_cut_file_can_be_made_one_that_is_not_read(tmp_path, sine):

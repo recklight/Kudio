@@ -24,7 +24,7 @@ from kudio._samples import as_float, channels_last, finite, in_float32
 from kudio.core._policy import sample_rate
 from kudio.core.inspection import _at_least
 from kudio.core.io import (PathLike, _nothing_to_read, _open_for_parts, _progress, _reading,
-                           _source, _Unread, _unreadable, _warn_cut_wav)
+                           _source, _Unread, _unreadable, _warn_cut)
 from kudio.exceptions import AudioIOError, FeatureError
 
 __all__ = ['Repeat', 'find_repeats']
@@ -494,7 +494,7 @@ def find_repeats(clips: Sequence[Union[np.ndarray, PathLike]], sr: Optional[int]
         clip = _opened(clips, j, sr)
         try:
             if isinstance(clip, _OnDisk):
-                _warn_cut_wav(clip.path, clip.frames, clip.sr)
+                _warn_cut(clip.path, clip.frames, clip.sr)
             least = _at_least(seconds, clip.sr)
             of = f", the rate of {path}" if path else ""
             if least < _SHORTEST:

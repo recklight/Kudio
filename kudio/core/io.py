@@ -650,10 +650,20 @@ def _warn_decoded(path: PathLike, error: BaseException, seconds: float,
              f"sound ends early.")
 
 
-#: The least length of samples that is not one. A program that streams its
-#: output writes a header before it knows the length and cannot go back to it:
-#: sox leaves 0x7FFFF000 there, ffmpeg 0xFFFFFFFF, and others 0.
-_STREAMED = 0x7FFFF000
+#: The lengths of samples that are none, from the first to the last. A program that streams
+#: its output writes a header before it knows the length and cannot go back to it. sox leaves
+#: 0x7FFFF000 in a WAV and 0x7F000000 in an AIFF, both rounded down to whole blocks, and
+#: ffmpeg 0xFFFFFFFF in a WAV. The ranges are wider, for a program that takes the header off
+#: the largest number there is, with a sign or without.
+_STREAMED = ((0x7F000000, 0x7F000000), (0x7FFFF000, 0x80000FFF), (0xFFFFF000, 0xFFFFFFFF))
+
+#: the names an AIFF-C has for whole numbers of as many bits as its header says. The last two
+#: are in24 and in32 the other way round, as libsndfile spells them
+_AIFF_WHOLE = (b'NONE', b'twos', b'sowt', b'in24', b'in32', b'42n1', b'23ni')
+#: the bytes of a sample in its other encodings, but for the codecs, and by the number of an AU
+_AIFF_WIDTHS = {b'raw ': 1, b'ulaw': 1, b'ULAW': 1, b'alaw': 1, b'ALAW': 1, b'fl32': 4,
+                b'FL32': 4, b'fl64': 8, b'FL64': 8}
+_AU_WIDTHS = {1: 1, 2: 1, 3: 2, 4: 3, 5: 4, 6: 4, 7: 8, 27: 1}
 
 #: the chunks looked through for the samples of a file, which has a dozen
 _MOST_CHUNKS = 4096
@@ -665,7 +675,7 @@ class _Samples(NamedTuple):
     told: Optional[int]
     #: how much there is from where they begin to the end of the file
     there: int
-    #: what a second of them takes, and a block; 0 where the header is not held to `told`
+    #: what a second of them takes, and a block; 0 where that is not known
     per_second: float = 0
     block: int = 0
     #: a header that gives `there` for their length, where libsndfile would not read them by the
@@ -709,6 +719,10 @@ def _chunks(f: BinaryIO, layout: str, pad: int = 2) -> Iterator[Tuple[bytes, int
         if not 0 <= length < 1 << 62:                 # no file goes that far, nor does a seek
             return
         f.seek(start + length + length % pad)
+
+
+def _told(length: int, block: int) -> Optional[int]:
+    return None if any(first - block < length <= last for first, last in _STREAMED) else length
 
 
 def _left(f: BinaryIO) -> int:
@@ -756,11 +770,12 @@ def _riff_samples(f: BinaryIO, form: bytes) -> Optional[_Samples]:
     if form == b'RF64':
         if long is None or not kept:
             return None
-        per_second, block = 0, 0
         if length in (0, 0xFFFFFFFF):
-            length = long
+            if long:
+                return _Samples(long if long < 1 << 62 else None, there, per_second, block)
+            length = 0
     if length or not there or _only_chunks(f, '<4sI'):
-        return _Samples(length, there, per_second, block)
+        return _Samples(_told(length, block), there, per_second, block)
     # a WAV of 4 GB or more has no length to give, and libsndfile reads it to its end
     size, more = min(there, 0xFFFFFFFF), b''
     if form == b'RF64':
@@ -773,12 +788,19 @@ def _riff_samples(f: BinaryIO, form: bytes) -> Optional[_Samples]:
 
 
 def _aiff_samples(f: BinaryIO, form: bytes) -> Optional[_Samples]:
-    kept = b''
+    kept, rate, block = b'', 0, 0
     for name, length, chunk in _chunks(f, '>4sI'):
         if name == b'SSND':
             break
         if name in (b'COMM', b'FVER') and length < 1024:
-            kept += chunk + f.read(length + length % 2)
+            content = f.read(length + length % 2)
+            kept += chunk + content
+            if name == b'COMM' and len(content) >= 18:
+                channels, _, bits, power, digits = struct.unpack('>HIHHQ', content[:18])
+                code = content[18:22] if form == b'AIFC' else b'NONE'
+                block = channels * ((bits + 7) // 8 if code in _AIFF_WHOLE
+                                    else _AIFF_WIDTHS.get(code, 0))
+                rate = digits >> max(16383 + 63 - power, 0)    # a float of 80 bits
     else:
         return None
     before = f.read(8)                                # where in it the samples begin, nearly always 0
@@ -788,7 +810,7 @@ def _aiff_samples(f: BinaryIO, form: bytes) -> Optional[_Samples]:
     if length < 8:                                    # ffmpeg leaves 0 in a pipe, which is read
         return _Samples(None, there)
     if length > 8 or not there or _only_chunks(f, '>4sI'):
-        return _Samples(length - 8, there)
+        return _Samples(_told(length - 8, block), there, rate * block, block)
     size = there + 8 if there + 8 <= 0xFFFFFFFF else 0             # 0 is read to the end as well
     total = min(len(kept) + there + 20, 0xFFFFFFFF)
     return _Samples(0, there, head=b'FORM' + struct.pack('>I', total) + form + kept
@@ -798,12 +820,15 @@ def _aiff_samples(f: BinaryIO, form: bytes) -> Optional[_Samples]:
 def _au_samples(f: BinaryIO, start: bytes) -> Optional[_Samples]:
     order = '>' if start[:1] == b'.' else '<'
     begin, length = struct.unpack(order + 'II', start[4:])
+    more = f.read(12)
+    if len(more) < 12:
+        return None
+    code, rate, channels = struct.unpack(order + 'III', more)
+    block = channels * _AU_WIDTHS.get(code, 0)
     f.seek(begin)
     there = _left(f)
-    if length == 0xFFFFFFFF:
-        return _Samples(None, there)
     if length or there <= 0:
-        return _Samples(length, max(there, 0))
+        return _Samples(_told(length, block), max(there, 0), rate * block, block)
     return _Samples(0, there, head=start[:8] + b'\xff' * 4, skip=12)
 
 
@@ -827,13 +852,13 @@ def _caf_samples(f: BinaryIO, start: bytes) -> Optional[_Samples]:
                     + edits, skip=f.tell())
 
 
-def _wav_shortfall(path: PathLike) -> Optional[Tuple[float, int]]:
-    """``(seconds, bytes)`` of a RIFF WAV that ends before its samples do: how
+def _shortfall(path: PathLike) -> Optional[Tuple[float, int]]:
+    """``(seconds, bytes)`` of a WAV, RF64, AIFF or AU that ends before its samples do: how
     long its header says it is, and how much of that is missing. None for one
     that is whole, or short by a block at most, and for any other file.
     """
     samples = _samples(path)
-    if samples is None or not samples.per_second or not 0 < samples.told < _STREAMED:
+    if samples is None or not samples.told or not samples.per_second:
         return None
     missing = samples.told - samples.there
     return (samples.told / samples.per_second, missing) if missing > samples.block else None
@@ -845,12 +870,12 @@ def _warn_zero_length(path: PathLike, frames: int, sr: int) -> None:
          f"{frames / sr:.2f} s after the header were read")
 
 
-def _warn_cut_wav(path: PathLike, frames: int, sr: int) -> None:
-    """Say so when a WAV ends before its header says, which libsndfile reads as
+def _warn_cut(path: PathLike, frames: int, sr: int) -> None:
+    """Say so when a file ends before its header says, which libsndfile reads as
     a shorter recording. Only the header and the size of the file are looked
     at, so it is said of a file whose samples nobody asked for as well."""
     try:
-        short = _wav_shortfall(path)
+        short = _shortfall(path)
     except OSError:
         return
     if short:
@@ -1071,7 +1096,9 @@ class _Read(_Source):
         self.fh = self._with(head, skip)
 
     def go(self, place: int, rewind: bool = True) -> None:
-        if rewind and sf.SoundFile.seekable(self.fh):
+        # of a FLAC with some damage in its header libsndfile gives nothing before the first
+        # seek, and says so in the seek alone if there is nothing
+        if (rewind or self.fh.format == 'FLAC') and sf.SoundFile.seekable(self.fh):
             if self.frames is not None and _exact(self.fh):
                 self.at = min(place, self.frames)
             # to 0 as well, as soundfile.read does: some samples of an MP3 move a step of
@@ -1089,11 +1116,13 @@ class _Read(_Source):
         out[:n], self.front = self.front[:n], self.front[n:]
         n += len(self.fh.read(out=out[n:]))
         self.at, self.over = self.at + n, self.over or n < len(out)
+        if self.over and not self.at and self.frames is None:
+            raise _Unread("the file is damaged, cut short or holds no audio")
         return n
 
     def warn(self) -> None:
         if self.frames is not None:
-            _warn_cut_wav(self.path, self.frames, self.rate)
+            _warn_cut(self.path, self.frames, self.rate)
         if self.no_length:
             _warn_zero_length(self.path, self.frames, self.rate)
         if self.said and not self.every:
@@ -1777,7 +1806,7 @@ def audio_info(source: Union[PathLike, np.ndarray], sr: Optional[int] = None,
         if bad:
             top = _undefined_peak(path, bad)
 
-    _warn_cut_wav(path, meta.frames, meta.samplerate)
+    _warn_cut(path, meta.frames, meta.samplerate)
     if fixed is not None and samples.told == 0:
         _warn_zero_length(path, meta.frames, meta.samplerate)
     return AudioInfo(sr=int(meta.samplerate), channels=int(meta.channels),
