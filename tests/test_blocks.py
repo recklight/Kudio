@@ -21,6 +21,7 @@ import soundfile as sf
 
 import kudio
 from kudio.core import blocks
+from kudio.core import io as audio_io
 from kudio.core.blocks import file_blocks
 from kudio.exceptions import AudioIOError
 
@@ -277,8 +278,8 @@ def test_a_part_is_that_part_of_the_whole(files, kind):
 def test_what_is_lossy_is_decoded_from_the_beginning(files, monkeypatch, kind):
     """And only that: the rest is read from *start* on."""
     dropped = []
-    drop = blocks._Source.drop
-    monkeypatch.setattr(blocks._Source, "drop",
+    drop = audio_io._Source.drop
+    monkeypatch.setattr(audio_io._Source, "drop",
                         lambda self, frames: (dropped.append(frames), drop(self, frames)))
     path, _, sr, _ = files(kind)
     next(file_blocks(path, start=0.5))
@@ -446,7 +447,7 @@ def test_what_stands_before_the_first_frame_is_not_counted(tmp_path, before):
 def test_the_frames_of_an_mp3_are_counted_one_by_one():
     frames = _taken_apart(_mp3(3))[1:]
     data, half, n = b''.join(frames), b''.join(frames[:50]), len(frames)
-    count = blocks._mp3_frames
+    count = audio_io._mp3_frames
     assert count(data) == (0, n) and count(ID3 + data) == (len(ID3), n)
     assert count(b'') == count(bytes(100)) == count(b'\xff' * 100) == (0, 0)
     # the last one has to be whole
@@ -466,12 +467,12 @@ def test_an_mp3_is_left_as_it_is_where_libsndfile_reads_all_of_it(tmp_path):
     frames = _taken_apart(_mp3())
     n = (len(frames) - 1) * 576                             # the first of them is no sound
     path = _write(tmp_path, "a.mp3", b''.join(frames))
-    assert blocks._mp3_length(path, 5 * SR) == (5 * SR, None, 0, 0, True, 0)
+    assert audio_io._mp3_length(path, 5 * SR) == (5 * SR, None, 0, 0, True, 0)
     path = _write(tmp_path, "b.mp3", _tagged(frames, 40))
-    assert blocks._mp3_length(path, 40 * 576)[0] == n
+    assert audio_io._mp3_length(path, 40 * 576)[0] == n
     path = _write(tmp_path, "c.mp3", b''.join(frames[1:]))
-    assert blocks._mp3_length(path, n + 1000) == (n, None, 0, 0, True, 0)
-    assert blocks._mp3_length(path, n - 1)[1] is not None
+    assert audio_io._mp3_length(path, n + 1000) == (n, None, 0, 0, True, 0)
+    assert audio_io._mp3_length(path, n - 1)[1] is not None
 
 
 def test_an_mp3_that_cannot_be_read_to_its_end_says_so(tmp_path):
@@ -527,10 +528,10 @@ def test_a_flac_shorter_than_its_header_ends_where_it_ends(tmp_path, frames):
 
 def test_a_block_larger_than_the_first_room_is_read_whole(files, monkeypatch):
     path, whole, _, _ = files('stereo.wav')
-    monkeypatch.setattr(blocks, "_ROOM", 2 * 1000)
+    monkeypatch.setattr(audio_io, "_ROOM", 2 * 1000)
     asked = []
-    room = blocks._Source.room
-    monkeypatch.setattr(blocks._Source, "room",
+    room = audio_io._Source.room
+    monkeypatch.setattr(audio_io._Source, "room",
                         lambda self, frames: asked.append(frames) or room(self, frames))
     assert np.array_equal(_joined(path, seconds=2, margin=0.3)[0], whole)
     # by twice what was filled, and after the first block at once what that one held
@@ -565,7 +566,7 @@ def test_a_large_chunk_before_the_samples_is_not_held(tmp_path):
 
 def test_a_header_put_before_a_file_reads_like_one_file(tmp_path):
     path = _write(tmp_path, "a", bytes(range(100, 200)))
-    with blocks._Headed(path, b"a new head", 7) as file:
+    with audio_io._Headed(path, b"a new head", 7) as file:
         data = b"a new head" + bytes(range(107, 200))
         for at in (0, 3, 9, 10, 11, 60, 103, 200):
             for n in (0, 1, 5, 40, 500):
@@ -654,7 +655,7 @@ def test_ffmpeg_that_stops_with_an_error_is_an_error(tmp_path, audioread):
 
 def test_ffmpeg_waits_for_whoever_reads(tmp_path, audioread, monkeypatch):
     """audioread's own thread takes in all that ffmpeg gives, however long that is."""
-    monkeypatch.setattr(blocks, "_AHEAD", 50)
+    monkeypatch.setattr(audio_io, "_AHEAD", 50)
     module = audioread(np.zeros(4), SR)
     given, part = queue.Queue(), bytes(4096)
     killed = threading.Event()
@@ -752,7 +753,7 @@ def test_too_little_memory_is_not_the_fault_of_the_file(files, monkeypatch):
     def full(self, out):
         raise MemoryError("no room")
 
-    monkeypatch.setattr(blocks._Read, "read", full)
+    monkeypatch.setattr(audio_io._Read, "read", full)
     with pytest.raises(MemoryError, match="no room"):
         next(file_blocks(files('pcm16.wav')[0]))
 

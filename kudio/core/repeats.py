@@ -17,15 +17,14 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
-import soundfile as sf
 
 from kudio._numbers import within
 from kudio._paths import EMPTY, empty, given_path
 from kudio._samples import as_float, channels_last, finite, in_float32
 from kudio.core._policy import sample_rate
-from kudio.core.blocks import _exact, _reading, _source, _unreadable
 from kudio.core.inspection import _at_least
-from kudio.core.io import PathLike, _nothing_to_read, _progress, _Unread, _warn_cut_wav
+from kudio.core.io import (PathLike, _nothing_to_read, _open_for_parts, _progress, _reading,
+                           _source, _Unread, _unreadable, _warn_cut_wav)
 from kudio.exceptions import AudioIOError, FeatureError
 
 __all__ = ['Repeat', 'find_repeats']
@@ -129,15 +128,9 @@ def _opened(clips: Sequence, i: int, sr: Optional[float]) -> Union[_InMemory, _O
                                f"{str(e).split('(): ', 1)[-1]}") from None
         return _InMemory(y.mean(axis=1) if y.ndim == 2 else y, sr)
     path = Path(clips[i])
-    try:
-        fh = sf.SoundFile(str(path))
-        # a file with no length in its header says 0 frames or more than there can be
-        if (_exact(fh) and fh.format != 'RAW' and fh.seekable()
-                and 0 < fh.frames < 2 ** 62):
-            return _OnDisk(fh, path)
-        fh.close()
-    except (sf.LibsndfileError, TypeError):           # TypeError: a .raw file, it has no header
-        pass                                          # _source says why, or decodes it
+    fh = _open_for_parts(path)
+    if fh is not None:
+        return _OnDisk(fh, path)
     with _reading(path), contextlib.closing(_source(path)) as source:
         source.warn()
         source.go(0)
