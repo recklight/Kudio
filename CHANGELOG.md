@@ -41,35 +41,47 @@ may still change in the next minor version:
   are, and, with `margin=`, some of the blocks on either side. The `own` samples of
   the blocks, joined, are what `file_load(path, mono=False)` gives, to the bit.
 - `find_gaps` lists the stretches of 50 ms or more where the value does not change,
-  because no samples arrived or the input was driven flat. What a very quiet
-  recording does by itself is kept apart, in `Gaps.unsure`. `Gaps.join` makes what
-  was found in blocks the same as in the whole file.
+  because no samples arrived or the input was driven flat. What a quiet recording in
+  16 bits does by itself is kept apart, in `Gaps.unsure`, unless its noise is so faint
+  that the pauses are pure 0. A `Gaps` is true when there are `spans`. `Gaps.join`
+  makes what was found in blocks the same as in the whole file, and refuses blocks
+  that do not overlap, because a gap across an edge would be missed. A `min_seconds`
+  is 16 samples or more.
 - `seam_ratio` tells how sharply the signal bends where one file takes over from
   the last. Over 2, samples were lost between them or they do not belong together;
   under 2 says nothing.
 - `find_repeats` finds the passages that are in a list of files or arrays twice,
   sample for sample: a file under two names, a buffer written again. The memory
   grows with `min_seconds`. In a long file at 48 kHz it is 116 MB for 0.5 s, the
-  default, 239 MB for 10 s, 661 MB for 30 s and 940 MB for 43.69 s, the most it
-  takes.
-- `AudioInfo.missing_seconds` is how much shorter a file is than its header says:
-  0.0 for one that is whole, None where the header does not say.
+  default, 239 MB for 10 s, 661 MB for 30 s and 940 MB for 43.69 s. That is
+  2,097,152 samples, the most it takes; the least is 128.
+- `AudioInfo.missing_seconds` is how much shorter a file is than its header says: 0.0
+  for a whole WAV, RF64, AIFF, AU or MP3 with a count of its frames, and for a FLAC
+  once its samples were read; None where that cannot be told, as of an Ogg or a CAF.
 
 ### Changed
 
-What a file gives, for whoever comes from 5.2.0. A whole one gives the same samples:
+What a file gives, for whoever comes from 5.2.0. A whole one with sound in it gives the
+same samples, but for some MP3 files, and some WAV and AIFF files of more than 2 GB that
+a program wrote to a pipe:
 
 - `frames` and `duration` of `audio_info` are what is in the file. For an MP3 that
-  was cut short they were what its header says, and that is now `duration +
-  missing_seconds`, to a tenth of a second. For an MP3 without a count of its frames
-  they were a guess.
+  was cut short they were what its header says. That is now `duration +
+  missing_seconds`, and a little too long, because some of the silence the encoder
+  puts around the sound is in it: at 8 kHz up to 0.15 s, or 0.22 s with
+  `peak=False`, and half of that at the most from 16 kHz on. For an MP3 without a
+  count of its frames they were a guess.
+- `audio_info(path, peak=False)` goes through the whole of an MP3 to count its frames,
+  and decodes a FLAC that gives no length. It looked at the header only, and for any
+  other file soundfile reads it still does.
 - An MP3 is read to its end, so some come out longer: one without a count of its
-  frames, which stopped where the guess did, and several put one behind the other,
-  of which only the first was read. One from an encoder that was stopped, with a
-  count of 0 in its header, also begins earlier, by 529 samples in those I made with
-  ffmpeg, since the encoder's delay is now taken off. MP3 files of different rates,
-  or one mono and one stereo, are still read only as far as the first goes, without a
-  warning.
+  frames, which stopped where the guess did; on Windows one of more than 932,067
+  frames, 6.8 h at 44.1 kHz and 9.3 h at 16, whose count was guessed as well, whatever
+  its header says; and several put one behind the other, of which only the first was
+  read. One from an encoder that was stopped, with a count of 0 in its header, also
+  begins earlier, by 529 samples in those I made with ffmpeg, since the encoder's
+  delay is now taken off. MP3 files of different rates, or one mono and one stereo,
+  are still read only as far as the first goes, without a warning.
 - More files that are shorter than their header says give the warning a WAV gave:
   RF64, AIFF, AU, a WAV of 2 GB or more by its header, and an MP3. Where warnings
   are errors, that stops the program.
@@ -81,8 +93,6 @@ Refused now:
 - With soundfile 0.12.1, `file_load(path, sr=...)` refuses a FLAC whose damaged
   header gives it nothing to read, as it did without `sr`. It gave 0 samples and no
   warning.
-- `find_gaps` takes a `min_seconds` of 16 samples or more, and `find_repeats` one of
-  128 to 2,097,152. The message says what to set at the rate of the file.
 
 What takes less time:
 
@@ -145,6 +155,14 @@ and the rest of its entry, five for `enhance_folder` and `mcd`.
   length into its header is read to its end, with a warning, as a WAV was. It gave
   0 samples without a word, or was refused. An AU that gives a length of 2 GB or
   more is read as well, where it gave 0 samples.
+- A WAV of PCM or float whose header gives 0 or 0xFFFFFFFF for the length is read to
+  its end past 4 GB too, and a WAV or AIFF that sox wrote to a pipe past 2 GB. The
+  reading stopped there, and nothing said that there was more. `audio_info` calls
+  such a WAV of more than 4 GB an RF64, after the header it is read with.
+- `save_wave` writes a long Ogg Vorbis. On Windows 12 s at 44.1 kHz ended the program
+  with Python 3.9, and 18 s with 3.13, without an error. More than 262,144 samples
+  a channel, 5.9 s, are now written in parts. That may change the first 256 of them,
+  by less than the encoding does.
 - A whole WAV of 24 bits or six channels whose header has the length some programs
   leave when they write to a pipe, 0x7FFFF000 rounded down to a whole frame, is no
   longer said to be cut short.

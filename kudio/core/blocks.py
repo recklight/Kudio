@@ -11,7 +11,7 @@ import itertools
 import math
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import Generator, Optional
 
 import numpy as np
 
@@ -52,7 +52,8 @@ class Block:
 
 
 def file_blocks(path: PathLike, *, seconds: float = 60.0, margin: float = 0.0,
-                start: float = 0.0, end: Optional[float] = None) -> Iterator[Block]:
+                start: float = 0.0, end: Optional[float] = None
+                ) -> Generator[Block, None, None]:
     """The samples of a file in blocks, at its own rate, one after the other.
 
     New in 5.3, and may still change in the next minor version.
@@ -120,7 +121,7 @@ def file_blocks(path: PathLike, *, seconds: float = 60.0, margin: float = 0.0,
 
 
 def _blocks(path: Path, seconds: float, margin: float, start: float,
-            end: Optional[float]) -> Iterator[Block]:
+            end: Optional[float]) -> Generator[Block, None, None]:
     with _reading(path):
         source = _source(path)
     with contextlib.closing(source):

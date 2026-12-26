@@ -8,7 +8,6 @@ import errno
 import itertools
 import logging
 import math
-import mmap
 import numbers
 import os
 import re
@@ -620,6 +619,9 @@ def _warn_decoded(path: PathLike, error: BaseException, seconds: float,
 #: the largest number there is, with a sign or without.
 _STREAMED = ((0x7F000000, 0x7F000000), (0x7FFFF000, 0x80000FFF), (0xFFFFF000, 0xFFFFFFFF))
 
+#: the numbers a WAV has for PCM, float, the two G.711 codes and what names one of those further
+#: on: its other encodings are codecs
+_WAV_WHOLE = (1, 3, 6, 7, 0xFFFE)
 #: the names an AIFF-C has for whole numbers of as many bits as its header says. The last two
 #: are in24 and in32 the other way round, as libsndfile spells them
 _AIFF_WHOLE = (b'NONE', b'twos', b'sowt', b'in24', b'in32', b'42n1', b'23ni')
@@ -706,8 +708,21 @@ def _only_chunks(f: BinaryIO, layout: str, pad: int = 2) -> bool:
     return at in (end, end + 1)                       # the last byte that fills up may be missing
 
 
+def _goes_on(f: BinaryIO, length: int, block: int, layout: str) -> bool:
+    """Is there sound behind a *length* that is none? libsndfile reads as much and no more: 2 GB
+    of what sox wrote to a pipe, 4 GB of what ffmpeg did, and nothing where it is 0. A recorder
+    that begins a new file at 2 GB has nothing but chunks there."""
+    here = f.tell()
+    if _left(f) <= length or length and _told(length, block) is not None:
+        return False
+    f.seek(here + length + length % 2)
+    chunks = _only_chunks(f, layout)
+    f.seek(here)
+    return not chunks
+
+
 def _riff_samples(f: BinaryIO, form: bytes) -> Optional[_Samples]:
-    kept, long, per_second, block = b'', None, 0, 0
+    kept, long, per_second, block, tag = b'', None, 0, 0, 0
     for name, length, chunk in _chunks(f, '<4sI'):
         if name == b'ds64' and form == b'RF64':
             sizes = f.read(16)
@@ -726,7 +741,7 @@ def _riff_samples(f: BinaryIO, form: bytes) -> Optional[_Samples]:
                 tag, _, rate, average, block, _ = struct.unpack('<HHIIHH', content[:16])
                 # a block is a frame in PCM, float, the G.711 codes and the
                 # extensible form of them; in a codec it is a packet
-                per_second = rate * block if tag in (1, 3, 6, 7, 0xFFFE) else average
+                per_second = rate * block if tag in _WAV_WHOLE else average
     else:
         return None
     there = _left(f)
@@ -737,15 +752,17 @@ def _riff_samples(f: BinaryIO, form: bytes) -> Optional[_Samples]:
             if long:
                 return _Samples(long if long < 1 << 62 else None, there, per_second, block)
             length = 0
-    if length or not there or _only_chunks(f, '<4sI'):
-        return _Samples(_told(length, block), there, per_second, block)
-    # a WAV of 4 GB or more has no length to give, and libsndfile reads it to its end
+    told = _told(length, block)
+    if not _goes_on(f, length, block, '<4sI'):
+        return _Samples(told, there, per_second, block)
     size, more = min(there, 0xFFFFFFFF), b''
-    if form == b'RF64':
-        size = 0xFFFFFFFF
+    # a WAV has no length to give for more than 4 GB. An RF64 has, but libsndfile reads none
+    # with a codec in it
+    if form == b'RF64' or there > size and tag in _WAV_WHOLE:
+        form, size = b'RF64', 0xFFFFFFFF
         more = struct.pack('<4sIQQQI', b'ds64', 28, len(kept) + there + 48, there, 0, 0)
     total = 0xFFFFFFFF if more else min(len(kept) + size + 12, 0xFFFFFFFF)
-    return _Samples(0, there, per_second, block,
+    return _Samples(told, there, per_second, block,
                     form + struct.pack('<I', total) + b'WAVE' + more + kept
                     + struct.pack('<4sI', b'data', size), f.tell())
 
@@ -772,11 +789,12 @@ def _aiff_samples(f: BinaryIO, form: bytes) -> Optional[_Samples]:
     there = _left(f)
     if length < 8:                                    # ffmpeg leaves 0 in a pipe, which is read
         return _Samples(None, there)
-    if length > 8 or not there or _only_chunks(f, '>4sI'):
-        return _Samples(_told(length - 8, block), there, rate * block, block)
+    told = _told(length - 8, block)
+    if not _goes_on(f, length - 8, block, '>4sI'):
+        return _Samples(told, there, rate * block, block)
     size = there + 8 if there + 8 <= 0xFFFFFFFF else 0             # 0 is read to the end as well
     total = min(len(kept) + there + 20, 0xFFFFFFFF)
-    return _Samples(0, there, head=b'FORM' + struct.pack('>I', total) + form + kept
+    return _Samples(told, there, head=b'FORM' + struct.pack('>I', total) + form + kept
                     + struct.pack('>4sI', b'SSND', size) + before, skip=f.tell())
 
 
@@ -873,18 +891,31 @@ def _exact(fh: sf.SoundFile) -> bool:
 
 def _open_for_parts(path: Path) -> Optional[sf.SoundFile]:
     """*path* open, for any part of it to be read. None where a sample depends on where the
-    reading began, and for what soundfile does not open: :func:`_source` decodes that one, or
-    says why not."""
+    reading began, for a FLAC that ends before its header says, and for what soundfile does not
+    open: :func:`_source` decodes that one, or says why not."""
     try:
-        fh = sf.SoundFile(str(path))
-        # a file with no length in its header says 0 frames or more than there can be
-        if (_exact(fh) and fh.format != 'RAW' and fh.seekable()
-                and 0 < fh.frames < 2 ** 62):
-            return fh
-        fh.close()
-    except (sf.LibsndfileError, TypeError):           # TypeError: a .raw file, it has no header
-        pass
+        samples = _samples(path)
+        head = samples and samples.told is None and samples.head
+        fh = sf.SoundFile(_Headed(path, head, samples.skip) if head else str(path))
+    # TypeError: a .raw file, it has no header
+    except (sf.LibsndfileError, TypeError, OSError):
+        return None
+    # a file with no length in its header says 0 frames or more than there can be
+    if (_exact(fh) and fh.format != 'RAW' and fh.seekable() and 0 < fh.frames < 2 ** 62
+            and (fh.format != 'FLAC' or _has_its_last(fh))):
+        return fh
+    fh.close()
     return None
+
+
+def _has_its_last(fh: sf.SoundFile) -> bool:
+    """Is the last sample its header speaks of in *fh*? Of a FLAC without it no part can be
+    read: after every read soundfile seeks to where it should be by now."""
+    try:
+        fh.seek(fh.frames - 1)
+        return len(fh.read(1)) == 1
+    except sf.LibsndfileError:
+        return False
 
 
 class _reading:
@@ -1044,6 +1075,7 @@ class _Read(_Source):
             self.counted = (self.frames is not None and not _in_packets(self.fh)
                             and self.subtype not in ('MPEG_LAYER_I', 'MPEG_LAYER_II'))
             self.said = self.every = 0
+            self.led = False
             if self.subtype == 'MPEG_LAYER_III':
                 self._to_its_end()
         except BaseException:
@@ -1068,9 +1100,11 @@ class _Read(_Source):
             self.full = self.frames                  # each of them has been looked at
         if head is None:
             return
-        if late:
+        if late > 0:
             self.fh.seek(0)
             self.front = self.fh.read(late, dtype='float32')
+        # what the head puts before the sound is for `go` to drop
+        self.at, self.led = min(late, 0), late < 0
         self.fh.close()
         self.fh = self._with(head, skip)
 
@@ -1082,7 +1116,16 @@ class _Read(_Source):
                 self.at = min(place, self.frames)
             # to 0 as well, as soundfile.read does: some samples of an MP3 move a step of
             # float32 without it
-            self.fh.seek(self.at)
+            try:
+                self.fh.seek(max(self.at, 0))
+            except sf.LibsndfileError:
+                if self.format != 'FLAC' or not self.at:
+                    raise
+                # a FLAC that ends before that place, whatever its header says. Opened afresh:
+                # after such a seek no other one works
+                self.fh.close()
+                self.fh, self.at = _Straight(str(self.path)), 0
+                self.fh.seek(0)
         if _in_packets(self.fh):
             self.front = self.fh.read(self.frames, dtype='float32')
             # of an SDS that was cut libsndfile gives the last packet over and over, and only
@@ -1091,10 +1134,13 @@ class _Read(_Source):
         self.drop(place - self.at)
 
     def read(self, out: np.ndarray) -> int:
+        asked = len(out)
+        if self.led:                             # what the encoder put behind the sound is left
+            out = out[:max(self.frames - self.at, 0)]
         n = min(len(self.front), len(out))
         out[:n], self.front = self.front[:n], self.front[n:]
         n += len(self.fh.read(out=out[n:]))
-        self.at, self.over = self.at + n, self.over or n < len(out)
+        self.at, self.over = self.at + n, self.over or n < asked
         if self.over and not self.at and self.frames is None:
             raise _Unread("the file is damaged, cut short or holds no audio")
         return n
@@ -1289,6 +1335,9 @@ class _Headed(RawIOBase):
 #: what an MP3 decoder is late by, in samples. mpg123 takes them off the start of a file
 #: that says how many frames it has
 _LATE = 529
+#: the most frames it believes a header. That is 932,067 on Windows, where a C long has 32 bits:
+#: 6.8 h at 44.1 kHz. Past it mpg123 guesses, from the size of the file and of the first frame
+_MPG123_MOST = (256 ** struct.calcsize('L') - 1) // 4 // 1152
 #: the kbit/s of Layer III, in MPEG-1 and in the lower rates of MPEG-2 and 2.5
 _KBITS = ((0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320),
           (0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160))
@@ -1297,6 +1346,10 @@ _MP3_START = re.compile(rb'\xff[\xe2-\xe7\xea-\xef\xf2-\xf7\xfa-\xff][' + b''.jo
     re.escape(bytes([third])) for third in range(0xF0) if third & 0x0C != 0x0C) + rb']')
 #: how many bytes that are nothing it skips to get to the next one
 _MP3_SKIPS = 1023
+#: the largest frame there is, in bytes
+_MP3_LARGEST = 1441
+#: how much of an MP3 is in memory at a time while its frames are counted
+_MP3_PART = 1 << 20
 #: the sample rates of MPEG-2.5, 2 and 1, by the version's number in the header
 _RATES = {0: (11025, 12000, 8000), 2: (22050, 24000, 16000), 3: (44100, 48000, 32000)}
 
@@ -1307,51 +1360,61 @@ def _mp3_length(path: Path, frames: int
     samples as libsndfile sees it. The first is how many it can read, by counting the frames.
     Where libsndfile would read fewer or run into what it cannot, *head* is what to put in
     place of its first *skip* bytes, and *late* how many samples of the start get lost that
-    way. *counted* is False for a file whose frames could not be counted. *said* is how many
-    samples the header gives, or 0, and *every* how many there are where some are behind a gap
-    that ends the reading, or 0."""
+    way, or less than 0 for how many there are before the sound. *counted* is False for a file
+    whose frames could not be counted. *said* is how many samples the header gives, or 0, and
+    *every* how many there are where some are behind a gap that ends the reading, or 0."""
     if not stat.S_ISREG(os.stat(str(path)).st_mode):
         return frames, None, 0, 0, False, 0, 0
-    with open(str(path), 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
-        first, count, every = _mp3_frames(m)
+    with open(str(path), 'rb') as f:
+        first, count, every = _mp3_frames(f, os.fstat(f.fileno()).st_size)
         if not count:
             return frames, None, 0, 0, False, 0, 0
-        header = m[first:first + 4]
-        size, samples = _mp3_frame(header)
-        tag = bytearray(m[first:first + size])
-    at = max(tag.find(name, 0, 48) for name in (b'Xing', b'Info'))
+        f.seek(first)
+        tag = bytearray(f.read(_MP3_LARGEST))
+    header = bytes(tag[:4])
+    size, samples = _mp3_frame(header)
+    del tag[size:]
+    said, off, at = 0, 0, max(tag.find(name, 0, 48) for name in (b'Xing', b'Info'))
+    if at >= 0:                                          # the tag is a frame without sound
+        first, count, every = first + size, count - 1, every - 1
+    total, behind = count * samples, every * samples if every > count else 0
     if at >= 0 and tag[at + 7] & 1:
-        count, every = count - 1, every - 1              # the tag is a frame without sound
         said, = struct.unpack_from('>I', tag, at + 8)
-        behind = every * samples if every > count else 0
-        if count == said or not behind and abs(count - said) <= 1:
-            # it says what to take off the two ends as well, 4095 samples each at the most.
-            # On Windows mpg123 does not believe in more than 932,067 frames, 6.8 h at
-            # 44.1 kHz, and guesses
-            total = count * samples
-            total = min(frames, total) if frames >= total - 8192 else total
-            return total, None, 0, 0, True, total, behind
-        # several files in one with the header of the first, or a file that was cut
-        struct.pack_into('>I', tag, at + 8, count)
-        # what to take off the end belonged to another end. It is 21 bytes into LAME's part,
-        # which follows what the flags say there is
+        whole = count == said or not behind and abs(count - said) <= 1
+        # it says what to take off the two ends as well, 4095 samples each at the most. That is
+        # 21 bytes into LAME's part, which follows what the flags say there is
         flags = tag[at + 7]
         lame = at + 12 + 4 * (flags >> 1 & 1) + 100 * (flags >> 2 & 1) + 4 * (flags >> 3 & 1)
-        if lame + 23 < len(tag):
-            tag[lame + 22] &= 0xF0
-            tag[lame + 23] = 0
-        return (count * samples, bytes(tag), first + size, 0, True, max(said, count) * samples,
-                behind)
-    behind = every * samples if every > count else 0
-    if not behind and count * samples <= frames:
-        return count * samples, None, 0, 0, True, 0, 0
+        ends = int.from_bytes(tag[lame + 21:lame + 24], 'big') if lame + 23 < len(tag) else 0
+        said = total if whole else max(said, count) * samples
+        if count > _MPG123_MOST:
+            off = (ends >> 12) + _LATE
+            gone = off + (max((ends & 4095) - _LATE, 0) if whole else 0)
+            total, said = total - gone, said - gone
+        elif whole:
+            total = min(frames, total) if frames >= total - 8192 else total
+            return total, None, 0, 0, True, total, behind
+        else:
+            # several files in one with the header of the first, or a file that was cut: what
+            # to take off the end belonged to another end
+            struct.pack_into('>I', tag, at + 8, count)
+            if ends:
+                tag[lame + 22] &= 0xF0
+                tag[lame + 23] = 0
+            return total, bytes(tag), first, 0, True, said, behind
+    elif not behind and total <= frames:
+        return total, None, 0, 0, True, 0, 0
     # a frame of the same kind, at a bit rate with room for this
     made = bytes((255, header[1] | 1, 0x90 | header[2] & 0x0C, header[3] & 0xC0))
+    if count > _MPG123_MOST:
+        # one of silence instead, as small as there are: judged by it there are enough
+        made = made[:2] + bytes((0x10 | made[2] & 0x0C,)) + made[3:]
+        return (total, made.ljust(_mp3_frame(made)[0], b'\0'), first, -samples - off, True, said,
+                behind)
     low, mono = samples == 576, header[3] >> 6 == 3
     side = (9 if mono else 17) if low else (17 if mono else 32)
     made += bytes(side) + b'Info' + struct.pack('>II', 1, count)
-    return (count * samples, made.ljust(_mp3_frame(made)[0], b'\0'), first, _LATE, True, 0,
-            behind)
+    return total, made.ljust(_mp3_frame(made)[0], b'\0'), first, _LATE, True, 0, behind
 
 
 def _mp3_frame(header: bytes) -> Optional[Tuple[int, int]]:
@@ -1367,14 +1430,17 @@ def _mp3_frame(header: bytes) -> Optional[Tuple[int, int]]:
             + (header[2] >> 1 & 1), samples)
 
 
-def _mp3_frames(m: Any) -> Tuple[int, int, int]:
-    """Where the first frame of an MP3 begins, how many of its kind mpg123 reads from there
-    on, and how many there are.
+def _mp3_frames(f: BinaryIO, end: int) -> Tuple[int, int, int]:
+    """Where the first frame of an MP3 of *end* bytes begins, how many of its kind mpg123 reads
+    from there on, and how many there are.
 
     Tags and a little of anything else are skipped between two frames. A frame of another kind
     ends the file for libsndfile, and it takes a longer gap for an error."""
     first, count, at, kind, lost, read = 0, 0, 0, None, True, None
     sizes: Dict[bytes, int] = {}
+    # a part of the file, and where it begins. Not all of it as one mmap: on a card with a bad
+    # block that ends the program, where a read is an error
+    m, start = b'', 0
 
     def size(place: int) -> int:
         header = m[place:place + 4]
@@ -1386,34 +1452,46 @@ def _mp3_frames(m: Any) -> Tuple[int, int, int]:
         sizes[header] = frame[0]
         return frame[0]
 
-    while at + 4 <= len(m):
-        n = size(at)
+    while at + 4 <= end:
+        # a frame, the header behind it and the bytes skipped to the next one are in here
+        if at + 4096 > start + len(m) < end:
+            f.seek(at)
+            m, start = f.read(_MP3_PART), at
+            if len(m) < 4:
+                break
+        i = at - start
+        n = size(i)
         # a picture has bytes like these too: after a break it takes two frames in a row
-        if n and lost and at + n < len(m) and not size(at + n):
+        if n and lost and at + n < end and not size(i + n):
             n = 0
         if n:
             if kind is None:
-                first, kind = at, _mp3_kind(m[at:at + 4])
+                first, kind = at, _mp3_kind(m[i:i + 4])
                 sizes.clear()
-            count, at, lost = count + (at + n <= len(m)), at + n, False
-        elif m[at:at + 3] == b'ID3':
-            a, b, c, d = m[at + 6:at + 10].ljust(4, b'\0')
+            count, at, lost = count + (at + n <= end), at + n, False
+        elif m[i:i + 3] == b'ID3':
+            a, b, c, d = m[i + 6:i + 10].ljust(4, b'\0')
             at += 10 + (a << 21 | b << 14 | c << 7 | d)
-        elif m[at:at + 3] == b'TAG':
+        elif m[i:i + 3] == b'TAG':
             at += 128
-        elif m[at:at + 12] == b'APETAGEX\xd0\x07\0\0' and m[at + 24:at + 32] == bytes(8):
-            at += 32 + int.from_bytes(m[at + 12:at + 16], 'little')
+        elif m[i:i + 12] == b'APETAGEX\xd0\x07\0\0' and m[i + 24:i + 32] == bytes(8):
+            at += 32 + int.from_bytes(m[i + 12:i + 16], 'little')
         else:
             # a card that was erased holds 0xFF from one end to the other
-            found = _MP3_START.search(m, at + 1)
+            found = _MP3_START.search(m, i + 1)
             if not lost and read is None and (
-                    found is None or found.start() - at > _MP3_SKIPS
-                    or _MP3_START.match(m, at) and m[at + 2] >> 4):
+                    found is None or found.start() - i > _MP3_SKIPS
+                    or _MP3_START.match(m, i) and m[i + 2] >> 4):
                 read = count
             lost = lost or read is not None
+            while found is None and len(m) > 2 and start + len(m) < end:
+                start += len(m) - 2                      # two of the three may be the last here
+                f.seek(start)
+                m = f.read(_MP3_PART)
+                found = _MP3_START.search(m)
             if found is None:
                 break
-            at = found.start()
+            at = start + found.start()
     return first, count if read is None else read, count
 
 
@@ -1687,9 +1765,12 @@ class AudioInfo:
 
     ``missing_seconds`` is how much shorter the file is than its header says,
     0.0 for one that is whole. It is ``None`` where the header does not say or
-    cannot be held to it. A WAV, RF64, AIFF or AU says it, and an MP3 with its
-    number of frames in it, to about a tenth of a second; a FLAC does once its
-    samples were read, so not with ``peak=False``.
+    cannot be held to it, as of an Ogg, a CAF or a W64. A WAV, RF64, AIFF or AU
+    says it, and so does an MP3 with its number of frames in it. Some of the
+    silence the encoder puts around the sound is counted as well there, and
+    ``duration + missing_seconds`` is too long by up to 0.15 s at 8 kHz, 0.22 s
+    with ``peak=False``, and by half of that at the most from 16 kHz on. A FLAC
+    says it once its samples were read, so not with ``peak=False``.
 
     >>> info = kudio.audio_info(np.zeros((8000, 2)), sr=16000)
     >>> info.sr, info.channels, info.frames, info.duration, info.peak
@@ -1733,8 +1814,7 @@ def audio_info(source: Union[PathLike, np.ndarray], sr: Optional[int] = None,
     What soundfile does not read (m4a, aac, webm) goes through audioread and
     ffmpeg, as in :func:`file_load`. ``frames`` and ``duration``
     are then counted from what was decoded; with ``peak=False`` they are the
-    header's, which is read to a tenth of a second, unless it gives no
-    duration.
+    header's, rounded down to a tenth of a second, unless it gives no duration.
 
     A file that ends before its header says is described as the shorter
     recording it holds, with a warning, and ``missing_seconds`` is the rest.
@@ -2001,6 +2081,12 @@ _BY_NAME = ('MPC2K', 'SD2', 'SVX')
 #: channels, off by up to 0.8. What is written in them is read back and held
 #: to what was meant. DWVW, in any container, it writes and cannot read.
 _READ_BACK = ('SDS', 'PAF')
+
+#: how many frames of Vorbis are written at a time, 5.9 s at 44.1 kHz. libvorbis puts the first
+#: it is given on the stack, four bytes each. On Windows Python 3.9 has 2 MB of that and 3.13
+#: has 3, and 12 or 18 s at once ended the program. A file this long is still written at once,
+#: because its first 256 samples depend on how many there are
+_VORBIS_AT_ONCE = 1 << 18
 
 #: subtypes it writes wrong samples in, whatever the container: ALAC, once a
 #: packet of 4096 frames holds loud noise (Gaussian of SD 0.2 and up, uniform
@@ -2513,7 +2599,12 @@ def save_wave(path: PathLike, wave: np.ndarray, sr: int,
             raise TypeError(f"there is no format to take from the extension {suffix!r}")
         def write(name: str) -> None:
             try:
-                sf.write(name, wave, sr, subtype=subtype, format=container)
+                if str(subtype).upper() == 'VORBIS' and len(wave) > _VORBIS_AT_ONCE:
+                    with sf.SoundFile(name, 'w', sr, channels, subtype, format=container) as f:
+                        for at in range(0, len(wave), _VORBIS_AT_ONCE):
+                            f.write(wave[at:at + _VORBIS_AT_ONCE])
+                else:
+                    sf.write(name, wave, sr, subtype=subtype, format=container)
             except Exception as e:
                 if getattr(e, 'error_string', None) != 'Format not recognised.':
                     raise

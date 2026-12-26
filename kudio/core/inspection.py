@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-"""What a recorder leaves in a clip: a gap where samples were lost, a file that does
-not go on where the last one ended, a knock on the microphone.
+"""What a recorder leaves in a clip: a gap where samples were lost, or a file that
+does not go on where the last one ended.
 
 :func:`kudio.audio_report` measures a clip as a whole, and half a second of nothing in
 an hour moves none of its numbers. These functions look for the place itself and say
@@ -56,16 +56,16 @@ class Gap:
     :param end: where the next value begins, in seconds.
     :param value: the value it is held at. 0 is samples that were never written,
         another value a converter that stopped, full scale a clip driven flat.
-    :param around: the standard deviation of the 0.1 s before it or of the 0.1 s after
-        it, the lesser of the two. A side that is cut short by the end of the clip, or
-        is itself held at one value, says nothing and is left out; ``inf`` where that
-        leaves neither.
+    :param around_std: the standard deviation of the 0.1 s before it or of the 0.1 s after
+        it, the lesser of the two, on the scale of the samples. A side that is cut short by
+        the end of the clip, or is itself held at one value, says nothing and is left out;
+        ``inf`` where that leaves neither.
     """
 
     start: float
     end: float
     value: float
-    around: float
+    around_std: float
 
 
 @dataclass(frozen=True)
@@ -73,6 +73,9 @@ class Gaps:
     """What :func:`find_gaps` found.
 
     New in 5.3, and may still change in the next minor version.
+
+    It is true when there are ``spans``, so ``if kudio.find_gaps(y, sr):`` does not count the
+    stretches that are ``unsure``.
 
     :param found: every stretch where the value stays the same for long enough, by time.
     :param step: the smallest difference between two samples in a row, 0 aside: one
@@ -85,22 +88,27 @@ class Gaps:
     found: Tuple[Gap, ...]
     step: float
 
+    def __bool__(self) -> bool:
+        return bool(self.spans)
+
     @property
     def spans(self) -> Tuple[Gap, ...]:
         """The stretches with sound beside them: the 0.1 s before and the 0.1 s after both
-        move by a step or more (``around >= step``), or say nothing (``around`` is ``inf``).
+        move by a step or more (``around_std >= step``), or say nothing (``around_std`` is
+        ``inf``).
 
         That is all they are compared with, so a pause of pure silence between two words is
         here like samples that were lost, and a clip that was denoised or gated has many.
-        In 16 bits the noise of a room does the same once it is faint enough: at -106 dBFS
-        the pauses I tried were ``unsure``, at -110 dBFS they were all here."""
-        return tuple(gap for gap in self.found if gap.around >= self.step)
+        In 16 bits the noise of a room does the same once it is faint enough: of
+        the pauses I tried few were here at -106 dBFS, most at -110 dBFS and all from
+        -112 dBFS down."""
+        return tuple(gap for gap in self.found if gap.around_std >= self.step)
 
     @property
     def unsure(self) -> Tuple[Gap, ...]:
         """The rest, which may be gaps or may be the clip itself: it is so quiet there
         that it stays on one value for as long now and then."""
-        return tuple(gap for gap in self.found if gap.around < self.step)
+        return tuple(gap for gap in self.found if gap.around_std < self.step)
 
     @classmethod
     def join(cls, pieces: Iterable[Tuple[Block, Gaps]]) -> Gaps:
@@ -119,23 +127,33 @@ class Gaps:
 
         :param pieces: each :class:`Block` of :func:`file_blocks` with the gaps found in its
             samples, or in one channel of them. The blocks need a *margin* of *min_seconds*
-            and 0.1 s: without it a gap that crosses an edge is missed or cut in two, and
-            what lies beside it is not seen.
+            and 0.1 s: with a shorter one a gap that crosses an edge can be missed or cut in
+            two, and what lies beside it is not seen.
         :returns: one :class:`Gaps`, its times counted from the start of the file.
+        :raises FeatureError: when the blocks do not overlap, as they do without a *margin*.
         """
-        found, step = [], math.inf
+        found, step, edges = [], math.inf, []
         for block, gaps in pieces:
             step = min(step, gaps.step)
+            edges.append((block.offset, block.offset + len(block.samples)))
             # by the sample, or the last bit of a time would depend on where the file was cut
             found += [Gap((round(gap.start * block.sr) + block.offset) / block.sr,
                           (round(gap.end * block.sr) + block.offset) / block.sr,
-                          gap.value, gap.around) for gap in gaps.found]
+                          gap.value, gap.around_std) for gap in gaps.found]
+        edges.sort()                            # they may come in any order
+        reach = edges[0][1] if edges else 0
+        for begin, end in edges[1:]:
+            if begin >= reach:
+                raise FeatureError("Gaps.join(): the blocks do not overlap, and a gap across an "
+                                   "edge would be missed; read them with a margin of min_seconds "
+                                   "and 0.1 s")
+            reach = max(reach, end)
         joined: List[Gap] = []
         for gap in sorted(found, key=lambda gap: (gap.start, gap.end)):
             last = joined[-1] if joined else None
             if last and gap.start <= last.end and gap.value == last.value:
                 joined[-1] = Gap(last.start, max(last.end, gap.end), gap.value,
-                                 min(last.around, gap.around))
+                                 min(last.around_std, gap.around_std))
             else:
                 joined.append(gap)
         return cls(tuple(joined), step)
@@ -197,7 +215,8 @@ def find_gaps(y: np.ndarray, sr: int, *, min_seconds: float = 0.05) -> Gaps:
 
     For a file too long to hold there are :func:`file_blocks` and :meth:`Gaps.join`.
 
-    :param y: mono audio.
+    :param y: mono audio. Load a file with several channels with ``mono=False`` and pass one
+        of them at a time: :func:`file_load` averages them, and a gap in one is gone.
     :param sr: its rate, in Hz.
     :param min_seconds: how long the value has to stay the same, 16 samples or more. At
         300 Hz and below the default is fewer than that, and a longer one has to be given.
@@ -211,8 +230,8 @@ def find_gaps(y: np.ndarray, sr: int, *, min_seconds: float = 0.05) -> Gaps:
     least = _at_least(seconds, sr)
     if least < _FEWEST:
         raise FeatureError(f"find_gaps(): min_seconds={seconds:g} is only {least} sample(s) at "
-                           f"{sr:g} Hz, and a gap takes {_FEWEST} or more; at this rate set "
-                           f"min_seconds to {_FEWEST / sr:.3g} or more")
+                           f"{sr:g} Hz, and a gap takes {_FEWEST} or more; unless that rate is "
+                           f"wrong, set min_seconds to {_FEWEST / sr:.3g} or more")
     y = _mono(y, 'find_gaps')
     side = max(round(_AROUND * sr), 1)
     fits(y, 'find_gaps', FeatureError, squares=side)

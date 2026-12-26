@@ -42,7 +42,7 @@ def test_a_gap_is_told_with_its_place_and_the_value_it_is_held_at():
     assert _in_samples(found.spans) == [(8000, 9600, 0.0), (20000, 20800, 0.25),
                                         (30000, 34000, 1 - STEP)]
     assert found.unsure == () and found.step == STEP
-    assert found.spans[0].around == pytest.approx(500 * STEP, rel=0.05)
+    assert found.spans[0].around_std == pytest.approx(500 * STEP, rel=0.05)
 
 
 def test_a_sample_short_of_the_least_length_is_no_gap():
@@ -94,20 +94,30 @@ def test_a_side_that_is_a_gap_itself_is_not_asked():
     y = np.concatenate((_noise(SR, 500), np.zeros(3200), np.full(3200, 0.25), _noise(SR, 500)))
     found = find_gaps(y, SR)
     assert [gap.value for gap in found.spans] == [0.0, 0.25] and found.unsure == ()
-    assert all(gap.around > 400 * STEP for gap in found.spans)
+    assert all(gap.around_std > 400 * STEP for gap in found.spans)
 
 
 @pytest.mark.parametrize("value", [0.0, -0.0, 0.5])
 def test_a_clip_that_never_moves_is_one_gap(value):
     found = find_gaps(np.full(SR, value), SR)
     (gap,) = found.spans
-    assert (gap.start, gap.end, gap.value, gap.around) == (0.0, 1.0, value, math.inf)
+    assert (gap.start, gap.end, gap.value, gap.around_std) == (0.0, 1.0, value, math.inf)
     assert found.step == math.inf and math.copysign(1, gap.value) == 1
 
 
 @pytest.mark.parametrize("n", [0, 1, 2, 10])
 def test_a_clip_too_short_for_a_gap_has_none(n):
     assert find_gaps(np.zeros(n), SR).spans == ()
+
+
+def test_gaps_are_true_where_there_are_spans():
+    """``if find_gaps(y, sr):`` is not to say that a clean recording has some."""
+    assert not find_gaps(_noise(SR, 500), SR)
+    for steps, sure in ((500, True), (0.5, False)):
+        y = _noise(SR, steps)
+        y[5000:7000] = 0
+        found = find_gaps(y, SR)
+        assert len(found.found) == 1 and bool(found) is sure
 
 
 def test_integers_are_the_file_they_came_from():
@@ -197,6 +207,54 @@ def test_blocks_that_lie_within_others_change_nothing():
     pieces = [(Block(y[begin:end], SR, begin, 0, 0), find_gaps(y[begin:end], SR))
               for begin, end in ((0, 3 * SR), (SR // 2, 3 * SR // 2), (5 * SR // 4, 7 * SR // 4))]
     assert Gaps.join(pieces) == Gaps.join(pieces[::-1]) == find_gaps(y, SR)
+
+
+@pytest.mark.parametrize("start", [0, 1.7])
+def test_blocks_that_do_not_overlap_are_refused(tmp_path, start):
+    """A gap of 60 ms over the edge of two blocks is 30 ms in each, and in neither long enough.
+    file_blocks has no margin unless you ask for one."""
+    y = _noise(round(start * SR) + 4 * SR, 500)
+    edge = len(y) - 2 * SR
+    y[edge - 480:edge + 480] = 0
+    path = tmp_path / "a.wav"
+    save_wave(path, y, SR)
+    pieces = {margin: [(block, find_gaps(block.samples, SR)) for block in
+                       file_blocks(path, seconds=2, margin=margin, start=start)]
+              for margin in (0, 0.15)}
+    assert [len(gaps.found) for _, gaps in pieces[0]] == [0, 0]
+    for some in (pieces[0], pieces[0][::-1], pieces[0][:1] + pieces[0]):
+        with pytest.raises(FeatureError, match=r"^Gaps\.join\(\): the blocks do not overlap, .* "
+                                               r"margin of min_seconds and 0\.1 s$"):
+            Gaps.join(some)
+    for some in (pieces[0.15], pieces[0.15][::-1]):
+        assert _in_samples(Gaps.join(some).spans) == [(edge - 480, edge + 480, 0.0)]
+
+
+def test_one_block_has_no_edge_to_miss_a_gap_at(tmp_path):
+    y = _noise(3 * SR, 500)
+    y[SR:2 * SR] = 0
+    path = tmp_path / "a.wav"
+    save_wave(path, y, SR)
+    for start in (0, 0.5):
+        (block,) = file_blocks(path, start=start)
+        assert _in_samples(Gaps.join([(block, find_gaps(block.samples, SR))]).spans) == \
+            [(SR, 2 * SR, 0.0)]
+
+
+def test_a_short_last_block_overlaps_as_well(tmp_path):
+    """A FLAC without a length is read a second at a time, and ten samples are left over."""
+    path = tmp_path / "a.flac"
+    y = _noise(3 * SR + 10, 500)
+    y[-900:] = 0
+    save_wave(path, y, SR)
+    data = path.read_bytes()
+    path.write_bytes(data[:21] + bytes([data[21] & 0xF0]) + bytes(4) + data[26:])
+    blocks = list(file_blocks(path, seconds=1, margin=0.15))
+    assert len(blocks) == 4 and len(blocks[-1].own) == 10
+    assert Gaps.join((block, find_gaps(block.samples, SR)) for block in blocks) == \
+        find_gaps(y, SR)
+    with pytest.raises(FeatureError, match="do not overlap"):
+        Gaps.join((block, find_gaps(block.samples, SR)) for block in file_blocks(path, seconds=1))
 
 
 def test_no_blocks_have_no_gaps():
@@ -414,7 +472,7 @@ def test_in_blocks_it_is_the_whole_file(tmp_path, sr):
      r"^find_gaps\(\): min_seconds=0\.0009375 is only 15 sample"),
     (lambda: find_gaps(np.zeros(100), 100),
      r"^find_gaps\(\): min_seconds=0\.05 is only 5 sample\(s\) at 100 Hz, and a gap takes 16 or "
-     r"more; at this rate set min_seconds to 0\.16 or more$"),
+     r"more; unless that rate is wrong, set min_seconds to 0\.16 or more$"),
     (lambda: seam_ratio(np.zeros((600, 2)), np.zeros(600)), r"^seam_ratio\(\): takes mono"),
     (lambda: seam_ratio(np.zeros(600), np.r_[np.zeros(600), np.inf]),
      r"^seam_ratio\(\): .*not finite"),

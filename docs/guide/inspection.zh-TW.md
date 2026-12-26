@@ -125,9 +125,13 @@ for gap in gaps.spans:
 [`find_gaps`][kudio.core.inspection.find_gaps] 列出值連續 50 ms（`min_seconds=`）以上都沒變的
 地方。麥克風和前級一定有嘶聲，值停住不動，就是樣本沒有進來；停在滿刻度的話，是輸入被推平了。
 很安靜的錄音存成 16 位元時，自己就會停在同一個值上，所以旁邊 0.1 s 的起伏不到一階的，放在
-`unsure`，不放在 `spans`。
+`unsure`，不放在 `spans`。底噪再小下去，停頓會變成純粹的 0，這些放在
+`spans`：我試的結果，-106 dBFS 只有少數，-110 dBFS 大多是，-112 dBFS 以下全部都是。
 
-本來就該有的靜音，像是噪音閘之下、淡出之後，也一樣會列出來。被補過的空白找不到：錄音機或通話
+多聲道的檔案要用 `mono=False` 載入，一次傳一個聲道；`file_load` 預設會平均，只有一個聲道斷掉就
+看不出來了。
+
+本來就該有的靜音，像是噪音閘之下、淡入之前，也一樣會列出來。被補過的空白找不到：錄音機或通話
 軟體把前幾毫秒再播一次、MP3（靜音解出來的值都差一點點）、事後加的 dither。樣本掉了又沒有補上
 任何東西的，不會留下空白，也找不到。
 
@@ -145,8 +149,8 @@ True
 ```
 
 [`Gaps.join`][kudio.core.inspection.Gaps.join] 把各塊的空白合起來，和整個檔一次找的結果相同，
-條件是 `margin` 至少有 `min_seconds` 加 0.1 s。`find_gaps` 一次收一個聲道，多聲道的檔案請傳
-`block.samples[:, 0]` 這樣的一欄，每個聲道各自合併。
+條件是 `margin` 至少有 `min_seconds` 加 0.1 s。沒給 `margin` 時各塊不重疊，跨在接縫上的空白會
+漏掉，所以會拒絕。多聲道的檔案請傳 `block.samples[:, 0]` 這樣的一欄，每個聲道各自合併。
 
 ### 一個檔的結尾和下一個檔的開頭 {#where-one-file-ends-and-the-next-begins}
 
@@ -186,7 +190,8 @@ for repeat in kudio.find_repeats([again], sr):
 同一個聲音錄兩次，樣本不會相同，因為裡面的雜訊不同。所以半秒（`min_seconds=`）逐個樣本都相同
 的，就是複製來的：同一個檔有兩個名字、一段被貼進另一段、錄音機把緩衝區又寫了一次。
 [`find_repeats`][kudio.core.repeats.find_repeats] 收一串陣列或一串路徑，`first` 和 `second` 是
-第幾個；`kudio.find_repeats(sorted(Path("takes").glob("*.wav")))` 就是查整個資料夾。
+在清單裡的編號，從 0 算起。`kudio.find_repeats(sorted(Path("takes").glob("*.wav")))` 就是查
+整個資料夾。
 
 樣本變了的複製找不到：重新取樣過的、調過音量的、存成 MP3 的。只有一個聲道重複的也找不到，因為
 會先把各聲道平均。在同一段裡隔不到 `min_seconds` 就再出現的不列，靜音、嗡聲和測試音都是這樣；
@@ -336,7 +341,7 @@ print(score.summary())
 | [`tonal_lines`][kudio.core.lines.tonal_lines] | 兩個聲道、NaN 或 inf、大到一幀的功率 float64 放不下的樣本（`FeatureError`） | |
 | [`find_gaps`][kudio.core.inspection.find_gaps] | 兩個聲道、NaN 或 inf；`min_seconds` 不到 16 個樣本，300 Hz 以下用預設值就會這樣（`FeatureError`） | |
 | [`seam_ratio`][kudio.core.inspection.seam_ratio] | 兩個聲道、NaN 或 inf（`FeatureError`） | 任一段短於 512 個樣本，或兩段都是靜音時得到 nan |
-| [`find_repeats`][kudio.core.repeats.find_repeats] | 陣列沒給 `sr=`、路徑卻給了、一份清單裡兩種都有、NaN 或 inf；`min_seconds` 不到 128 個樣本或超過 2,097,152 個（48 kHz 是 43.69 s）（`FeatureError`）；不存在或讀不了的檔案（`AudioIOError`） | 比 `min_seconds` 短的片段略過；取樣率不同的檔案不互相比 |
+| [`find_repeats`][kudio.core.repeats.find_repeats] | 陣列沒給 `sr=`、路徑卻給了、一份清單裡兩種都有、陣列裡有 NaN 或 inf；`min_seconds` 不到 128 個樣本或超過 2,097,152 個（48 kHz 是 43.69 s）（`FeatureError`）；不存在、讀不了或含 NaN 或 inf 的檔案（`AudioIOError`） | 比 `min_seconds` 短的片段略過；取樣率不同的檔案不互相比 |
 | [`loudness`][kudio.core.loudness.loudness] | 短於一個 400 ms 區塊的片段，訊息會指向 `block_size=`；超過五個聲道；大到一個區塊的平方和 float64 放不下的樣本（`FeatureError`） | NaN 或 inf 得到 nan 並發出警告；靜音是 `-inf` |
 | [`loudness_over_time`][kudio.core.loudness.loudness_over_time]、[`loudness_range`][kudio.core.loudness.loudness_range] | 短於 3 s 視窗的片段；大到一個區塊的平方和 float64 放不下的樣本（`FeatureError`）；`loudness_over_time` 可以給短一點的視窗量短片段 | |
 | [`normalize_lufs`][kudio.core.loudness.normalize_lufs] | 大到一個區塊的平方和 float64 放不下的樣本；float32 的片段，會被推過 3.4e38、float32 放不下的目標響度（`FeatureError`） | 被推過滿刻度的樣本照樣超過 1.0 傳回，並發出警告 |

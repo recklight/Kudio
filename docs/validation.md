@@ -279,13 +279,13 @@ Defined by
     0.1 s before the gap and that of the 0.1 s after it are taken, and where
     the lesser is a step or more the gap is in `spans`, else in `unsure`. A
     side cut short by the end of the clip, or held at one value itself, is
-    left out.
+    left out, and where neither is left the gap is in `spans`.
 
 `tools/validation/recording_checks.py` puts 200 gaps of 50.5 to 500 ms into
 noise of 30 steps, 48 kHz and 16 bits: white, under 1 kHz and under 200 Hz. All
 200 are in `spans`, and nothing else is told. Six minutes of each noise with no
-gap in it give no `spans` at any level. The low ones do rest on one value for
-50 ms where they are faint, and those stretches are in `unsure`:
+gap in it give no `spans` at any of these five levels. The low ones do rest on
+one value for 50 ms where they are faint, and those stretches are in `unsure`:
 
 | Standard deviation of the noise, in steps | 0.2 | 0.3 | 0.5 | 1 | 30 |
 |---|---|---|---|---|---|

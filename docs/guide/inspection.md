@@ -136,7 +136,12 @@ does not change for 50 ms (`min_seconds=`) or longer. A microphone and its
 preamplifier always hiss, so a value that stays put means that no samples arrived,
 or, at full scale, that the input was driven flat. In 16 bits a very quiet
 recording rests on one value by itself. Where the 0.1 s beside a stretch moves by
-less than one step, the stretch is therefore in `unsure` and not in `spans`.
+less than one step, the stretch is therefore in `unsure` and not in `spans`. Where
+the noise is fainter still the pauses are pure 0, and those are in `spans`: few of
+the ones I tried at -106 dBFS, most at -110 dBFS and all from -112 dBFS down.
+
+Load a file with several channels with `mono=False` and pass one of them at a time.
+`file_load` averages them otherwise, and a gap in one channel only is gone.
 
 Silence that belongs there, under a noise gate or before a fade, is listed like
 any other. Not found are gaps that something filled: a recorder or a call that
@@ -158,8 +163,9 @@ True
 ```
 
 [`Gaps.join`][kudio.core.inspection.Gaps.join] makes the gaps of the blocks those
-of the whole file, with a `margin` of `min_seconds` and 0.1 s or more. `find_gaps`
-takes one channel at a time: of a file with several, pass `block.samples[:, 0]` and
+of the whole file, with a `margin` of `min_seconds` and 0.1 s or more. Blocks that do
+not overlap, as they come without a `margin`, are refused, because a gap across an
+edge would be missed. Of a file with several channels pass `block.samples[:, 0]` and
 so on, and join each channel by itself.
 
 ### Where one file ends and the next begins
@@ -204,8 +210,9 @@ Two recordings of one sound never hold the same samples, because the noise in th
 is not the same. So half a second (`min_seconds=`) that is equal sample for sample
 was copied: a file under two names, a take pasted into another, a recorder that
 wrote a buffer again. [`find_repeats`][kudio.core.repeats.find_repeats] takes a list
-of arrays, or of paths, and `first` and `second` are the numbers of the clips in it:
-`kudio.find_repeats(sorted(Path("takes").glob("*.wav")))` goes through a folder.
+of arrays, or of paths, and `first` and `second` are the numbers of the clips in
+it, from 0. `kudio.find_repeats(sorted(Path("takes").glob("*.wav")))` goes through a
+folder.
 
 A copy with other samples is not found: one that was resampled, made louder or
 quieter, or stored as MP3. Nor is a passage repeated in one channel only, since the
@@ -368,7 +375,7 @@ test set's mean SRMR, WADA-SNR or DNSMOS ([Command line](../cli.md#score)).
 | [`tonal_lines`][kudio.core.lines.tonal_lines] | two channels, NaN or inf, samples so large that the power of a frame is past what float64 holds (`FeatureError`) | |
 | [`find_gaps`][kudio.core.inspection.find_gaps] | two channels, NaN or inf; a `min_seconds` under 16 samples, which the default is at 300 Hz and below (`FeatureError`) | |
 | [`seam_ratio`][kudio.core.inspection.seam_ratio] | two channels, NaN or inf (`FeatureError`) | nan for a clip shorter than 512 samples, and between two clips of silence |
-| [`find_repeats`][kudio.core.repeats.find_repeats] | arrays without `sr=`, paths with it, both in one list, NaN or inf; a `min_seconds` under 128 samples or over 2,097,152, 43.69 s at 48 kHz (`FeatureError`); a file that is not there or cannot be read (`AudioIOError`) | a clip shorter than `min_seconds` is passed over; files of different rates are not compared |
+| [`find_repeats`][kudio.core.repeats.find_repeats] | arrays without `sr=`, paths with it, both in one list, an array with NaN or inf; a `min_seconds` under 128 samples or over 2,097,152, 43.69 s at 48 kHz (`FeatureError`); a file that is not there, cannot be read or has NaN or inf in it (`AudioIOError`) | a clip shorter than `min_seconds` is passed over; files of different rates are not compared |
 | [`loudness`][kudio.core.loudness.loudness] | a clip shorter than one 400 ms block, pointing at `block_size=`; more than five channels; samples so large that the sum of their squares over a block is past what float64 holds (`FeatureError`) | NaN or inf give nan, with a warning; silence reads `-inf` |
 | [`loudness_over_time`][kudio.core.loudness.loudness_over_time], [`loudness_range`][kudio.core.loudness.loudness_range] | a clip shorter than the 3 s window; samples so large that the sum of their squares over a block is past what float64 holds (`FeatureError`); `loudness_over_time` takes a shorter window for a shorter clip | |
 | [`normalize_lufs`][kudio.core.loudness.normalize_lufs] | samples so large that the sum of their squares over a block is past what float64 holds; for a float32 clip, a target that would take it past 3.4e38, which float32 cannot hold (`FeatureError`) | samples it pushes past full scale come back past 1.0, with a warning |

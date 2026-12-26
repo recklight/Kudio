@@ -81,9 +81,10 @@ print(info.duration, info.missing_seconds)
 1.7493125 1.7506875
 ```
 
-It warns as well. A file that is whole has 0.0, and None means that the header
-does not say or cannot be held to it, as in an Ogg. A FLAC shows it only once its
-samples were read, so not with `peak=False`.
+It warns as well. A whole WAV, RF64, AIFF or AU has 0.0, and so has a whole MP3
+with a count of its frames. None means that it cannot be told, as of an Ogg, a CAF
+or a W64. A FLAC shows it only once its samples were read, so not with
+`peak=False`.
 
 ## Loading a file
 
@@ -133,10 +134,11 @@ up](metrics.md#finding-the-delay) before comparing them sample by sample.
 ### Files cut short or joined
 
 A WAV, RF64, AIFF, AU or MP3 that ends before its header says is read as far as
-it goes, with a warning. An Ogg does not say how long it is, so one that was cut
-short loads as a shorter clip and nothing tells you. A CAF cut short is refused.
-Of a FLAC cut in the middle of a frame, libsndfile 1.2.0 gives what comes before
-it, with a warning from kudio, and 1.2.2 gives nothing.
+it goes, with a warning. An Ogg, and an MP3 without a count of its frames, do not
+say how long they are, so one that was cut short loads as a shorter clip and
+nothing tells you. `file_load` refuses a CAF cut short, and where soundfile has
+libsndfile 1.2.2 a FLAC cut in the middle of a frame as well; with 1.2.0 that is
+read up to the cut, with a warning.
 
 MP3 files put one behind the other are read to the end of the last, as long as
 they have the same rate and the same number of channels. Where the second has

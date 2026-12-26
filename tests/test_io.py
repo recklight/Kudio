@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 import contextlib
+import io
 import logging
 import os
 import re
@@ -19,6 +20,7 @@ import soundfile as sf
 
 import kudio
 from kudio import check_input, file_load, load_waves, save_wave
+from kudio.core import io as audio_io
 from kudio.core.blocks import file_blocks
 from kudio.core.io import check_file, check_path, copy_waves, LoadAudio
 from kudio.exceptions import AudioIOError
@@ -1247,6 +1249,32 @@ def test_vorbis_that_crashes_libsndfile_is_refused_before_it(tmp_path, channels,
     assert path.read_bytes() == b"what was there"
 
 
+def test_long_vorbis_is_written(tmp_path):
+    """libvorbis puts all it is given at first on the stack, and 30 s end the program on
+    Windows. In a process of its own, for that is the one that would end."""
+    path = tmp_path / "take.ogg"
+    code = ("import numpy as np; import kudio\n"
+            f"kudio.save_wave({str(path)!r}, 0.1 * np.random.rand(30 * 44100, 2), 44100)")
+    here = os.path.dirname(os.path.dirname(kudio.__file__))
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                          env={**os.environ, "PYTHONPATH": here})
+    assert done.returncode == 0, (done.returncode, done.stderr[-500:])
+    info = kudio.audio_info(path)
+    assert (info.frames, info.channels, info.subtype) == (30 * 44100, 2, 'VORBIS')
+
+
+def test_short_vorbis_is_written_at_once(tmp_path):
+    """In parts its first 256 samples may come out a little different."""
+    y = 0.1 * np.random.default_rng(0).standard_normal((400000, 2)).astype(np.float32)
+    path, plain = tmp_path / "take.ogg", tmp_path / "plain.ogg"
+    for n in (2 ** 18, len(y)):
+        save_wave(path, y[:n], 44100)
+        sf.write(str(plain), y[:n], 44100, 'VORBIS')
+        got, expected = file_load(path, mono=False)[0], file_load(plain, mono=False)[0]
+        first = 0 if n == 2 ** 18 else 256
+        assert len(got) == n and np.array_equal(got[first:], expected[first:])
+
+
 def test_vorbis_at_the_most_it_takes_is_written(tmp_path):
     save_wave(tmp_path / "many.ogg", 0.1 * np.ones((1000, 255)), 16000)
     save_wave(tmp_path / "fast.ogg", 0.1 * np.ones(4000), 200000)
@@ -2228,6 +2256,94 @@ def test_a_block_is_not_counted_for_a_cut(tmp_path, short, said):
 def test_a_length_left_by_a_program_that_streams_is_none(tmp_path, name, length):
     path = _listed(tmp_path / "a.wav", FMT, _data(length, 32000))
     _in_silence(CUT_READS[name], path)
+
+
+class _Vast(io.RawIOBase):
+    """A file of *size* bytes that begins with *head* and ends with *tail*, all 0 between."""
+
+    def __init__(self, head, size, tail=b''):
+        self.head, self.size, self.tail, self.at = head, size, tail, 0
+
+    def seekable(self):
+        return True
+
+    def readable(self):
+        return True
+
+    def seek(self, offset, whence=os.SEEK_SET):
+        self.at = offset + (0, self.at, self.size)[whence]
+        return self.at
+
+    def readinto(self, out):
+        n = max(0, min(len(out), self.size - self.at))
+        part = bytearray(n)
+        for place, held in ((0, self.head), (self.size - len(self.tail), self.tail)):
+            first, last = max(place, self.at), min(place + len(held), self.at + n)
+            if first < last:
+                part[first - self.at:last - self.at] = held[first - place:last - place]
+        out[:n] = part
+        self.at += n
+        return n
+
+
+@pytest.mark.parametrize("container, length, there", [
+    ('WAV', 0, 3 * 10 ** 9), ('WAV', 0, 5 * 10 ** 9), ('WAV', 0xFFFFFFFF, 5 * 10 ** 9),
+    ('WAV', 0x7FFFF000, 3 * 10 ** 9), ('WAV', 0x7FFFF000, 5 * 10 ** 9),
+    ('AIFF', 0x7F000008, 3 * 10 ** 9), ('AIFF', 0xFFFFFFFF, 5 * 10 ** 9)])
+def test_the_header_made_for_gigabytes_reaches_their_end(monkeypatch, container, length, there):
+    """No WAV can say that it has more than 4 GB, and an RF64 can."""
+    monkeypatch.setattr(audio_io, "_left", lambda f: f.size - f.tell())
+    if container == 'WAV':
+        head, read = _riff(FMT, (b'data', length, b'')), audio_io._riff_samples
+    else:
+        out = io.BytesIO()
+        sf.write(out, np.zeros(0), 16000, 'PCM_16', format=container)
+        head, read = out.getvalue(), audio_io._aiff_samples
+        at = head.index(b'SSND')
+        head = head[:at + 4] + struct.pack('>I', length) + bytes(8)
+    f = _Vast(head, len(head) + there)
+    with sf.SoundFile(f) as plain:
+        assert plain.frames < there // 2, "read to its end, or this tests nothing"
+    f.seek(12)
+    samples = read(f, head[8:12] if container == 'AIFF' else b'RIFF')
+    assert (samples.told, samples.there) == (None if length else 0, there)
+    assert samples.skip == len(head)
+    with sf.SoundFile(_Vast(samples.head, len(samples.head) + there, b'\1\1')) as whole:
+        assert (whole.frames, whole.samplerate, whole.channels) == (there // 2, 16000, 1)
+        assert whole.format == ('RF64' if there > 2 ** 32 and container == 'WAV' else container)
+        whole.seek(-2, os.SEEK_END)
+        assert whole.read(5, dtype='int16').tolist() == [0, 257]
+
+
+@pytest.mark.parametrize("length", [0x7FFFF000, 0x80000FFE])
+def test_a_wav_of_2_gb_ends_where_its_samples_do(monkeypatch, length):
+    """Some recorders begin a new file there, and what they put behind the samples is no sound."""
+    monkeypatch.setattr(audio_io, "_left", lambda f: f.size - f.tell())
+    head = _riff(FMT, (b'data', length, b''))
+    f = _Vast(head, len(head) + length + len(AFTER['<4sI']), AFTER['<4sI'])
+    f.seek(12)
+    assert audio_io._riff_samples(f, b'RIFF').head is None
+
+
+@pytest.mark.parametrize("container, layout", [('WAV', '<I'), ('AIFF', '>I')])
+def test_sound_behind_a_length_that_is_none_is_read(tmp_path, monkeypatch, container, layout):
+    """That is 2 GB from sox, which is why another number stands for it here."""
+    monkeypatch.setattr(audio_io, "_STREAMED", ((8000, 8000),))
+    path = tmp_path / "take"
+    noise = 0.1 * np.random.default_rng(0).standard_normal(16000)
+    sf.write(str(path), np.concatenate([noise, noise]), 16000, 'PCM_16', format=container)
+    data = path.read_bytes()
+    at = data.index(b'data' if container == 'WAV' else b'SSND') + 4
+    path.write_bytes(data[:at] + struct.pack(layout, 8000 if container == 'WAV' else 8008)
+                     + data[at + 4:])
+    assert sf.info(str(path)).frames == 4000, "read to its end, or this tests nothing"
+    y, _ = _in_silence(file_load, path)
+    assert len(y) == 32000 and np.max(np.abs(y[16000:] - noise)) < 1e-4
+    info = _in_silence(kudio.audio_info, path)
+    assert (info.frames, info.missing_seconds) == (32000, None)
+    assert _in_silence(lambda p: sum(len(b.own) for b in file_blocks(p)), path) == 32000
+    again, = _in_silence(lambda p: kudio.find_repeats([p]), path)
+    assert (again.first_start, again.second_start, again.duration) == (0, 1, 1)
 
 
 @pytest.mark.parametrize("length", [0x7FFFEFFE, 0x80001000, 3000000000, 0xFFFFEFFE], ids=hex)

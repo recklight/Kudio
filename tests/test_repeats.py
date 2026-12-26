@@ -3,6 +3,7 @@
 import contextlib
 import gc
 import io
+import struct
 import tracemalloc
 import warnings
 import weakref
@@ -494,6 +495,37 @@ def test_a_wav_that_was_cut_short_is_said_once(tmp_path):
         found = find_repeats([tmp_path / f"{k}.wav" for k in range(3)])
     assert _in_samples(found) == THREE
     assert ["cut short" in str(w.message) for w in caught] == [True]
+
+
+def test_a_flac_with_fewer_samples_than_its_header_says(tmp_path):
+    """file_load reads it. soundfile goes to no place in one, and with it the whole list was
+    refused, the good files as well."""
+    paths = [tmp_path / f"{k}.flac" for k in range(3)]
+    for path, y in zip(paths, _three()):
+        kudio.save_wave(path, y, SR)
+    data = paths[0].read_bytes()
+    paths[0].write_bytes(data[:22] + struct.pack('>I', 3 * SR + 100) + data[26:])
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        found = find_repeats(paths)
+    assert _in_samples(found) == THREE
+    assert ["3.00 s could be read of the 3.01 s" in str(w.message) for w in caught] == [True]
+
+
+def test_a_flac_that_was_cut_gives_what_file_load_gives(tmp_path):
+    """What comes before the cut, or an error, by the version of libsndfile."""
+    path = tmp_path / "a.flac"
+    kudio.save_wave(path, _noise(20 * SR), SR)
+    path.write_bytes(path.read_bytes()[:path.stat().st_size // 2])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            there = kudio.file_load(path)[0]
+        except AudioIOError:
+            with pytest.raises(AudioIOError, match=r"a\.flac \("):
+                find_repeats([path, path])
+        else:
+            assert _in_samples(find_repeats([path, path])) == [(0, 0, 1, 0, len(there))]
 
 
 # -- progress and refusals -------------------------------------------------------------------

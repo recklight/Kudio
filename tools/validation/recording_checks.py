@@ -23,7 +23,7 @@ What it checks:
    of 1 step and 100 of half a step, where a gap and the noise itself look
    alike. Last, 300 files with four gaps each, 30 ms to 2.5 s long, read in
    blocks of a random length and joined, against find_gaps on the whole file:
-   every start, end, value, around and step has to be equal.
+   every start, end, value, around_std and step has to be equal.
 2. Seams at 16 kHz, 6000 in each noise: the ratio where the second clip goes
    on from the first, where 1 sample is missing between them and where 137
    are.
@@ -173,6 +173,9 @@ def check_seams():
                   f"{100 * over / seams:.2f} %, {got.max():.2f}")
             if not lost:
                 result(f'seam_ratio: over 2 with nothing missing, {name}', seams, over)
+            elif lost == 137 and below:
+                result(f'seam_ratio: not over 2 with 137 missing, {name}', seams, seams - over,
+                       round((0.01 if below == 200 else 0.3) * seams))
 
 
 # ---------------------------------------------------------------- repeats
@@ -181,9 +184,12 @@ def _take(rng, seconds, steps=20.0, sr=48000):
     return (np.round(rng.standard_normal(round(seconds * sr)) * steps) * STEP).astype(np.float32)
 
 
-def _told(found, first_at, second_at, n, sr=48000):
-    """Whether a passage of *n* samples is in *found*, and nothing else is."""
-    if len(found) != 1:
+def _told(found, clips, first_at, second_at, n, sr=48000):
+    """Whether a passage of *n* samples in these two *clips* is in *found*, and nothing else is."""
+    if len(found) != 1 or (found[0].first, found[0].second) != clips:
+        return False
+    # a sample or two beside it may be equal by chance
+    if round(found[0].duration * sr) > n + 8:
         return False
     first, second = round(found[0].first_start * sr), round(found[0].second_start * sr)
     return (second - first == second_at - first_at and first <= first_at
@@ -199,7 +205,8 @@ def check_repeats():
             one, two = _take(rng, 2), _take(rng, 2)
             i, k = rng.integers(0, 2 * sr - n, 2)
             two[k:k + n] = one[i:i + n]
-            wrong += not _told(kudio.find_repeats([one, two], sr, min_seconds=n / sr), i, k, n)
+            wrong += not _told(kudio.find_repeats([one, two], sr, min_seconds=n / sr),
+                               (0, 1), i, k, n)
         print(f"Passages of exactly {1000 * n / sr:.4g} ms: {300 - wrong} of 300 told, alone")
         result(f'find_repeats: {1000 * n / sr:.4g} ms, not told or not alone', 300, wrong)
     n = sr // 2
@@ -212,7 +219,7 @@ def check_repeats():
             at = i + rng.integers(0, n - silent + 1)
             one[at:at + silent] = 0
             two[k:k + n] = one[i:i + n]
-            wrong += not _told(kudio.find_repeats([one, two], sr), i, k, n)
+            wrong += not _told(kudio.find_repeats([one, two], sr), (0, 1), i, k, n)
         print(f"  500 ms, {100 * part:.0f} % of it silent: {200 - wrong} of 200")
         result(f'find_repeats: {100 * part:.0f} % silent, not told or not alone', 200, wrong)
     told = 0
@@ -236,7 +243,8 @@ def check_stuck():
             y = np.concatenate((_take(rng, 3), np.tile(_take(rng, seconds), times),
                                 _take(rng, 3)))
             cases += 1
-            wrong += not _told(kudio.find_repeats([y], sr), 3 * sr, 3 * sr + n, (times - 1) * n)
+            wrong += not _told(kudio.find_repeats([y], sr), (0, 0), 3 * sr, 3 * sr + n,
+                               (times - 1) * n)
     print(f"A buffer written 2, 17 and 30 times: {cases - wrong} of {cases} told as one passage")
     result('find_repeats: a stuck buffer, not one passage', cases, wrong)
 

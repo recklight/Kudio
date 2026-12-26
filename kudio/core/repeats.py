@@ -62,7 +62,8 @@ class Repeat:
 
     :param first: which clip has it first, as its number in the list, from 0.
     :param first_start: where it begins there, in seconds.
-    :param second: which clip has it again; the same number where one clip repeats itself.
+    :param second: which clip has it again, counted from 0 as well; the same number where
+        one clip repeats itself.
     :param second_start: where it begins there, in seconds.
     :param duration: how long the two are equal for, in seconds.
     """
@@ -119,8 +120,10 @@ def _mono(y: np.ndarray) -> np.ndarray:
     return y.mean(axis=1) if y.ndim == 2 else y
 
 
-def _opened(clips: Sequence, i: int, sr: Optional[float]) -> Union[_InMemory, _OnDisk]:
-    """Clip *i* as one channel of float32, to read parts of."""
+def _opened(clips: Sequence, i: int, sr: Optional[float],
+            again: bool = False) -> Union[_InMemory, _OnDisk]:
+    """Clip *i* as one channel of float32, to read parts of. What is wrong with a file is not
+    said *again*."""
     if sr is not None:
         try:
             y = in_float32(channels_last(as_float(clips[i], 'find_repeats', FeatureError),
@@ -136,12 +139,14 @@ def _opened(clips: Sequence, i: int, sr: Optional[float]) -> Union[_InMemory, _O
     if fh is not None:
         return _OnDisk(fh, path)
     with _reading(path), contextlib.closing(_source(path)) as source:
-        source.warn()
+        if not again:
+            source.warn()
         source.go(0)
         parts = []
         while not parts or len(parts[-1]):
             parts.append(_mono(source.after(source.room(0), max(1, _BLOCK // source.channels))))
-        source.warn_last()
+        if not again:
+            source.warn_last()
         return _InMemory(np.concatenate(parts), source.rate)
 
 
@@ -440,9 +445,9 @@ def find_repeats(clips: Sequence[Union[np.ndarray, PathLike]], sr: Optional[int]
 
     WAV, AIFF and FLAC files are read a piece at a time, and what is kept of each is about two
     hashes every *min_seconds*, so many hours of them can be gone through. An MP3, an Ogg,
-    anything that takes ffmpeg, and a WAV or FLAC whose header does not say how long it is are
-    decoded whole, one or two at a time: 0.7 GB for an hour at 48 kHz, and twice that while
-    one is put together.
+    anything that takes ffmpeg, a WAV or FLAC whose header does not say how long it is, and a
+    FLAC that ends before its header says are decoded whole, one or two at a time: 0.7 GB for an
+    hour at 48 kHz, and twice that while one is put together.
 
     :param clips: a list of arrays, ``(frames,)`` or ``(frames, channels)``, or a list of
         paths. For the files of a folder, sort them into the order they were recorded in.
@@ -458,9 +463,10 @@ def find_repeats(clips: Sequence[Union[np.ndarray, PathLike]], sr: Optional[int]
         run, and what was found until then is lost.
     :returns: a list of :class:`Repeat`, by the clip that repeats and the place in it.
     :raises FeatureError: for *clips* that are not one list of arrays or of paths, arrays
-        without *sr*, paths with it, samples that are not finite, and a *min_seconds* under 128
-        samples or over 2,097,152 of them, 43 s at 48 kHz.
-    :raises AudioIOError: for a file that is not there or cannot be read. It says which.
+        without *sr*, paths with it, an array with samples that are not finite, and a
+        *min_seconds* under 128 samples or over 2,097,152 of them, 43 s at 48 kHz.
+    :raises AudioIOError: for a file that is not there, cannot be read, or has samples that
+        are not finite. It says which.
     """
     if not isinstance(clips, (list, tuple)):
         one = "one path" if isinstance(clips, (str, os.PathLike)) else type(clips).__name__
@@ -505,8 +511,8 @@ def find_repeats(clips: Sequence[Union[np.ndarray, PathLike]], sr: Optional[int]
             if least < _SHORTEST:
                 raise FeatureError(f"find_repeats(): min_seconds={seconds:g} is only {least} "
                                    f"sample(s) at {clip.sr:g} Hz{of}, and a passage takes "
-                                   f"{_SHORTEST} or more; at this rate set min_seconds to "
-                                   f"{_SHORTEST / clip.sr:.3g} or more")
+                                   f"{_SHORTEST} or more; unless that rate is wrong, set "
+                                   f"min_seconds to {_SHORTEST / clip.sr:.3g} or more")
             if clip.frames >= least:
                 if least > _LONGEST:
                     most = math.floor(1000 * _LONGEST / clip.sr) / 1000
@@ -517,7 +523,7 @@ def find_repeats(clips: Sequence[Union[np.ndarray, PathLike]], sr: Optional[int]
                 if clip.sr not in indices:
                     indices[clip.sr] = _Index(least, tables)
                 found += [Repeat(i, q / clip.sr, j, p / clip.sr, n / clip.sr) for i, q, p, n in
-                          indices[clip.sr].add(j, clip, lambda i: _opened(clips, i, sr),
+                          indices[clip.sr].add(j, clip, lambda i: _opened(clips, i, sr, True),
                                                lambda: tell(j))]
         finally:
             clip.close()

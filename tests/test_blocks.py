@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """file_load and file_blocks: what soundfile gives, in one go and a block at a time."""
+import contextlib
 import gc
 import importlib.util
 import io
@@ -95,6 +96,13 @@ def _no_length(sr=SR, channels=1, kbits=14):
     return b''.join([_silent(frames[0], kbits)] + frames)
 
 
+def _uncounted(frames):
+    """Those frames, with the first one saying nothing of how many there are."""
+    tag = frames[0]
+    at = max(tag.find(b'Xing'), tag.find(b'Info')) + 7
+    return b''.join([tag[:at], bytes([tag[at] & ~1]), tag[at + 5:], bytes(4)] + frames[1:])
+
+
 def _mp2(n):
     """*n* silent frames of MPEG Layer II at 44.1 kHz and 128 kbit/s. All but the first are a
     byte longer, which is how 417.96 bytes a frame come out."""
@@ -107,6 +115,9 @@ def _tagged(frames, n):
     at = max(frames[0].find(b'Xing'), frames[0].find(b'Info')) + 8
     return b''.join([frames[0][:at] + struct.pack('>I', n) + frames[0][at + 4:]] + frames[1:])
 
+
+#: the files of KINDS there is something to say of
+WARNED = 'zero.wav', 'zero ima.wav', 'cut.wav', 'cut.mp3'
 
 ID3 = b'ID3\x03\0\0\0\0\x20\0' + b'\xff\xfb\x90\x44' * 1024           # 4 KB that look like MP3
 
@@ -162,6 +173,7 @@ def files(tmp_path_factory):
             with warnings.catch_warnings(record=True) as said:
                 warnings.simplefilter("always")
                 kudio.file_load(path)
+            assert len(said) == (kind in WARNED), (kind, [str(w.message) for w in said])
             made[kind] = path, whole, sr, [str(w.message) for w in said]
         return made[kind]
     return get
@@ -416,6 +428,61 @@ def test_an_mp3_whose_header_gives_no_frames_begins_where_the_sound_does(tmp_pat
     assert n > SR and np.max(np.abs(kept[1105:] - y[:n])) <= 1e-6
 
 
+def test_an_mp3_whose_header_does_not_speak_of_frames(tmp_path):
+    """The frame that holds the header is no sound there either."""
+    frames = _taken_apart(_mp3(5, 44100))
+    path = _write(tmp_path, "a.mp3", _uncounted(frames))
+    bare = _write(tmp_path, "b.mp3", b''.join(frames[1:]))
+    assert sf.info(str(path)).frames < 2 * 44100, "guessed well, or this tests nothing"
+    y, expected = _joined(path)[0], _joined(bare)[0]
+    assert len(y) == len(expected) == (len(frames) - 1) * 1152
+    assert np.array_equal(y, expected)
+    assert np.array_equal(kudio.file_load(path)[0], y)
+    assert kudio.audio_info(path, peak=False).frames == len(y)
+
+
+@pytest.mark.parametrize("tagged", [True, False])
+def test_an_mp3_of_more_frames_than_mpg123_believes_is_read_to_its_end(tmp_path, tagged):
+    """Where a C long has 32 bits, as on Windows, it takes no more than 932,067 from a header.
+    The sound is not decoded here: it is 6.2 hours."""
+    tag, one = _taken_apart(_mp3(1, 24000))[:2]
+    n = 932_068
+    quiet = _silent(one, 1) * (n - 1)
+    data = _tagged([tag, one, quiet], n) if tagged else _silent(one, 14) + quiet
+    path = _write(tmp_path, "a.mp3", data)
+    with contextlib.closing(audio_io._source(path)) as source:
+        assert 0 <= n * 576 - source.frames < (3000 if tagged else 1)
+        assert source.fh.frames >= source.frames
+
+
+@pytest.mark.parametrize("sr, channels", [(44100, 2), (16000, 1), (8000, 1)])
+def test_a_very_long_mp3_is_the_same_sound(tmp_path, monkeypatch, sr, channels):
+    """A frame of silence goes before it, for the decoder. These are short, and read both ways."""
+    one, two = _mp3(4, sr, channels), _mp3(2, sr, channels, seed=1)
+    frames = _taken_apart(one)
+    files = {"whole": one, "joined": one + two, "cut": one[:len(one) // 2],
+             "gap": one + bytes(1024) + two, "one more": _tagged(frames, len(frames)),
+             "zero": _tagged(frames, 0), "no count": _uncounted(frames),
+             "bare": _silent(frames[1], 14) + b''.join(frames[1:])}
+    for name, data in files.items():
+        path, heard = _write(tmp_path, f"{name}.mp3", data), []
+        for most in (audio_io._MPG123_MOST, 10):
+            monkeypatch.setattr(audio_io, "_MPG123_MOST", most)
+            with warnings.catch_warnings(record=True) as said:
+                warnings.simplefilter("always")
+                heard.append((kudio.file_load(path, mono=False)[0], _joined(path, start=1)[0],
+                              kudio.audio_info(path), kudio.audio_info(path, peak=False).frames,
+                              [str(w.message) for w in said]))
+        (y, late, info, counted, told), (y2, late2, info2, counted2, told2) = heard
+        assert len(y2) == len(y) and np.max(np.abs(y2 - y)) < 1e-6, name
+        assert np.array_equal(late2, y2[sr:]) and len(late2) == len(late), name
+        assert (info2.frames, info2.missing_seconds) == (info.frames, info.missing_seconds), name
+        # what is taken off the ends is known without the samples being read
+        assert len(y2) <= counted2 <= counted and told2 == told, name
+        # and of a gap `peak=False` says nothing, for it does not get there
+        assert len(told) == {"cut": 4, "gap": 3}.get(name, 0), name
+
+
 def test_an_mp3_of_one_frame(tmp_path):
     """libsndfile has less than nothing left of it, and says 2 ** 64 samples or so."""
     frames = _taken_apart(_mp3(5, 44100))
@@ -476,10 +543,16 @@ def test_what_stands_before_the_first_frame_is_not_counted(tmp_path, before):
     assert np.array_equal(_joined(_write(tmp_path, "b.mp3", before + data))[0], y)
 
 
-def test_the_frames_of_an_mp3_are_counted_one_by_one():
+@pytest.mark.parametrize("part", [1 << 20, 4099, 4096])
+def test_the_frames_of_an_mp3_are_counted_one_by_one(monkeypatch, part):
+    """However much of the file is read at a time."""
+    monkeypatch.setattr(audio_io, "_MP3_PART", part)
     frames = _taken_apart(_mp3(3))[1:]
     data, half, n = b''.join(frames), b''.join(frames[:50]), len(frames)
-    count = audio_io._mp3_frames
+
+    def count(mp3):
+        return audio_io._mp3_frames(io.BytesIO(mp3), len(mp3))
+
     assert count(data) == (0, n, n) and count(ID3 + data) == (len(ID3), n, n)
     assert count(b'') == count(bytes(100)) == count(b'\xff' * 100) == (0, 0, 0)
     # the last one has to be whole
@@ -494,6 +567,14 @@ def test_the_frames_of_an_mp3_are_counted_one_by_one():
     # is not one to begin with
     assert count(half + b'junk' + frames[7] + b'junk' + data[len(half):]) == (0, n + 1, n + 1)
     assert count(b'junk' + frames[7] + b'junk' + data) == (8 + len(frames[7]), n, n)
+    # far behind, or behind a tag that is longer than what is read at a time
+    assert count(half + b'junk' * 5000 + data[len(half):]) == (0, 50, n)
+    assert count(half + b'\xff' * 20001 + data[len(half):]) == (0, 50, n)
+    # where it begins in what is read at one time and goes on in the next
+    for n_bytes in range(4090, 4102):
+        assert count(half + b'a' * n_bytes + data[len(half):]) == (0, 50, n), n_bytes
+    long = b'ID3\x03\0\0\0\0' + bytes(divmod(len(data), 128)) + data
+    assert len(long) > 8192 and count(half + long + data[len(half):]) == (0, n, n)
     # behind those of another rate, or with another number of channels, it does not come
     for other in (_mp3(1, 24000), _mp3(1, channels=2)):
         assert count(half + b''.join(_taken_apart(other)) + data[len(half):]) == (0, 50, n)
@@ -536,6 +617,21 @@ def test_an_mp3_is_left_as_it_is_where_libsndfile_reads_all_of_it(tmp_path):
     path = _write(tmp_path, "c.mp3", b''.join(frames[1:]))
     assert audio_io._mp3_length(path, n + 1000) == (n, None, 0, 0, True, 0, 0)
     assert audio_io._mp3_length(path, n - 1)[1] is not None
+
+
+def test_an_mp3_on_a_card_that_does_not_read_is_an_error(tmp_path, monkeypatch):
+    class Card(io.FileIO):
+        def read(self, size=-1):
+            if self.tell() + size > 5000:
+                raise OSError(5, "Input/output error")
+            return super().read(size)
+
+    path = _write(tmp_path, "a.mp3", _mp3())
+    monkeypatch.setattr(audio_io, "_MP3_PART", 4096)
+    monkeypatch.setattr(audio_io, "open", lambda path, mode: Card(path), raising=False)
+    for read in (kudio.file_load, kudio.audio_info, lambda path: next(file_blocks(path))):
+        with pytest.raises(AudioIOError, match=r"a\.mp3.*Input/output error"):
+            read(path)
 
 
 def test_an_mp3_that_cannot_be_read_to_its_end_says_so(tmp_path):
@@ -648,6 +744,17 @@ def test_a_flac_shorter_than_its_header_ends_where_it_ends(tmp_path, frames):
     assert np.array_equal(y, _loaded(_write(tmp_path, "whole.flac", _flac(5 * SR)))[0])
 
 
+@pytest.mark.parametrize("start", [0.5, 3, 4.99, 5, 6, 7.99])
+def test_a_flac_shorter_than_its_header_is_read_from_a_place_on(tmp_path, start):
+    path = _write(tmp_path, "a.flac", _flac(8 * SR))
+    with pytest.warns(UserWarning, match=r"5\.00 s could be read of the 8\.00 s") as said:
+        blocks = list(file_blocks(path, seconds=1, start=start))
+    assert len(said) == 1
+    y = kudio.file_load(_write(tmp_path, "whole.flac", _flac(5 * SR)))[0][round(start * SR):]
+    assert len(blocks) == int(np.ceil(len(y) / SR))
+    assert np.array_equal(np.concatenate([y[:0]] + [block.own for block in blocks]), y)
+
+
 @pytest.mark.parametrize("missing", [slice(40, 52), slice(42, 82)], ids=str)
 def test_a_damaged_flac_is_read_with_a_rate_if_it_is_without(tmp_path, missing):
     """libsndfile 1.2.0 reads the first of the two and not the second, 1.2.2 neither."""
@@ -672,7 +779,8 @@ def test_a_flac_without_a_sample_is_refused(tmp_path, length, behind):
                            'half a frame': data[first:first + 900]}[behind]
     path = _write(tmp_path, "a.flac", data)
     for read in (kudio.file_load, lambda path: kudio.file_load(path, sr=8000),
-                 lambda path: list(file_blocks(path))):
+                 lambda path: list(file_blocks(path)),
+                 lambda path: list(file_blocks(path, start=3))):
         with pytest.raises(kudio.AudioIOError):
             read(path)
 

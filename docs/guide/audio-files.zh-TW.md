@@ -78,8 +78,8 @@ print(info.duration, info.missing_seconds)
 1.7493125 1.7506875
 ```
 
-這時也會發出警告。完整的檔案是 0.0；None 表示檔頭沒寫長度，或寫了但不能當真，Ogg 就是這樣。FLAC 要把
-樣本讀過才知道，所以 `peak=False` 時沒有。
+這時也會發出警告。完整的 WAV、RF64、AIFF、AU 和寫了格數的 MP3 是 0.0；None 表示看不出來，例如
+Ogg、CAF 和 W64。FLAC 要把樣本讀過才知道，所以 `peak=False` 時沒有。
 
 ## 載入檔案 {#loading-a-file}
 
@@ -122,9 +122,10 @@ pip install "kudio[compressed]"
 
 ### 剪斷的檔案和接在一起的檔案 {#files-cut-short-or-joined}
 
-WAV、RF64、AIFF、AU 和 MP3 比檔頭說的短時，讀到哪算到哪，並發出警告。Ogg 沒有寫自己多長，
-剪斷了就只是一段比較短的錄音，不會有任何提示。剪斷的 CAF 會被拒絕。FLAC 斷在一個音框中間時，
-libsndfile 1.2.0 給得出前面的部分，kudio 會發出警告；1.2.2 什麼都不給。
+WAV、RF64、AIFF、AU 和 MP3 比檔頭說的短時，讀到哪算到哪，並發出警告。Ogg 和沒寫格數的 MP3
+沒有寫自己多長，剪斷了就只是一段比較短的錄音，不會有任何提示。剪斷的 CAF，`file_load` 會拒絕。
+FLAC 斷在一個音框中間時，看 soundfile 帶的是哪一版 libsndfile：1.2.2 時 `file_load` 會拒絕，1.2.0
+時讀到斷掉的地方，並發出警告。
 
 幾支 MP3 接成一支，會一路讀到最後一支的結尾，條件是取樣率和聲道數都相同。後面那支的取樣率
 不同，或是一支單聲道、一支立體聲，**就只讀到第一支，而且沒有警告**，要自己看長度對不對。
