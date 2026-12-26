@@ -2635,6 +2635,59 @@ def test_a_caf_that_does_not_know_its_length_is_read(tmp_path, sine):
     assert _in_silence(kudio.audio_info, path).frames == len(whole)
 
 
+def _au(path, y, length, begin=24, endian='BIG'):
+    """An AU whose header says its samples are *length* bytes and begin at *begin*."""
+    sf.write(str(path), y, 16000, 'PCM_16', endian, 'AU')
+    data = path.read_bytes()
+    path.write_bytes(data[:4] + struct.pack('>II' if endian == 'BIG' else '<II', begin, length)
+                     + data[12:24] + bytes(begin - 24) + data[24:])
+
+
+@pytest.mark.parametrize("endian", ['BIG', 'LITTLE'])
+@pytest.mark.parametrize("begin", [24, 1024])
+@pytest.mark.parametrize("beyond, alone", [(-1, True), (0, False)])
+def test_an_au_that_ends_past_2_gb_by_its_header_is_read(tmp_path, sine, endian, begin, beyond,
+                                                         alone):
+    """libsndfile reads none of it, and all of one that is a byte shorter."""
+    path = tmp_path / "take.au"
+    _au(path, sine, 2 ** 31 - begin + beyond, begin, endian)
+    whole, _ = sf.read(str(path), dtype='float32')
+    assert len(whole) == (len(sine) if alone else 0)
+    # a program that streams may leave the largest number there is, so neither is a cut file
+    y, _ = _in_silence(file_load, path)
+    assert len(y) == len(sine) and np.max(np.abs(y - sine)) < 1e-4
+    assert _in_silence(kudio.audio_info, path).frames == len(sine)
+
+
+@pytest.mark.parametrize("length, alone", [(0xFFFFFFFE, False), (0xFFFFFFFF, True)], ids=str)
+def test_the_last_length_of_an_au_is_one_that_is_not_known(tmp_path, sine, length, alone):
+    path = tmp_path / "take.au"
+    _au(path, sine, length)
+    assert sf.info(str(path)).frames == (len(sine) if alone else 0)
+    assert len(_in_silence(file_load, path)[0]) == len(sine)
+    info = _in_silence(kudio.audio_info, path)
+    assert info.frames == len(sine) and info.missing_seconds is None
+
+
+@pytest.mark.parametrize("length", [2200000000, 3000000000, 4200000000])
+def test_an_au_of_2_to_4_gb_is_held_to_its_header(tmp_path, sine, length):
+    path = tmp_path / "take.au"
+    _au(path, sine, length)
+    assert sf.info(str(path)).frames == 0, "read as it is, or this tests nothing"
+    said = re.escape(f"the header says {length / 32000:.2f} s and 1.00 s are there, "
+                     f"{length - 32000} bytes fewer")
+    for read in (lambda: file_load(path)[0],
+                 lambda: np.concatenate([b.own for b in file_blocks(path, seconds=0.3)])):
+        with pytest.warns(UserWarning, match=said) as caught:
+            y = read()
+        assert len(caught) == 1 and np.max(np.abs(y.reshape(-1) - sine)) < 1e-4
+    for peak in (True, False):
+        with pytest.warns(UserWarning, match=said):
+            info = kudio.audio_info(path, peak=peak)
+        assert info.frames == len(sine)
+        assert info.missing_seconds == pytest.approx(length / 32000 - 1)
+
+
 @pytest.mark.parametrize("length", [2 ** 63 - 1, -2 ** 63])
 def test_a_caf_with_a_chunk_that_goes_on_for_ever_is_refused(tmp_path, sine, length):
     path = tmp_path / "take.caf"

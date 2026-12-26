@@ -789,10 +789,12 @@ def _au_samples(f: BinaryIO, start: bytes) -> Optional[_Samples]:
     code, rate, channels = struct.unpack(order + 'III', more)
     block = channels * _AU_WIDTHS.get(code, 0)
     f.seek(begin)
-    there = _left(f)
-    if length or there <= 0:
-        return _Samples(_told(length, block), max(there, 0), rate * block, block)
-    return _Samples(0, there, head=start[:8] + b'\xff' * 4, skip=12)
+    there = max(_left(f), 0)
+    # libsndfile adds the two up in 32 bits with a sign, and past 2 GB reads nothing. Only for
+    # 0xFFFFFFFF, a length that is not known, does it read to the end of the file
+    lost = length == 0 or begin + length >= 1 << 31 and length != 0xFFFFFFFF
+    return _Samples(_told(length, block) if length else 0, there, rate * block, block,
+                    start[:8] + b'\xff' * 4 if lost and there else None, 12)
 
 
 def _caf_samples(f: BinaryIO, start: bytes) -> Optional[_Samples]:
@@ -1131,7 +1133,8 @@ class _Read(_Source):
             return max(0, there - self.frames) / self.rate if there else None
         if self.format == 'FLAC':                # nothing shows it before all of it was read
             return 0.0 if self.over and self.frames is not None else None
-        if samples is None or samples.head or samples.told is None or not samples.per_second:
+        if (samples is None or self.no_length or samples.told is None
+                or not samples.per_second):
             return None
         short = samples.told - samples.there
         return short / samples.per_second if short > samples.block else 0.0
