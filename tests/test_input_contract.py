@@ -107,6 +107,10 @@ def _tracker(**kwargs):
     return kudio.make_noise_tracker(**kwargs).update(POWER[0])
 
 
+def _twice(y, sr, **kwargs):
+    return kudio.find_repeats([y, OTHER], sr, **kwargs)
+
+
 P = dict(y=Y, sr=SR)
 CONTRACT = {
     # -- effects --------------------------------------------------------------------------
@@ -179,6 +183,10 @@ CONTRACT = {
                       nan='passes'),
     'tonal_lines': C(kudio.tonal_lines, dict(P), ('y',),
                      dict(min_prominence_db='num', resolution_hz='pos', max_lines='count0')),
+    'find_gaps': C(kudio.find_gaps, dict(P), ('y',), dict(min_seconds='pos')),
+    'seam_ratio': C(kudio.seam_ratio, dict(previous=Y, following=OTHER),
+                    ('previous', 'following')),
+    'find_repeats': C(_twice, dict(P), ('y',), dict(min_seconds='pos')),
     'vad': C(kudio.vad, dict(P), ('y',),
              dict(threshold_db='num+inf', flatness_max='num+inf', min_speech='nonneg',
                   min_silence='nonneg+inf', pad='nonneg', frame='pos', hop='pos')),
@@ -282,6 +290,7 @@ EXEMPT = {
     **{name: "paths: test_io.py" for name in (
         'LoadAudio', 'check_file', 'check_input', 'check_path', 'copy_waves', 'file_load',
         'load_wave', 'load_waves', 'convert_folder')},
+    'file_blocks': "a path: test_blocks.py",
     **{name: "paths, and the features of what is in them: test_feature.py" for name in (
         'file_to_spectrogram', 'logspec_from_files', 'mfcc_from_files',
         'save_spectrogram_as_wave')},
@@ -327,8 +336,8 @@ def _kind(name):
 #: what a function gives back, and the settings the functions in CONTRACT take
 RECORDS = {
     'Alignment', 'CompositeScore', 'CsiiScore', 'PitScore', 'BssEval', 'ErrorCounts', 'DetCurve',
-    'DiarizationErrors', 'Turn', 'F0Errors', 'AudioInfo', 'ConvertResult', 'LoudnessCurve',
-    'AudioReport', 'TonalLines', 'DnsmosScore', 'MetricInfo', 'ConfidenceInterval',
+    'DiarizationErrors', 'Turn', 'F0Errors', 'AudioInfo', 'ConvertResult', 'Block', 'Gaps',
+    'LoudnessCurve', 'AudioReport', 'TonalLines', 'DnsmosScore', 'MetricInfo', 'ConfidenceInterval',
     'PermutationResult', 'DatasetScore', 'MetricSummary', 'PitchTrack', 'Reverberation', 'Pair',
     'Label', 'EnhanceFolderResult', 'CustomEnhancer', 'Method', 'Param', 'EnhanceResult', 'STFT'}
 

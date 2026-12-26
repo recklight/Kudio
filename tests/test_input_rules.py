@@ -21,7 +21,6 @@ import soundfile as sf
 
 import kudio
 from kudio import cli
-from kudio.core.inspection import find_gaps, seam_ratio
 from kudio.core.stream import wave_encode
 
 SR = 16000
@@ -237,9 +236,9 @@ MONO = {
     'find_delay(deg)': lambda y: vars(kudio.find_delay(Y, y, SR)),
     'align(ref)': lambda y: kudio.align(y, Y[100:], SR),
     'align(deg)': lambda y: kudio.align(Y, y, SR),
-    'find_gaps': lambda y: find_gaps(y, SR).step,
-    'seam_ratio(previous)': lambda y: seam_ratio(y, Y),
-    'seam_ratio(following)': lambda y: seam_ratio(Y, y),
+    'find_gaps': lambda y: kudio.find_gaps(y, SR).step,
+    'seam_ratio(previous)': lambda y: kudio.seam_ratio(y, Y),
+    'seam_ratio(following)': lambda y: kudio.seam_ratio(Y, y),
     'mu_law': kudio.mu_law,
     'a_law': kudio.a_law,
     'bit_depth': kudio.bit_depth,

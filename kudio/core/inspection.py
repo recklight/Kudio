@@ -14,7 +14,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Iterable, List, Tuple
 
 import numpy as np
-from scipy.ndimage import median_filter
 
 from kudio._numbers import within
 from kudio._samples import finite, fits, one_channel
@@ -327,6 +326,8 @@ def find_transients(y: np.ndarray, sr: int, *, min_rise_db: float = 15.0) -> Lis
     least = within(min_rise_db, 'min_rise_db', 'find_transients', FeatureError, above=0,
                    of=' of dB')
     y = _mono(y, 'find_transients')
+    from scipy.ndimage import median_filter
+
     size = round(_FRAME * sr)
     # twice as high at the most without its offset
     fits(y, 'find_transients', FeatureError, squares=4 * size)

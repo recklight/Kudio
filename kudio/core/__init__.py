@@ -2,6 +2,7 @@
 """Core audio functionality: I/O, buffering, streaming, features, synthesis,
 and evaluation."""
 from kudio.core.align import MIN_CORRELATION, Alignment, align, find_delay
+from kudio.core.blocks import Block, file_blocks
 from kudio.core.buffer import AudioBuffer, FetchBuffer
 from kudio.core.evaluator import (
     AudioEvaluate,
@@ -64,6 +65,7 @@ from kudio.core.f0eval import (
     gross_pitch_error,
     voicing_decision_error,
 )
+from kudio.core.inspection import Gaps, find_gaps, seam_ratio
 from kudio.core.intelligibility import CsiiScore, csii, ncm
 from kudio.core.siib import siib, siib_gauss
 from kudio.core.io import (
@@ -96,6 +98,7 @@ from kudio.core.loudness import (
 from kudio.core.lines import TonalLines, tonal_lines
 from kudio.core.manager import AudioDataManager
 from kudio.core.melcepstrum import MCD_SETTINGS, mcd
+from kudio.core.repeats import find_repeats
 from kudio.core.report import AudioReport, audio_report
 from kudio.core.separation import (
     BssEval,
@@ -208,6 +211,7 @@ __all__ = [
     'LoadAudio', 'check_file', 'check_input', 'check_path', 'copy_waves',
     'file_load', 'resample', 'load_wave', 'load_waves', 'save_wave',
     'AudioInfo', 'audio_info', 'ConvertResult', 'convert_folder',
+    'Block', 'file_blocks',
     # loudness (BS.1770 / EBU R 128)
     'loudness', 'match_loudness', 'normalize_lufs',
     'loudness_over_time', 'LoudnessCurve', 'loudness_range', 'true_peak',
@@ -215,6 +219,7 @@ __all__ = [
     # reference-free inspection
     'AudioReport', 'audio_report', 'TonalLines', 'tonal_lines',
     'DnsmosScore', 'dnsmos', 'dnsmos_p808', 'find_dnsmos_model',
+    'Gaps', 'find_gaps', 'seam_ratio', 'find_repeats',
     # what each metric is, and what to cite for it
     'METRIC_INFO', 'MetricInfo', 'metric_info', 'BIBTEX', 'cite',
     # how a result was computed, in one line beside it

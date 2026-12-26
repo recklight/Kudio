@@ -57,6 +57,8 @@ TOP_LEVEL_NAMES = [
     'permutation_test', 'PermutationResult', 'holm',
     # a whole test set, from the files to the table under a paper
     'score_dataset', 'DatasetScore', 'MetricSummary', 'REFERENCE_FREE',
+    # a long recording: a block at a time, what is missing in it and what is there twice
+    'file_blocks', 'Block', 'find_gaps', 'Gaps', 'seam_ratio', 'find_repeats',
 ]
 
 
@@ -76,7 +78,7 @@ def test_all_is_curated():
 
 def test_import_is_lightweight():
     """`import kudio` must not drag in matplotlib / pandas, or librosa, which
-    no metric needs. Nor scipy.signal, left to the functions that use it, or pywt,
+    no metric needs. Nor scipy, left to the functions that use it, or pywt,
     which nothing in kudio imports. Nor tqdm, 50 ms on its own, which only the
     batch helpers' progress bars need.
 
@@ -90,7 +92,7 @@ def test_import_is_lightweight():
             "assert 'pandas' not in sys.modules, 'pandas leaked'; "
             "assert 'librosa' not in sys.modules, 'librosa leaked'; "
             "assert 'soxr' not in sys.modules, 'soxr leaked'; "
-            "assert 'scipy.signal' not in sys.modules, 'scipy.signal leaked'; "
+            "assert 'scipy' not in sys.modules, 'scipy leaked'; "
             "assert 'pywt' not in sys.modules, 'pywt leaked'; "
             "assert 'tqdm' not in sys.modules, 'tqdm leaked'")
     subprocess.check_call([sys.executable, "-c", code])

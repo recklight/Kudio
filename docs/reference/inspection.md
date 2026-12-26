@@ -4,6 +4,12 @@
 
 ::: kudio.core.lines
 
+::: kudio.core.inspection
+    options:
+      filters: ["!^_", "!^Transient$", "!^find_transients$"]
+
+::: kudio.core.repeats
+
 ::: kudio.core.loudness
 
 ::: kudio.core.dnsmos

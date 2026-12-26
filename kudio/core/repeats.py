@@ -435,7 +435,8 @@ def find_repeats(clips: Sequence[Union[np.ndarray, PathLike]], sr: Optional[int]
     more than 16 places, only the first 16 are looked at. A passage in which every sound is
     also in more than 16 earlier places is told in pieces, against those places, as far as the
     pieces are *min_seconds* long. Of clips whose noise is 0.13 of a 16-bit step, nearly all 0,
-    even whole copies are missed.
+    even whole copies are missed. For names that are in a list twice there is
+    :func:`~kudio.util.tools.find_duplicate`.
 
     WAV, AIFF and FLAC files are read a piece at a time, and what is kept of each is about two
     hashes every *min_seconds*, so many hours of them can be gone through. An MP3, an Ogg,

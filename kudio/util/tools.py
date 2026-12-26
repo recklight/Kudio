@@ -75,7 +75,8 @@ class Timer:
 
 
 def find_duplicate(file_list: Iterable[Hashable]) -> Dict[Hashable, int]:
-    """Return the ``Counter`` dict of *file_list*, logging duplicated entries.
+    """Return the ``Counter`` dict of *file_list*, logging duplicated entries. It compares
+    the names only; :func:`~kudio.core.repeats.find_repeats` compares the audio.
 
     :param file_list: names, or anything hashable.
     :returns: each entry and how many times it occurs, in the order each first
