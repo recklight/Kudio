@@ -447,6 +447,43 @@ def test_the_baseline_does_not_depend_on_the_order_of_eval(tmp_path, monkeypatch
 
 
 @pytest.mark.parametrize("name", ["stoi", "estoi"])
+def test_stoi_at_a_rate_under_its_lowest_band_is_nan(monkeypatch, name):
+    """A minute whose header has 16 for 16000 would be 17 hours at its 10 kHz."""
+    from kudio.core import _stoi
+    ref = np.random.default_rng(0).standard_normal(16000)
+    with monkeypatch.context() as m:
+        m.setattr(_stoi, "_resample", lambda *args: pytest.fail("it was resampled"))
+        for sr in (1, 16, 267):
+            with pytest.warns(UserWarning, match=rf"^score\(\): {name}: .* at a rate of {sr} Hz"):
+                assert np.isnan(kudio.score(ref, ref, sr, [name])[name])
+    assert np.isfinite(kudio.score(ref, ref, 268, [name])[name])
+
+
+@pytest.mark.parametrize("name", ["stoi", "estoi"])
+def test_stoi_between_rates_that_share_nothing_is_refused(monkeypatch, name):
+    from kudio.core import _stoi
+    monkeypatch.setattr(_stoi, "_resample", lambda *args: pytest.fail("it was resampled"))
+    ref = np.random.default_rng(0).standard_normal(100000)
+    with pytest.raises(ValueError, match=rf"^score\(\): {name} cannot score this pair: the "
+                                         rf"filter from 1000003 to 10000 Hz takes 72438751 "
+                                         rf"samples, .* common measure than 1 Hz"):
+        kudio.score(ref, ref, 1000003, [name])
+
+
+def test_the_filter_of_stoi_is_as_long_as_it_is_said_to_be(monkeypatch):
+    from kudio.core import _stoi, evaluator
+    for sr in (44100, 22051, 11027):
+        monkeypatch.setattr(evaluator, "_MOST_STOI", 1000)
+        said = "nothing"
+        try:
+            kudio.score(np.ones(sr), np.ones(sr), sr, ["stoi"])
+        except ValueError as e:
+            said = str(e)
+        taps = len(_stoi._resample_window(10000, sr))
+        assert (f" takes {taps} samples" in said) == (sr != 44100)
+
+
+@pytest.mark.parametrize("name", ["stoi", "estoi"])
 def test_stoi_at_a_rate_that_is_not_whole_is_refused_by_name(name):
     y = np.sin(2 * np.pi * 300 * np.arange(16000) / 16000)
     with pytest.raises(ValueError, match=rf"^score\(\): {name} cannot score this pair: "

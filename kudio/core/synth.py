@@ -56,7 +56,7 @@ from kudio._progress import tqdm
 from kudio._workers import Workers, chunk_of
 from kudio.core._policy import called_as, collecting
 from kudio.core.dataset import Pair
-from kudio.core.io import (PathLike, _abspath, _check_rate, _clipping_said_by,
+from kudio.core.io import (PathLike, _abspath, _check_growth, _check_rate, _clipping_said_by,
                            _is_fixed_point, _read_mono, _reason, _relative,
                            _holds, _resampled_length, _source_root, _soxr, _walked,
                            _within, audio_info, check_input, resample, save_wave)
@@ -221,13 +221,18 @@ def _empty_noise(path) -> SynthesisError:
 
 
 def _check_lengths(clean: _Header, noise: _Header, sr: int, cln, nos) -> None:
-    """Refuse a pair that the headers show to be too short to mix at *sr*: a
-    single sample has no level apart from its mean."""
+    """Refuse a pair that the headers show to be too short to mix at *sr*, a
+    single sample having no level apart from its mean, or far too long."""
     for header, what, path in ((clean, 'clean', cln), (noise, 'noise', nos)):
         if header.frames is None:
             continue
         if not header.frames:
             raise _silent_clean(path) if what == 'clean' else _empty_noise(path)
+        try:
+            _check_growth(header.frames, header.sr, sr)
+        except ValueError as e:
+            raise SynthesisError(f"could not read {what} file {path}: "
+                                 f"{_reason(e, path)}") from e
         if _resampled_length(header.frames, header.sr, sr) < 2:
             raise SynthesisError(f"{what} file is a single sample long at {sr} Hz, which "
                                  f"no SNR can be set with: {path}. Drop it from the "

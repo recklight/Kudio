@@ -284,7 +284,8 @@ def _prepared(y: Any, sr: Any, function: str) -> Optional[np.ndarray]:
     faint(function, [('y', y)])
     if sr != MODEL_SR:
         from kudio.core.io import resample
-        y = resample(y, sr, MODEL_SR)
+        with called_as(function, 'resample'):
+            y = resample(y, sr, MODEL_SR)
     return y
 
 

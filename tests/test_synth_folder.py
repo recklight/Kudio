@@ -415,7 +415,19 @@ def test_a_rate_the_subtype_is_not_written_at_empties_nothing(folder, monkeypatc
     assert str(caught.value).count("Could not write") == 1
 
 
-def test_a_rate_no_header_holds_empties_nothing(folder):
+@pytest.mark.parametrize("which", ["clean", "noise"])
+def test_a_file_that_would_grow_past_all_use_empties_nothing(folder, which):
+    """Its header has 1 Hz in it, and the other file is at 16 kHz."""
+    _put(getattr(folder, which), _tone(17000), 1)
+    with folder.refused(kudio.SynthesisError, match=rf"^could not read {which} file .*: 17000 "
+                                                    r"samples from 1 to 16000 Hz"):
+        folder.build().syn(seed=0, target_sr=16000)
+
+
+def test_a_rate_no_header_holds_empties_nothing(folder, monkeypatch):
+    with folder.refused(kudio.SynthesisError, match=r" to 1000000000000 Hz would be "):
+        folder.build().syn(seed=0, target_sr=10 ** 12)
+    monkeypatch.setattr("kudio.core.synth._check_growth", lambda *args: None)
     with folder.refused(kudio.AudioIOError, match="Could not write audio file"):
         folder.build().syn(seed=0, target_sr=10 ** 12)
 

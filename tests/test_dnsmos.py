@@ -118,6 +118,12 @@ def test_summary_names_the_denoising_trade():
     assert fine.summary().startswith("clean")
 
 
+def test_a_rate_far_too_low_is_refused_in_the_name_that_was_called():
+    from kudio.core.dnsmos import _prepared
+    with pytest.raises(ValueError, match=r"^dnsmos\(\): 17000 samples from 1 to 16000 Hz"):
+        _prepared(np.full(17000, 0.1), 1, 'dnsmos')
+
+
 def test_missing_model_says_where_to_get_it(tmp_path, monkeypatch):
     monkeypatch.delenv(ENV_VAR, raising=False)
     with pytest.raises(FeatureError) as excinfo:

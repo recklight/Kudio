@@ -551,7 +551,8 @@ def _reason(error: BaseException, path: PathLike) -> str:
                 pass
         except OSError as e:
             return e.strerror or type(e).__name__
-    return str(error) or type(error).__name__
+    # nobody who reads a file at another rate has called resample
+    return str(error).removeprefix('resample(): ') or type(error).__name__
 
 
 # What libsndfile leaves -- AAC in m4a, mp4, 3gp or on its own, WebM, AMR, WMA,
@@ -1645,6 +1646,27 @@ def file_load(wav_dir: PathLike, sr: Optional[int] = None, mono: bool = True
 _RES_TYPES = ('soxr_vhq', 'soxr_hq', 'soxr_mq', 'soxr_lq', 'soxr_qq',
               'fft', 'scipy', 'polyphase')
 
+#: how far :func:`resample` takes a clip up: over 48 times only to this many samples, 1.07 GB
+#: as float32. A header with 16 in it for 16000 makes 3.8 GB of a minute. It takes both, since
+#: sensor data at 100 Hz goes up 160 times to 16 kHz, and a day at 8 kHz has more samples
+_MOST_TIMES, _MOST_SAMPLES = 48, 1 << 28
+#: the larger of two rates over their common measure, for which scipy's polyphase filter has
+#: 20 million samples and takes 1.3 GB
+_MOST_POLYPHASE = 1_000_000
+
+
+def _check_growth(samples: int, orig_sr: float, target_sr: float) -> None:
+    """Refuse to take this many *samples* from *orig_sr* to *target_sr* where that is more than
+    there can be a use for."""
+    times = float(target_sr) / orig_sr
+    made = samples * times
+    if times > _MOST_TIMES and made > _MOST_SAMPLES:
+        raise ValueError(f"resample(): {samples} samples from {orig_sr} to {target_sr} Hz would "
+                         f"be {made:.0f}, {times:.0f} times as many and {made * 4 / 1e9:.1f} GB "
+                         f"as 32-bit floats. Rates that far apart mostly mean that one is in kHz "
+                         f"or that a file's header is damaged. If both are right, resample a "
+                         f"part at a time")
+
 
 def resample(y: np.ndarray, orig_sr: float, target_sr: float,
              res_type: str = 'soxr_hq') -> np.ndarray:
@@ -1675,7 +1697,10 @@ def resample(y: np.ndarray, orig_sr: float, target_sr: float,
         one period of a signal that repeats.
     :raises ValueError: for a rate that is not a positive number, 64-bit
         integers, an array that is channels first, samples that are not finite,
-        or a *res_type* there is not.
+        or a *res_type* there is not; for a clip that would become more than 48
+        times as long and more than 268,435,456 samples, 1.07 GB; and for
+        ``'polyphase'`` between two rates that share so little, as 1000003 and
+        16000 Hz do, that its filter would take more than that.
     """
     orig_sr = _check_rate(orig_sr, 'orig_sr', whole=False, where='resample')
     target_sr = _check_rate(target_sr, 'target_sr', whole=False, where='resample')
@@ -1692,6 +1717,15 @@ def resample(y: np.ndarray, orig_sr: float, target_sr: float,
                          f"{y.shape}")
     if orig_sr == target_sr or y.size == 0:
         return y
+    _check_growth(y.size, orig_sr, target_sr)
+    if res_type == 'polyphase':
+        common = math.gcd(orig_sr, target_sr)
+        larger = max(orig_sr, target_sr) // common
+        if larger > _MOST_POLYPHASE:
+            raise ValueError(f"resample(): res_type='polyphase' from {orig_sr} to {target_sr} Hz "
+                             f"takes a filter of {20 * larger + 1} samples, because the two "
+                             f"rates have no larger common measure than {common} Hz. The "
+                             f"settings of soxr do without it")
     limits = np.iinfo(y.dtype) if np.issubdtype(y.dtype, np.integer) else None
     middle = (int(limits.max) + 1) / 2 if limits is not None and limits.min == 0 else 0
     x = y.astype(np.float64) - middle if middle else y

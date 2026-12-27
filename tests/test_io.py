@@ -731,6 +731,56 @@ def test_the_length_a_clip_comes_to_is_known_before(orig_sr):
                 assert len(out) == got, (orig_sr, target_sr, n, res_type)
 
 
+TOO_MANY = (r"17000 samples from 1 to 16000 Hz would be 272000000, 16000 times as many and 1\.1 GB "
+            r"as 32-bit floats\. Rates that far apart mostly mean that one is in kHz or that a "
+            r"file's header is damaged\. If both are right, resample a part at a time")
+
+
+@pytest.mark.parametrize("res_type", RESAMPLERS)
+def test_a_clip_is_not_taken_up_to_more_than_there_can_be_a_use_for(monkeypatch, res_type):
+    """A minute whose header has 16 for 16000 came to 3.8 GB, and an hour to 230."""
+    monkeypatch.setattr(audio_io, "_at_rate", lambda *args: pytest.fail("it was begun"))
+    for y in (np.zeros(17000), np.zeros((8500, 2), np.int16)):
+        with pytest.raises(ValueError, match=rf"^resample\(\): {TOO_MANY}$"):
+            kudio.resample(y, 1, 16000, res_type=res_type)
+
+
+def test_what_goes_far_up_or_is_long_is_resampled(monkeypatch):
+    """It takes both: sensor data goes 160 times up, and a day at 8 kHz is four thousand
+    million samples at 48 kHz."""
+    assert len(kudio.resample(np.zeros(1000), 100, 16000)) == 160000
+    audio_io._check_growth(24 * 3600 * 8000, 8000, 48000)
+    monkeypatch.setattr(audio_io, "_MOST_SAMPLES", 49 * 100)
+    assert len(kudio.resample(np.zeros(100), 1000, 49000)) == 4900
+    assert len(kudio.resample(np.zeros(200), 1000, 48000)) == 9600
+    with pytest.raises(ValueError, match="4949, 49 times as many"):
+        kudio.resample(np.zeros(101), 1000, 49000)
+
+
+def test_a_file_whose_header_has_another_rate_is_named(tmp_path):
+    path = tmp_path / "a.wav"
+    sf.write(str(path), np.zeros(17000), 1)
+    refused = rf"a\.wav \({TOO_MANY}\)$"
+    with pytest.raises(kudio.AudioIOError, match=refused):
+        file_load(path, sr=16000)
+    result = kudio.convert_folder(str(tmp_path), tmp_path / "out", sr=16000)
+    assert not result.written and len(result.failed) == 1
+
+
+def test_rates_that_share_nothing_take_no_polyphase_filter(monkeypatch):
+    """1000003 and 16000 Hz: 20 million samples of filter, 1.3 GB, for a clip of any length."""
+    y = np.zeros(1000)
+    with pytest.raises(ValueError, match=r"^resample\(\): res_type='polyphase' from 1000003 to "
+                                         r"16000 Hz takes a filter of 20000061 samples, because "
+                                         r"the two rates have no larger common measure than 1 Hz"):
+        kudio.resample(y, 1000003, 16000, res_type='polyphase')
+    assert len(kudio.resample(y, 1000003, 16000)) == 16
+    monkeypatch.setattr(audio_io, "_MOST_POLYPHASE", 441)
+    assert len(kudio.resample(y, 44100, 16000, res_type='polyphase')) == 363
+    with pytest.raises(ValueError, match="filter of 8841 samples"):
+        kudio.resample(y, 44200, 16000 + 100, res_type='polyphase')
+
+
 @pytest.mark.parametrize("res_type", ['kaiser_best', 'kaiser_fast', 'sinc_best', 'linear',
                                       'soxr', 'SOXR_HQ', '', None, 3, ['soxr_hq']], ids=repr)
 @pytest.mark.parametrize("target_sr", [8000, 16000])

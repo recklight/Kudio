@@ -716,6 +716,10 @@ _QUALITY = {'llr': 'llr', 'is': 'itakura_saito', 'cep': 'cepstral_distance',
 #: the three ratings one call of kudio.composite gives
 _COMPOSITE = ('csig', 'cbak', 'covl')
 
+#: the larger of a rate and STOI's 10 kHz over their common measure, for which its
+#: filter has 7 million samples and takes 0.9 GB
+_MOST_STOI = 100_000
+
 #: score()'s names for the three levels one call of kudio.csii gives
 _CSII = {'csii_high': 'high', 'csii_mid': 'mid', 'csii_low': 'low'}
 
@@ -797,6 +801,19 @@ def _compute(name: str, ref: np.ndarray, deg: np.ndarray, sr: int,
             raise ValueError(f"{name}(): {name.upper()} needs a whole sample rate, got {sr!r} "
                              f"Hz: it brings the pair to 10 kHz by a ratio of whole "
                              f"numbers. Resample to a whole rate first")
+        # the lowest band begins at 134 Hz. A minute whose header has 16 for
+        # 16000 would be 17 hours at 10 kHz, and 17 minutes take 1.6 GB
+        if sr < 268:
+            return scored_nan(name, f"the bands it compares begin at 134 Hz, and at a rate of "
+                                    f"{sr:g} Hz there is nothing in them")
+        common = math.gcd(int(sr), 10000)
+        larger = max(int(sr), 10000) // common
+        if larger > _MOST_STOI:
+            taps = 2 * math.ceil(52 * larger / 1.4357) + 1
+            raise ValueError(f"{name}(): the filter from {int(sr)} to 10000 Hz takes {taps} "
+                             f"samples, because the two rates have no larger common measure "
+                             f"than {common} Hz. Resample to a round rate first, with "
+                             f"kudio.resample(y, sr, 16000)")
         too_short = ("the pair needs about 0.4 s of speech left once its silent "
                      "frames are removed, and has less")
         # under 25.6 ms, one 256-sample frame at STOI's 10 kHz, there is no
