@@ -494,8 +494,9 @@ def _db(value: float) -> float:
 def audio_report(y: np.ndarray, sr: int, *, clip_run: int = _CLIP_RUN) -> AudioReport:
     """Inspect *y* without needing a clean reference to compare it against.
 
-    Mono only -- mix down first if you have channels; the questions this
-    answers are about the recording, not the mix.
+    Mono only. Give it the channels of a recording one at a time, as ``kudio
+    report`` does: in their mean, one that clips is a loud one that does not.
+    :func:`kudio.find_gaps` says where a channel stops at one value.
 
     A clip carrying NaN or inf is measured and counted rather than refused,
     with a warning that says how many: the count is the finding, reported first

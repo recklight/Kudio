@@ -106,6 +106,208 @@ def test_report_exits_nonzero_when_something_is_wrong(tmp_path, capsys):
     assert "·" in capsys.readouterr().out
 
 
+def _take(seed=0, seconds=3.0, sr=16000):
+    """Speech-like, with nothing for the report to find."""
+    from test_report import _speech
+    return _speech(sr, seconds, seed=seed).astype(np.float64)
+
+
+def _reported(tmp_path, capsys, y, sr=16000, subtype="FLOAT"):
+    """What ``kudio report`` returns, its lines, and those it ends with aside."""
+    import soundfile as sf
+    path = tmp_path / "take.wav"
+    sf.write(str(path), y, sr, subtype=subtype)
+    code = main(["report", str(path)])
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[-2:] == ["", "(This is a technical check. A perceptual score with no reference "
+                              "needs a trained model — see kudio.dnsmos.)"]
+    return code, lines[:-2]
+
+
+def test_the_report_of_one_channel(tmp_path, capsys):
+    import kudio
+    y = _take().astype(np.float32)
+    head = str(kudio.audio_report(y, 16000))
+    fine = [head, "", "Nothing wrong that a measurement can see."]
+    assert _reported(tmp_path, capsys, y) == (0, fine)
+    assert _reported(tmp_path, capsys, y[:, None]) == (0, fine)
+    hot = np.clip(4 * y, -1, 1)
+    report = kudio.audio_report(hot, 16000)
+    assert report.problems()
+    assert _reported(tmp_path, capsys, hot) == (
+        1, [str(report), "", *(f"· {said}" for said in report.problems())])
+
+
+def test_the_report_lists_the_gaps_and_they_are_no_finding(tmp_path, capsys):
+    """A take that went through a noise gate has them and nothing is wrong with it."""
+    y = _take()
+    y[8000:9600] = 0.0
+    y[20000:21000] = 0.25
+    code, lines = _reported(tmp_path, capsys, y)
+    assert code == 0 and lines[1:] == [
+        "", "Nothing wrong that a measurement can see.", "",
+        "gap 0.500-0.600 s, held at 0", "gap 1.250-1.312 s, held at 0.25"]
+    y = _take()
+    for k in range(25):
+        y[1900 * k + 100:1900 * k + 1100] = 0.0
+    code, lines = _reported(tmp_path, capsys, y)
+    listed = [line for line in lines if line.startswith("gap ")]
+    assert len(listed) == 10 and listed[0] == "gap 0.006-0.069 s, held at 0"
+    assert lines[-1] == "and 15 more, 0.938 s of them"
+
+
+def test_a_stretch_that_may_be_no_gap_is_not_listed(tmp_path, capsys):
+    """Noise under one step of 16 bits stays on one value for as long now and then."""
+    import kudio
+    y = np.round(0.17 * np.random.default_rng(0).standard_normal(48000)) / 32768
+    gaps = kudio.find_gaps(y, 16000)
+    assert gaps.unsure and not gaps.spans
+    assert not any("gap " in line for line in _reported(tmp_path, capsys, y)[1])
+
+
+def test_a_clipped_channel_is_found_beside_a_clean_one(tmp_path, capsys):
+    """In the mean of the two nothing is at full scale, and that was all that was looked at."""
+    import kudio
+    clean, hot = _take(), np.clip(4 * _take(seed=1), -1, 1)
+    assert kudio.audio_report((clean + hot) / 2, 16000).clipped_samples == 0
+    code, lines = _reported(tmp_path, capsys, np.stack([hot, clean], axis=1))
+    of = [kudio.audio_report(y.astype(np.float32), 16000) for y in (hot, clean)]
+    assert code == 1 and lines == [
+        "3.00s @ 16000 Hz · 2 channels",
+        "channel 1: " + str(of[0]).split(" · ", 1)[1],
+        *(f"  · {said}" for said in of[0].problems()),
+        "channel 2: " + str(of[1]).split(" · ", 1)[1]]
+    assert "samples clipped" in lines[2]
+
+
+def test_both_channels_of_a_stereo_file_are_told_whatever_is_in_them(tmp_path, capsys):
+    import kudio
+    one, two = _take(), _take(seed=1)
+    code, lines = _reported(tmp_path, capsys, np.stack([one, two], axis=1))
+    of = [str(kudio.audio_report(y.astype(np.float32), 16000)).split(" · ", 1)[1]
+          for y in (one, two)]
+    assert (code, lines) == (0, [
+        "3.00s @ 16000 Hz · 2 channels", f"channel 1: {of[0]}", f"channel 2: {of[1]}", "",
+        "Nothing wrong that a measurement can see."])
+    two[8000:9600] = 0.0
+    code, gap = _reported(tmp_path, capsys, np.stack([one, two], axis=1))
+    assert code == 0 and gap[:2] == lines[:2] and gap[3:] == [
+        "  gap 0.500-0.600 s, held at 0", "", "Nothing wrong that a measurement can see."]
+
+
+def _eight_channels():
+    y = np.stack([_take(seed=k) for k in range(8)], axis=1)
+    y[:, 1] = 0.0
+    y[8000:9600, 4] = 0.0
+    y[5, 6] = np.nan
+    return y
+
+
+@pytest.mark.filterwarnings("ignore:.*not finite")
+def test_the_report_names_the_channels_with_something_in_them(tmp_path, capsys):
+    code, lines = _reported(tmp_path, capsys, _eight_channels())
+    assert code == 1
+    assert [line.split(" dBFS")[0] for line in lines] == [
+        "3.00s @ 16000 Hz · 8 channels",
+        "channel 2: peak -inf", "  · the clip is digital silence",
+        lines[3].split(" dBFS")[0], "  gap 0.500-0.600 s, held at 0",
+        "channel 7: peak nan", lines[6],
+        "5 channels with nothing found"]
+    assert lines[3].startswith("channel 5: peak -")
+    assert lines[6].startswith("  · 1 samples are not finite (NaN or inf)")
+    y = np.stack([_take(seed=k) for k in range(3)], axis=1)
+    assert _reported(tmp_path, capsys, y) == (
+        0, ["3.00s @ 16000 Hz · 3 channels", "3 channels with nothing found"])
+    y[8000:9600, :2] = 0.0
+    code, lines = _reported(tmp_path, capsys, y)
+    assert code == 0 and len(lines) == 6 and lines[-1] == "1 channel with nothing found"
+
+
+@pytest.mark.filterwarnings("ignore:.*not finite")
+@pytest.mark.parametrize("held, passes", [
+    (48000 * 4, 8), (3 * 48000 * 4, 3), (8 * 48000 * 4, 1)])
+def test_channels_too_big_to_hold_are_read_a_few_at_a_time(tmp_path, capsys, monkeypatch, held,
+                                                          passes):
+    import kudio
+    import kudio.cli as cli
+    want = _reported(tmp_path, capsys, _eight_channels())
+    read = []
+    blocks = kudio.file_blocks
+    monkeypatch.setattr(kudio, "file_blocks",
+                        lambda path, **kwargs: read.append(kwargs) or blocks(path, **kwargs))
+    monkeypatch.setattr(cli, "_HELD", held)
+    assert _reported(tmp_path, capsys, _eight_channels()) == want
+    assert len(read) == passes
+
+
+@pytest.mark.parametrize("harm, said", [
+    ("cut short", "the header says 3.00 s and 1.50 s are there"),
+    ("no length", "its header gives the length of its samples as 0"),
+    ("nan", "it has samples that are not finite")])
+def test_what_is_wrong_with_a_file_is_said_once_however_often_it_is_read(
+        tmp_path, capsys, monkeypatch, harm, said):
+    import soundfile as sf
+
+    import kudio.cli as cli
+    y = np.stack([_take(seed=k) for k in range(8)], axis=1)
+    if harm == "nan":
+        y[5, 6] = np.nan
+    path = tmp_path / "take.wav"
+    sf.write(str(path), y, 16000, subtype="FLOAT" if harm == "nan" else "PCM_16")
+    data = bytearray(path.read_bytes())
+    if harm == "cut short":
+        del data[len(data) // 2:]
+    elif harm == "no length":
+        at = data.index(b"data") + 4
+        data[at:at + 4] = bytes(4)
+    path.write_bytes(data)
+    monkeypatch.setattr(cli, "_HELD", 3 * 48000 * 4)
+    main(["report", str(path)])
+    warned = [line for line in capsys.readouterr().err.splitlines()
+              if line.startswith("warning: ")]
+    assert len(warned) == 1 and said in warned[0]
+
+
+def test_the_report_holds_no_more_than_it_says(tmp_path, capsys, monkeypatch):
+    """Sixteen channels of 30 s: a few are held, and one at a time is measured."""
+    import tracemalloc
+
+    import soundfile as sf
+
+    import kudio.cli as cli
+    path = tmp_path / "take.wav"
+    one = 4 * 30 * 16000
+    y = _take(seconds=30.0)
+    sf.write(str(path), np.stack([y] * 16, axis=1), 16000)
+    monkeypatch.setattr(cli, "_HELD", 4 * one)
+    main(["report", str(path)])                     # what it imports is not counted
+    tracemalloc.start()
+    try:
+        main(["report", str(path)])
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    said = cli._memory_taken(build_parser().parse_args(["report", str(path)]))
+    assert said.endswith(f"29 MiB as 32-bit samples, and report, which measures one channel at a "
+                         f"time, takes about {cli._amount(19 * one)} at its peak")
+    assert 0.8 < peak / (19 * one) < 1.2, peak / one
+
+
+def test_the_report_at_a_low_rate_and_of_no_samples(tmp_path, capsys):
+    """The 50 ms of a gap are under the 16 samples it takes, below 320 Hz."""
+    import soundfile as sf
+    y = _take()[:3000]
+    y[1000:1100] = 0.0
+    lines = _reported(tmp_path, capsys, y, 100)[1]
+    assert lines[-1] == "gap 10.000-11.000 s, held at 0"
+    path = tmp_path / "none.wav"
+    for channels in (1, 2):
+        sf.write(str(path), np.zeros((0, channels)), 16000)
+        assert main(["report", str(path)]) == 2
+        out, err = capsys.readouterr()
+        assert (out, err) == ("", "kudio report: audio_report(): got an empty waveform\n")
+
+
 def test_loudness_command(tmp_path, capsys):
     f = tmp_path / "t.wav"
     _write(f)
@@ -1232,7 +1434,7 @@ def test_loudness_tells_quiet_from_silent(tmp_path, capsys):
 #: option left out; a file or folder that has to be given, by the call it goes to
 EMPTY_ARGUMENTS = [
     (["info", ""], "kudio info: Could not read audio header: '' (the path is empty)"),
-    (["report", ""], "kudio report: Could not load audio file: '' (the path is empty)"),
+    (["report", ""], "kudio report: Could not read audio header: '' (the path is empty)"),
     (["loudness", ""], "kudio loudness: Could not load audio file: '' (the path is empty)"),
     (["normalize", "", "o.wav", "--peak", "0.9"],
      "kudio normalize: Could not load audio file: '' (the path is empty)"),

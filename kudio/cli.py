@@ -32,6 +32,7 @@ import os
 import sys
 import traceback
 import warnings
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Optional, Sequence
 
@@ -109,9 +110,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     s_report = sub.add_parser(
         "report",
-        help="reference-free health check (clipping, level, bandwidth), the "
-             "file read as mono; exits 1 when it has any finding, so it works "
-             "in a shell test")
+        help="reference-free health check (clipping, level, bandwidth) of each "
+             "channel, and where one stops at a value; exits 1 when it has any "
+             "finding, so it works in a shell test, and a gap alone is none")
     s_report.add_argument("file")
 
     s_loud = sub.add_parser(
@@ -467,9 +468,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 #: convert's is over what it writes, one channel at --rate, and is most of it
 #: save_wave's: 6.5 at the file's rate, 5.5 taken up to 44.1 or 48 kHz, 6.9 a
 #: mono file and 8.3 a stereo one taken from 44.1 down to 16 kHz
+#: report's is over one channel, and it holds up to _HELD of the others beside it
 _MEMORY_FACTOR = {"report": 15, "loudness": 10, "normalize": 10, "enhance": 29,
                   "compare": 41, "vad": 5, "pitch": 4, "align": 12, "convert": 7,
                   "trim": 8}
+
+#: how many bytes of a file's channels ``report`` holds at a time, as 32-bit
+#: samples; it reads a file with more of them again for the rest
+_HELD = 2 ** 28
+
+#: the gaps ``report`` lists of a channel; a take with a noise gate has thousands
+_MOST_GAPS = 10
 
 
 def _memory_taken(args) -> str:
@@ -505,6 +514,10 @@ def _memory_taken(args) -> str:
                            f"while it reads the file{mixed}")
         size = held
     factor = _MEMORY_FACTOR.get(args.command)
+    if args.command == "report" and infos[0].channels > 1:
+        taken = factor * size // infos[0].channels + min(size, _HELD)
+        return said + (f", and report, which measures one channel at a time, takes about "
+                       f"{_amount(taken)} at its peak")
     if factor:
         said += (f", and {args.command} takes about {factor} times that at its peak, "
                  f"{_amount(factor * size)}")
@@ -549,6 +562,80 @@ def _nothing_to_write(src: str, loaded) -> str:
     recording gone; convert_folder counts the same two cases as failures."""
     return (f"{src} is empty after trimming; nothing was written" if loaded.size
             else f"{src} holds no samples; nothing was written")
+
+
+def _channels(kudio, path: str, info):
+    """The channels of a file, one after the other."""
+    import numpy as np
+
+    together = max(1, _HELD // max(4 * info.frames, 1))
+    seconds = _HELD / 8 / (4 * info.sr * info.channels)       # blocks of 32 MB
+    for first in range(0, info.channels, together):
+        held = [[] for _ in range(first, min(first + together, info.channels))]
+        # what there is to say of the file was said the first time through
+        with warnings.catch_warnings() if first else nullcontext():
+            if first:
+                warnings.simplefilter("ignore")
+            for block in kudio.file_blocks(path, seconds=seconds):
+                own = block.own.reshape(-1, info.channels)
+                for i in range(len(held)):
+                    held[i].append(own[:, first + i].copy())
+        block = own = None                          # neither is needed while they are measured
+        while held:
+            yield np.concatenate(held.pop(0) or [np.zeros(0, np.float32)])
+
+
+def _cmd_report(kudio, args) -> int:
+    """``kudio report``. Each channel is measured on its own: in the mean of two,
+    one that clips is a loud one that does not."""
+    info = kudio.audio_info(args.file, peak=False)
+    several = info.channels > 1
+    found = clean = 0
+    for number, y in enumerate(_channels(kudio, args.file, info), 1):
+        with warnings.catch_warnings():
+            # the report lists the samples that are not finite itself, first
+            warnings.filterwarnings("ignore", message=r"audio_report\(\): \d+ of the")
+            report = kudio.audio_report(y, info.sr)
+        problems = report.problems()
+        found += bool(problems)
+        gaps = ()
+        if report.peak_dbfs > float("-inf"):        # nan with samples that are not finite
+            # 16 samples are the fewest find_gaps takes, and more than 50 ms under 320 Hz
+            gaps = kudio.find_gaps(y, info.sr, min_seconds=max(0.05, 16 / info.sr)).spans
+        lines = [f"gap {gap.start:.3f}-{gap.end:.3f} s, held at {gap.value:.6g}"
+                 for gap in gaps[:_MOST_GAPS]]
+        if len(gaps) > _MOST_GAPS:
+            rest = gaps[_MOST_GAPS:]
+            lines.append(f"and {len(rest)} more, "
+                         f"{sum(gap.end - gap.start for gap in rest):.3f} s of them")
+        if several:
+            if number == 1:
+                print(f"{info.duration:.2f}s @ {info.sr} Hz · {info.channels} channels")
+            if problems or lines or info.channels == 2:
+                print(f"channel {number}: {str(report).split(' · ', 1)[1]}")
+                for line in [f"· {problem}" for problem in problems] + lines:
+                    print(f"  {line}")
+            else:
+                clean += 1
+            continue
+        print(report)
+        if not problems:
+            print("\nNothing wrong that a measurement can see.")
+        else:
+            print()
+            for problem in problems:
+                print(f"· {problem}")
+        if lines:
+            print("\n" + "\n".join(lines))
+    if clean:
+        print(f"{clean} channel{'s' if clean > 1 else ''} with nothing found")
+    if info.channels == 2 and not found:
+        print("\nNothing wrong that a measurement can see.")
+    # a technically clean recording is not the same as one that sounds
+    # good; say so rather than let the empty list read as a verdict
+    print("\n(This is a technical check. A perceptual score with no "
+          "reference needs a trained model — see kudio.dnsmos.)")
+    return 1 if found else 0
 
 
 def _cmd_score(kudio, args) -> int:
@@ -641,24 +728,7 @@ def _run(args) -> int:
         print(f"peak      : {info.peak:.4f}")
 
     elif args.command == "report":
-        y, sr = kudio.file_load(args.file, sr=None, mono=True)
-        with warnings.catch_warnings():
-            # the report lists the samples that are not finite itself, first
-            warnings.filterwarnings("ignore", message=r"audio_report\(\): \d+ of the")
-            report = kudio.audio_report(y, sr)
-        print(report)
-        problems = report.problems()
-        if not problems:
-            print("\nNothing wrong that a measurement can see.")
-        else:
-            print()
-            for problem in problems:
-                print(f"· {problem}")
-        # a technically clean recording is not the same as one that sounds
-        # good; say so rather than let the empty list read as a verdict
-        print("\n(This is a technical check. A perceptual score with no "
-              "reference needs a trained model — see kudio.dnsmos.)")
-        return 1 if problems else 0
+        return _cmd_report(kudio, args)
 
     elif args.command == "loudness":
         # the channels as they are: BS.1770 weights and sums them, and the
