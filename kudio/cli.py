@@ -467,8 +467,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 #: convert's is over what it writes, one channel at --rate, and is most of it
 #: save_wave's: 6.5 at the file's rate, 5.5 taken up to 44.1 or 48 kHz, 6.9 a
 #: mono file and 8.3 a stereo one taken from 44.1 down to 16 kHz
-_MEMORY_FACTOR = {"report": 17, "loudness": 10, "normalize": 10, "enhance": 29,
-                  "compare": 41, "vad": 21, "pitch": 4, "align": 12, "convert": 7,
+_MEMORY_FACTOR = {"report": 15, "loudness": 10, "normalize": 10, "enhance": 29,
+                  "compare": 41, "vad": 5, "pitch": 4, "align": 12, "convert": 7,
                   "trim": 8}
 
 

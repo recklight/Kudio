@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
 """Voice activity detection."""
+import importlib
 import inspect
 import re
+import tracemalloc
 import warnings
 
 import numpy as np
@@ -466,3 +468,61 @@ def test_the_fixture_is_made_at_11025_hz():
     """Its second burst was a sample short of its slice there."""
     from conftest import make_speech
     assert len(make_speech(11025)) == 6 * 11025
+
+
+# -- the memory ------------------------------------------------------------------
+
+@pytest.mark.parametrize("band", [None, (0, 3000), (100, 4000)], ids=str)
+@pytest.mark.parametrize("size, hop", [(16, 1), (16, 7), (240, 80), (661, 221), (1440, 480)])
+def test_frames_measured_a_block_at_a_time_measure_the_same(monkeypatch, band, size, hop):
+    """To the bit, whatever number of them is left for the last block."""
+    from kudio.core import _framing
+    module = importlib.import_module("kudio.core.vad")       # kudio.core.vad is the function
+    y = np.random.default_rng(0).standard_normal(200 * hop + size)
+    y[50 * hop:90 * hop] = 0.0
+    y[90 * hop:120 * hop] = 0.03
+    keep = None if band is None else module._band_bins(size, 16000, *band)[0]
+    if keep is not None and np.count_nonzero(keep) < 2:
+        keep[:4] = True
+    seen = []
+
+    def measure(part):
+        seen.append(len(part))
+        return module._measured(part, keep)
+
+    for frames in (_framing.frame_view(y[:n * hop + size], size, hop) for n in range(180, 200)):
+        whole = module._measured(frames, keep)
+        for at_a_time in (1, 3, 10, 64, 1000):
+            seen.clear()
+            monkeypatch.setattr(_framing, "BLOCK", at_a_time * size)
+            assert np.array_equal(_framing.by_blocks(measure, frames), whole)
+            assert sum(seen) == len(frames) and min(seen) >= 3
+            assert max(seen) <= max(3, at_a_time) + 2
+
+
+def test_no_block_is_under_three_frames_where_there_are_as_many(monkeypatch):
+    from kudio.core import _framing
+    monkeypatch.setattr(_framing, "BLOCK", 1)
+    blocks = [_framing.by_blocks(lambda part: np.full(len(part), len(part)),
+                                 np.zeros((n, 16))).tolist() for n in range(1, 8)]
+    assert blocks == [[1], [2] * 2, [3] * 3, [4] * 4, [5] * 5, [3] * 6, [3] * 3 + [4] * 4]
+
+
+@pytest.mark.parametrize("call, sr, most", [
+    (kudio.vad, 16000, 40), (kudio.vad, 1, 90), (kudio.audio_report, 1, 90)],
+    ids=["vad", "vad at 1 Hz", "audio_report at 1 Hz"])
+def test_the_frames_are_not_all_spread_out_at_once(call, sr, most):
+    """In bytes for each sample of the clip, itself not counted. All of its frames, 480 samples
+    every 160, are 24 as float64, and at 1 Hz, 16 at every sample, 128; and it takes them three
+    times over. An hour of 48 kHz is 173 million samples."""
+    y = 0.1 * np.random.default_rng(0).standard_normal(1000000)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        call(y[:20000], sr)                         # what it imports is not counted
+        tracemalloc.start()
+        try:
+            call(y, sr)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+    assert peak < most * len(y), round(peak / len(y))

@@ -24,7 +24,7 @@ import numpy as np
 
 from kudio._numbers import count
 from kudio._samples import fits, one_channel
-from kudio.core._framing import frame_view as _frame
+from kudio.core._framing import by_blocks, frame_view as _frame
 from kudio.core._policy import sample_rate, warn
 from kudio.core.loudness import loudness
 from kudio.exceptions import FeatureError
@@ -563,15 +563,15 @@ def audio_report(y: np.ndarray, sr: int, *, clip_run: int = _CLIP_RUN) -> AudioR
     # of -30 dBFS on a take whose real floor is -57
     usable = np.isfinite(y)
     centred = y - (float(np.mean(y[usable])) if usable.any() else 0.0)
-    frame_rms = np.sqrt(np.mean(_frame(centred, size, max(1, int(round(_HOP * sr))))
-                                ** 2, axis=-1))
+    hop = max(1, int(round(_HOP * sr)))
+    frame_rms = by_blocks(lambda part: np.sqrt(np.mean(part ** 2, axis=-1)),
+                          _frame(centred, size, hop))
     with np.errstate(divide='ignore', invalid='ignore'):
         frame_db = 20.0 * np.log10(np.maximum(frame_rms, 0.0))
 
     finite = frame_db[np.isfinite(frame_db)]
     # exact zeros are found on the samples as they are: with the mean taken
     # out, a zeroed pause is a tiny constant rather than nothing
-    hop = max(1, int(round(_HOP * sr)))
     zero_frames = np.all(_frame(y, size, hop) == 0.0, axis=-1)
     digital_silence = float(np.mean(zero_frames)) if zero_frames.size else 0.0
     if finite.size:

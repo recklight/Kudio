@@ -40,7 +40,7 @@ import numpy as np
 
 from kudio._numbers import count, flag, real, within
 from kudio._samples import channels_last, fits, one_channel
-from kudio.core._framing import convolve_same, frame_view
+from kudio.core._framing import by_blocks, convolve_same, frame_view
 from kudio.core._policy import sample_rate, warn
 from kudio.exceptions import FeatureError
 
@@ -97,6 +97,21 @@ def _band_bins(size: int, sr: int, low: float, high: float
 
 def _zcr(frames: np.ndarray) -> np.ndarray:
     return np.mean(np.diff(np.signbit(frames), axis=-1), axis=-1)
+
+
+def _measured(frames: np.ndarray, keep: Optional[np.ndarray]) -> np.ndarray:
+    """The RMS, the flatness and the zero-crossing rate of each frame.
+
+    Each without its own mean: an offset is not level, and one that drifts is
+    taken out frame by frame. Left in, an offset of 0.03 set the floor at -30
+    dBFS, under which a voice at -27 stood 3 dB, and held the waveform off zero
+    so that no frame crossed it."""
+    means = frames.mean(axis=-1)
+    frames = frames - means[:, None]
+    rms = np.sqrt(np.mean(frames ** 2, axis=-1))
+    # what the subtraction leaves of a constant frame is rounding, not level
+    rms[rms <= 64 * np.finfo(np.float64).eps * np.abs(means)] = 0.0
+    return np.stack((rms, _flatness(frames, keep), _zcr(frames)))
 
 
 def _no_floor(where: str, db: np.ndarray, harmonic: np.ndarray, floor: float,
@@ -276,15 +291,7 @@ def _spans(y, sr, where: str, *, threshold_db, flatness_max, min_speech, min_sil
     n_frames = frames.shape[0]
     duration = len(y) / sr
 
-    # Each frame without its own mean: an offset is not level, and one that
-    # drifts is taken out frame by frame. Left in, an offset of 0.03 set the
-    # floor at -30 dBFS, under which a voice at -27 stood 3 dB, and held the
-    # waveform off zero so that no frame crossed it.
-    means = frames.mean(axis=-1)
-    frames = frames - means[:, None]
-    rms = np.sqrt(np.mean(frames ** 2, axis=-1))
-    # what the subtraction leaves of a constant frame is rounding, not level
-    rms[rms <= 64 * np.finfo(np.float64).eps * np.abs(means)] = 0.0
+    rms, flatness, zcr = by_blocks(lambda part: _measured(part, keep), frames)
     with np.errstate(divide='ignore'):
         db = 20.0 * np.log10(np.maximum(rms, 0.0))
     finite = db[np.isfinite(db)]
@@ -299,13 +306,13 @@ def _spans(y, sr, where: str, *, threshold_db, flatness_max, min_speech, min_sil
     active = (db > noise_floor + threshold_db) & (db > loudest - FLOOR_REL_DB)
 
     # what is loud *and* harmonic is the only thing trusted on its own
-    harmonic = _flatness(frames, keep) < flatness_max
+    harmonic = flatness < flatness_max
     core = active & harmonic
     # a hissy frame joins only if it is next to one of those. Zero-crossing
     # rate cannot tell an /s/ from a burst of white noise -- position can.
     reach = int(min(max(1, round(FRICATIVE_REACH / hop)), n_frames))
     near_core = convolve_same(core.astype(np.float64), np.ones(2 * reach + 1)) > 0
-    speech = core | (active & (_zcr(frames) > ZCR_MIN) & near_core)
+    speech = core | (active & (zcr > ZCR_MIN) & near_core)
 
     if not speech.any():
         _no_floor(where, db, harmonic, noise_floor, loudest, threshold_db)

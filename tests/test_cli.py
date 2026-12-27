@@ -839,7 +839,7 @@ def test_running_out_of_memory_says_what_the_file_takes(tmp_path, capsys, monkey
     assert capsys.readouterr().err == (
         f"kudio vad: out of memory (Unable to allocate 221. MiB for an array). {path} holds "
         f"10 s of 1 channel(s) at 16000 Hz, 0.6 MiB as 32-bit samples, and vad takes about "
-        f"21 times that at its peak, 13 MiB\n")
+        f"5 times that at its peak, 3.1 MiB\n")
 
 
 def _convert_estimate(argv):

@@ -730,12 +730,13 @@ def _multiband_gains(power: np.ndarray, noise: np.ndarray, bands: int,
 def _smooth_mask(mask: np.ndarray, freq_bins: int, time_frames: int) -> np.ndarray:
     """Separable box blur over (time, frequency). An unsmoothed mask warbles."""
     out = mask
+    # a box wider than all there is on both sides of a value adds nothing but zeros
     if time_frames > 1:
-        kernel = np.ones(time_frames) / time_frames
+        kernel = np.ones(min(time_frames, 2 * mask.shape[0] + 1)) / time_frames
         out = np.apply_along_axis(
             lambda col: convolve_same(col, kernel), 0, out)
     if freq_bins > 1:
-        kernel = np.ones(freq_bins) / freq_bins
+        kernel = np.ones(min(freq_bins, 2 * mask.shape[1] + 1)) / freq_bins
         out = np.apply_along_axis(
             lambda row: convolve_same(row, kernel), 1, out)
     return out

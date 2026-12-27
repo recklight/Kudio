@@ -926,3 +926,25 @@ def test_mmse_stsa_steps_down_where_wiener_takes_over_as_its_docstring_says():
         gamma = np.array([1.0 + xi])
         gains.append(float(_gain_mmse_stsa(np.array([xi]), gamma)[0]))
     assert gains[0] - gains[1] == pytest.approx(1 / (4 * 501.0), rel=0.01)
+
+
+@pytest.mark.parametrize("n_frames, n_bins", [(1, 1), (1, 257), (7, 5), (40, 33)])
+@pytest.mark.parametrize("wide", [1, 2, 3, 10, 80, 81, 82, 83, 5000])
+def test_a_mask_is_smoothed_no_wider_than_it_is(monkeypatch, n_frames, n_bins, wide):
+    """At 1 Hz the 500 Hz of the box are 256,000 bins, and a clip of 10 s took 9.8 s."""
+    from kudio.enhance import spectral
+    mask = (np.random.default_rng(0).random((n_frames, n_bins)) > 0.5).astype(np.float64)
+
+    def blurred(line):
+        box = np.ones(wide) / wide
+        if wide <= len(line):
+            return np.convolve(line, box, mode="same")
+        return np.convolve(line, box)[(wide - 1) // 2:][:len(line)]
+
+    want = np.apply_along_axis(blurred, 1, np.apply_along_axis(blurred, 0, mask))
+    kernels = []
+    real = spectral.convolve_same
+    monkeypatch.setattr(spectral, "convolve_same", lambda line, kernel: kernels.append(
+        (len(kernel), len(line))) or real(line, kernel))
+    assert np.array_equal(spectral._smooth_mask(mask, wide, wide), want)
+    assert all(kernel <= 2 * line + 1 for kernel, line in kernels)
