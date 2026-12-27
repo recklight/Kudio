@@ -82,10 +82,12 @@ def put(path: Union[str, PurePath], data: bytes, what: str = 'file') -> None:
     """*data* to *path*, with its folder made first. *what* the file is,
     ``'label file'``, is what a refusal to open it calls it.
 
-    It takes the place of the file there the way a wave file of
-    :func:`kudio.save_wave` does, once it is whole and on the disk: a name can
-    get there before what is in the file, and a machine that loses power in
-    between would come back with an empty one."""
+    It takes the place of the file there once it is whole, the way a wave file
+    of :func:`kudio.save_wave` does, and once it is on the disk, for which
+    neither that one nor a take of :class:`kudio.Recorder` waits: a name can get
+    there before what is in the file, and a machine that loses power in between
+    would come back with an empty one. A file this program has open stays the
+    one it is, and has the new content copied into it."""
     from kudio.core.io import _put_in_place
 
     def whole(name: str) -> None:
@@ -97,31 +99,10 @@ def put(path: Union[str, PurePath], data: bytes, what: str = 'file') -> None:
             except OSError as e:
                 # what has no disk to go to, a pipe say, or no such call.
                 # Windows says EBADF whatever the reason
-                if e.errno not in (errno.EINVAL, errno.EBADF):
+                if e.errno not in (errno.EINVAL, errno.EBADF, errno.ENOSYS, errno.ENOTSUP):
                     raise
 
     in_the_way(path, what)
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     with said(path, what, 'write'):
-        if _stays(path):
-            whole(str(path))
-        else:
-            _put_in_place(path, '', whole)
-
-
-def _stays(path: Union[str, PurePath]) -> bool:
-    """Whether the file *path* has to be written where it is: the one this
-    program prints to, which would go on printing into the one that was
-    replaced, one in a folder that takes no new ones, or 10:30.txt, which on
-    Windows is a stream of the file 10 and cannot be moved to."""
-    if os.name == 'nt' and ':' in os.path.basename(path):
-        return True
-    try:
-        there = os.stat(path)
-    except OSError:
-        return False
-    for fd in (1, 2):
-        with contextlib.suppress(OSError):
-            if os.path.samestat(os.fstat(fd), there):
-                return True
-    return not os.access(os.path.dirname(os.path.realpath(path)), os.W_OK)
+        _put_in_place(path, '', whole, keep_open=True)

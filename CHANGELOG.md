@@ -4,6 +4,82 @@ All notable changes to **Kudio** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.4.0] - 2026-12-28
+
+### Added
+
+- `kudio repeats FOLDER` finds the passages that are twice in the recordings of a
+  folder, sample for sample, and prints a line for each with the files and the places
+  (`find_repeats`). It exits 1 when it finds one. `--min-seconds` is the shortest to
+  tell, 0.5 as it comes.
+
+### Changed
+
+What gives something else than 5.3.0 did:
+
+- `kudio report` measures each channel of a file by itself. It measured the mean of
+  them, in which a channel that is silent or clipped does not show. So a file with two
+  channels or more that it passed can exit 1 now: mostly one with a silent side, or
+  with one side clipped. A file with two channels has a line for each. With more, the
+  channels with something to say have one and the others are counted. The first line of
+  such a file has its length, rate and number of channels, and no longer the peak and
+  the LUFS, so a script that takes them from there has to change. It all takes longer:
+  3.4 s instead of 0.5 for a minute of eight channels at 48 kHz.
+- `kudio report` also lists where a channel stops at one value for 50 ms or more, as
+  `find_gaps` finds it, ten places at the most. They leave the exit code alone. The
+  rest of what it prints for a file with one channel is the same.
+- `stoi` and `estoi` are nan at a rate under 268 Hz, with a warning that says why. Their
+  lowest band begins at 134 Hz, so there was nothing in what they compared, and they
+  gave a score all the same.
+- `reverb` differs in the last digits where the delay is so long that its eight echoes
+  come to more than 1,048,576 samples and to more than the clip. At 48 kHz that takes a
+  delay of more than 2.7 s.
+- `resample` does not take a clip more than 48 times up to more than 268,435,456
+  samples, 1.07 GB. With 16 in its header for 16000, a minute of sound would be 3.8 GB
+  at 16 kHz. Nor do `file_load`, `convert_folder`, `score_dataset`, `dnsmos` and the
+  rest that go through it. `Synthesizer` says so before it empties the folder it
+  writes to, where the header gives the length. A day at 8 kHz still goes to 48, and
+  sensor data at 100 Hz to 16000.
+- `resample` with `res_type='polyphase'` does not take two rates of which the larger, over
+  their greatest common divisor, is more than 1,000,000, such as 1000003 and 16000 Hz.
+  `stoi` and `estoi`, which have a filter of their own to 10 kHz, do not where that is more
+  than 100,000. The filters would take over 1.3 and 0.9 GB.
+- `rir` makes a response of 33,554,432 samples at the most, 11 minutes at 48 kHz.
+- `save_wave` keeps the group a file is shared with, where the new file had the group of
+  whoever wrote it. A file that nothing can take the place of has the new content copied
+  over it, where it was refused: one mounted by itself into a container, one in a folder
+  that takes no new files, and on Windows a name with a colon such as `10:30.wav`.
+
+What takes less memory or time:
+
+- `vad` and what is built on it take 13 bytes for each sample of a clip at 16 kHz
+  instead of 72, about 2 GB for an hour at 48 kHz instead of 12.
+- `find_repeats` reads a WAV, RF64, AIFF, AU or CAF whose header gives the length as 0
+  a piece at a time, as it reads a whole one. Half an hour at 48 kHz takes 239 MB
+  instead of 793.
+- `audio_report` counts the clipped samples of a badly clipped take at once: a minute at
+  48 kHz with 22 % of its samples clipped takes 0.32 s instead of 0.84.
+- `spectral_enhance` with `spectral_gate`, at a rate of a few hertz, smooths over the bins
+  there are and not over hundreds of thousands past them: 160,000 samples at 1 Hz take
+  0.05 s instead of 8.8.
+- `csii`, `reverb` and the channel of `Synthesizer` no longer take memory by the rate a
+  header gives, however short the clip.
+
+The times are from an Intel Core i5-13600K under Windows 11 with Python 3.13.9,
+numpy 2.5.5 and scipy 1.18.1, each the middle of five runs.
+
+### Fixed
+
+- A file kudio saves takes the place of the old one only when it is whole. A full disk,
+  or a program that was stopped, left half a file or an empty one where the old one had
+  been. That goes for `save_labels`, `save_manifest`, `write_config`, `save_rows`,
+  `Standardizer.save`, `Recorder.save`, `data2xlsx` and `kudio score --bib`; `save_wave`
+  did so already. A link stays a link, and the file keeps its permissions and its
+  group. It belongs to whoever saved it, unless that was root, and a hard link to the old
+  one keeps the old content. All but `Recorder.save` and `save_wave` also wait until the
+  new file is on the disk, so that a label file of a hundred lines takes 1.9 ms to save
+  instead of 0.5.
+
 ## [5.3.0] - 2026-12-27
 
 ### Added
@@ -652,7 +728,8 @@ later.
   index every recording function takes.
 - `kudio.cite()` gives the Zenodo concept DOI, 10.5281/zenodo.24219274.
 
-[Unreleased]: https://github.com/recklight/Kudio/compare/v5.3.0...HEAD
+[Unreleased]: https://github.com/recklight/Kudio/compare/v5.4.0...HEAD
+[5.4.0]: https://github.com/recklight/Kudio/releases/tag/v5.4.0
 [5.3.0]: https://github.com/recklight/Kudio/releases/tag/v5.3.0
 [5.2.0]: https://github.com/recklight/Kudio/releases/tag/v5.2.0
 [5.0.1]: https://github.com/recklight/Kudio/releases/tag/v5.0.1

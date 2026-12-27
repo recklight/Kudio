@@ -194,6 +194,10 @@ samples are past full scale, the highest at 1.3, and are clipped to it in out/ho
 [`save_wave`][kudio.core.io.save_wave] 會建立缺少的資料夾；新檔寫完整之後才取代舊檔；
 `d_sample=` 會先重新取樣。行程被強制結束、視窗被關或斷電時，檔案旁邊可能留下
 `.kudio-take.wav.3f2a9c01.tmp` 這種檔（這個名字會讓路徑太長時，名字會短一點），可以直接刪掉。
+標籤檔、清單、設定檔、評分表和 kudio 會存的其他檔，也都這樣取代。取代之後，檔案的
+擁有者是存檔的人（root 存的話不變），舊檔的硬連結還是舊的內容，單獨設在舊檔上的存取控制清單
+（ACL）不會留下。有的檔不能被換掉，例如單獨掛進容器裡的檔，或
+所在的資料夾不能放新檔，新的內容會直接抄進去。
 subtype 要配得上容器：FLAC 收 `PCM_16` 和 `PCM_24`，不收
 `FLOAT`；給了容器不收的，會被拒絕並列出它收哪些。沒給時是 `PCM_16`，容器裝不了 PCM 就用它自己的：
 `.ogg` 是 `VORBIS`，`.mp3` 是 `MPEG_LAYER_III`。每種整數 subtype 都由 kudio 自己削峰和四捨五入；libsndfile 自己的轉換是無條件
@@ -323,11 +327,11 @@ take.v2_2.wav
 
 | 函式 | 拒絕 | 照做 |
 |---|---|---|
-| [`file_load`][kudio.core.io.file_load] | 讀不了的檔案，寫明路徑和原因（`AudioIOError`）：不存在的檔案、空的路徑、資料夾、副檔名是 `.wav`、`.flac` 這類卻不是那種檔的檔案、剪斷的 CAF、解碼器讀不下去的 FLAC、最後一個音框後面多了太多東西的 MP3（[哪些](#files-cut-short-or-joined)）、沒裝 `compressed` 套件組或 ffmpeg 時的 m4a 這類檔案；要換取樣率時含 NaN 或 inf 的樣本，因為重新取樣會把它們擴散出去（`AudioIOError`）；取樣率是 0、NaN、`True` 或 16000.5（`ValueError`） | 比檔頭說的短的 WAV、RF64、AIFF、AU、FLAC 和 MP3 會讀到哪算到哪，並發出警告，例如 `take.wav: the header says 6.00 s and 3.00 s are there, 96022 bytes fewer`；檔頭把樣本長度寫成 0 的 WAV、RF64、AIFF、AU 和 CAF（錄音程式來不及回頭改檔頭就停了，會留下這種檔）會讀到檔尾，並發出警告說讀了多少；串流寫入程式會留下的長度（0x7FFFF000、0xFFFFFFFF 這些）不算問題。含 NaN 或 inf 的檔案以原取樣率照常載入，並發出警告算出個數 |
+| [`file_load`][kudio.core.io.file_load] | 讀不了的檔案，寫明路徑和原因（`AudioIOError`）：不存在的檔案、空的路徑、資料夾、副檔名是 `.wav`、`.flac` 這類卻不是那種檔的檔案、剪斷的 CAF、解碼器讀不下去的 FLAC、最後一個音框後面多了太多東西的 MP3（[哪些](#files-cut-short-or-joined)）、沒裝 `compressed` 套件組或 ffmpeg 時的 m4a 這類檔案；要換取樣率時含 NaN 或 inf 的樣本，因為重新取樣會把它們擴散出去，以及換了取樣率會變得太長的檔案，界線和 [`resample`][kudio.core.io.resample] 一樣（`AudioIOError`）；取樣率是 0、NaN、`True` 或 16000.5（`ValueError`） | 比檔頭說的短的 WAV、RF64、AIFF、AU、FLAC 和 MP3 會讀到哪算到哪，並發出警告，例如 `take.wav: the header says 6.00 s and 3.00 s are there, 96022 bytes fewer`；檔頭把樣本長度寫成 0 的 WAV、RF64、AIFF、AU 和 CAF（錄音程式來不及回頭改檔頭就停了，會留下這種檔）會讀到檔尾，並發出警告說讀了多少；串流寫入程式會留下的長度（0x7FFFF000、0xFFFFFFFF 這些）不算問題。含 NaN 或 inf 的檔案以原取樣率照常載入，並發出警告算出個數 |
 | [`audio_info`][kudio.core.io.audio_info] | 讀不了的檔案、空的路徑、資料夾（`AudioIOError`） | 剪斷的檔案照實際有的部分描述，警告和 `file_load` 一樣，`missing_seconds` 是少掉的部分 |
 | [`file_blocks`][kudio.core.blocks.file_blocks] | `file_load` 會拒絕的檔案，在讀第一塊時，或解碼器讀不下去的那一塊（`AudioIOError`）；不是有限數的時間、`seconds` 是 0 或負的、`margin` 或 `start` 是負的、`end` 不在 `start` 之後（`ValueError`） | 警告和 `file_load` 一樣；NaN 或 inf 照原樣給，並發出警告說第一個在哪裡；`start` 超過檔尾時一塊都沒有 |
-| [`save_wave`][kudio.core.io.save_wave] | NaN 或 inf 樣本、用 float32 寫的 subtype（例如 `PCM_16`、`PCM_24`、`FLOAT`；`PCM_32` 和 `DOUBLE` 用 float64 寫，收得下）裡超過 3.4e38 的樣本、容器不收的 subtype、檔頭存不了的取樣率、超過格式上限的聲道數（FLAC 最多 8 個，訊息會寫出上限）、256 個聲道以上或高於 200000 Hz 的 OGG Vorbis、任何容器裡的 DWVW subtype（RAW 也一樣，libsndfile 寫得出來卻讀不回來）、libsndfile 會寫錯的樣本、空的路徑、是資料夾或上一層是檔案的路徑（`notes` 是檔案時的 `notes/out.wav`）、libsndfile 寫錯的 ALAC 檔（響的雜訊會這樣）（`AudioIOError`）；int64 樣本、聲道在前、不是正整數的取樣率（`ValueError`） | 整數 subtype 裡超過滿刻度的樣本會被削峰，並發出警告算出個數 |
-| [`resample`][kudio.core.io.resample] | 要換取樣率時：NaN 或 inf，以及超過 3.4e38、float32（它計算用的型別）放不下的樣本（`ValueError`） | |
+| [`save_wave`][kudio.core.io.save_wave] | NaN 或 inf 樣本、用 float32 寫的 subtype（例如 `PCM_16`、`PCM_24`、`FLOAT`；`PCM_32` 和 `DOUBLE` 用 float64 寫，收得下）裡超過 3.4e38 的樣本、容器不收的 subtype、檔頭存不了的取樣率、超過格式上限的聲道數（FLAC 最多 8 個，訊息會寫出上限）、256 個聲道以上或高於 200000 Hz 的 OGG Vorbis、任何容器裡的 DWVW subtype（RAW 也一樣，libsndfile 寫得出來卻讀不回來）、libsndfile 會寫錯的樣本、空的路徑、是資料夾或上一層是檔案的路徑（`notes` 是檔案時的 `notes/out.wav`）、libsndfile 寫錯的 ALAC 檔（響的雜訊會這樣）（`AudioIOError`）；int64 樣本、聲道在前、不是正整數的取樣率、會讓片段變得太長的 `d_sample`，界線和 [`resample`][kudio.core.io.resample] 一樣（`ValueError`） | 整數 subtype 裡超過滿刻度的樣本會被削峰，並發出警告算出個數 |
+| [`resample`][kudio.core.io.resample] | 要換取樣率時：NaN 或 inf，以及超過 3.4e38、float32（它計算用的型別）放不下的樣本；會變成 48 倍以上、又超過 268,435,456 個樣本（1.07 GB）的片段，檔頭把 16000 寫成 16 的一分鐘錄音就會這樣；`res_type='polyphase'` 時，較大的取樣率除以兩者的最大公因數後超過 1,000,000，例如 1000003 和 16000 Hz（`ValueError`） | |
 | [`convert_folder`][kudio.core.io.convert_folder] | `peak=` 和 `lufs=` 一起給、`dst` 和 `src` 是同一個資料夾（經連結通到也算）、`dst` 是檔案、上一層是檔案或是空的路徑（`ValueError`）；來源不存在、裡面沒有 `.wav` 檔，或給了空的路徑（`AudioIOError`） | 失敗的檔案連同原因放進 `failed`，結果為假；`lufs=` 之下短於 0.4 s 的檔案就是這樣。只有一個大聲暫態的小聲檔案會被推過滿刻度，發出警告，寫出時被削峰 |
 | [`check_input`][kudio.core.io.check_input] | | 用不了的項目放在傳回的第二個清單 |
 | [`load_waves`][kudio.core.io.load_waves]、[`copy_waves`][kudio.core.io.copy_waves] | 什麼都沒找到的輸入：不存在的路徑，`load_waves(): wave 'raw/' does not exist`，或裡面沒有音訊檔（`AudioIOError`）；這時 `copy_waves` 不建資料夾 | 清單裡不存在的路徑略過並記 log |

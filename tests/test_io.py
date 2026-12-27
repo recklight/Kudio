@@ -765,6 +765,9 @@ def test_a_file_whose_header_has_another_rate_is_named(tmp_path):
         file_load(path, sr=16000)
     result = kudio.convert_folder(str(tmp_path), tmp_path / "out", sr=16000)
     assert not result.written and len(result.failed) == 1
+    with pytest.raises(ValueError, match=rf"^save_wave\(\): {TOO_MANY}$"):
+        save_wave(tmp_path / "b.wav", np.zeros(17000), 1, d_sample=16000)
+    assert not (tmp_path / "b.wav").exists()
 
 
 def test_rates_that_share_nothing_take_no_polyphase_filter(monkeypatch):

@@ -214,13 +214,19 @@ was copied: a file under two names, a take pasted into another, a recorder that
 wrote a buffer again. [`find_repeats`][kudio.core.repeats.find_repeats] takes a list
 of arrays, or of paths, and `first` and `second` are the numbers of the clips in
 it, from 0. `kudio.find_repeats(sorted(Path("takes").glob("*.wav")))` goes through a
-folder.
+folder, and so does [`kudio repeats takes`](../cli.md#repeats) in a shell.
 
 A copy with other samples is not found: one that was resampled, made louder or
 quieter, or stored as MP3. Nor is a passage repeated in one channel only, since the
 channels are averaged first. What comes round sooner than `min_seconds` in the same
-clip is left out, as silence, a hum and a test tone do; a short buffer written over
-and over goes with them unless `min_seconds` is less than its length.
+clip is left out, as silence, a hum and a test tone do, even where another file holds
+the same tone; a short buffer written over and over goes with them unless `min_seconds`
+is less than its length.
+
+A WAV converted to FLAC holds the same samples, and is found. It is another matter
+where the same floats were saved twice, once as a WAV and once as a FLAC of 16 bits:
+soundfile rounds the two differently, so that half the samples are one step apart, and
+nothing is found. `save_wave` rounds both alike.
 
 WAV, AIFF and FLAC files are read a piece at a time, and the memory it takes grows
 with `min_seconds`. In a long file at 48 kHz it is 116 MB for the default 0.5 s,
@@ -365,9 +371,10 @@ later spectrogram ([How the metrics are checked](../validation.md#dnsmos)).
 
 ## From the command line
 
-`kudio report take.wav` exits 1 when it finds a problem, `kudio loudness
-take.wav --target -23` when the file misses the target; `kudio score` gives a
-test set's mean SRMR, WADA-SNR or DNSMOS ([Command line](../cli.md#score)).
+`kudio report take.wav` measures each channel, lists its gaps and exits 1 when it
+finds a problem, `kudio repeats takes` when a passage is in the folder twice, `kudio
+loudness take.wav --target -23` when the file misses the target; `kudio score` gives a
+test set's mean SRMR, WADA-SNR or DNSMOS ([Command line](../cli.md#inspecting-a-recording)).
 
 ## Limits and errors
 

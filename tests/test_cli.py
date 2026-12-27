@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 import io
+import os
 import pathlib
 import re
 import sys
@@ -269,6 +270,86 @@ def test_what_is_wrong_with_a_file_is_said_once_however_often_it_is_read(
     assert len(warned) == 1 and said in warned[0]
 
 
+def _in_a_shell(*argv, **kwargs):
+    """``python -m kudio.cli``, where the command is the module that runs. A warning that is
+    given twice from the same line is shown once when main() is called, and twice there."""
+    import subprocess
+    root = str(pathlib.Path(__file__).resolve().parents[1])
+    env = dict(os.environ, PYTHONUTF8="1", PYTHONPATH=os.pathsep.join(
+        [root] + [p for p in [os.environ.get("PYTHONPATH")] if p]))
+    return subprocess.run([sys.executable, "-m", "kudio.cli", *map(str, argv)], env=env,
+                          capture_output=True, timeout=120, **kwargs)
+
+
+@pytest.mark.parametrize("channels", [1, 2])
+def test_a_file_cut_short_is_said_once_in_a_shell(tmp_path, channels):
+    import soundfile as sf
+    path = tmp_path / "take.wav"
+    sf.write(str(path), np.stack([_take()] * channels, axis=1), 16000)
+    path.write_bytes(path.read_bytes()[:48044])
+    ran = _in_a_shell("report", path)
+    assert ran.returncode == 0
+    assert ran.stderr.count(b"warning: ") == ran.stderr.count(b"the header says") == 1
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="there is no /dev/stdin")
+@pytest.mark.parametrize("channels", [1, 2, 3])
+def test_a_recording_is_reported_from_a_pipe(tmp_path, channels):
+    """cat take.wav | kudio report /dev/stdin. What was read of a pipe is gone."""
+    import soundfile as sf
+    path = tmp_path / "take.wav"
+    y = np.stack([_take(seed=k) for k in range(channels)], axis=1)
+    y[:, -1] = np.clip(4 * y[:, -1], -1, 1)
+    sf.write(str(path), y, 16000)
+    want, ran = _in_a_shell("report", path), _in_a_shell("report", "/dev/stdin",
+                                                         input=path.read_bytes())
+    assert (ran.returncode, ran.stdout, ran.stderr) == (1, want.stdout, b"")
+    assert b"samples clipped" in ran.stdout
+
+
+@pytest.mark.parametrize("channels", [1, 2, 3])
+def test_what_can_be_read_only_once_is_read_only_once(tmp_path, capsys, monkeypatch, channels):
+    import kudio
+    y = np.stack([_take(seed=k) for k in range(channels)], axis=1)
+    y[8000:9600, -1] = 0.0
+    want = _reported(tmp_path, capsys, y)
+    read = []
+    load = kudio.file_load
+    monkeypatch.setattr(kudio, "file_load",
+                        lambda path, **kwargs: read.append(path) or load(path, **kwargs))
+    monkeypatch.setattr("os.path.isfile", lambda path: False)       # a pipe is none
+    monkeypatch.setattr(kudio, "audio_info", None)
+    monkeypatch.setattr(kudio, "file_blocks", None)
+    assert _reported(tmp_path, capsys, y) == want and len(read) == 1
+
+
+def test_the_length_in_the_report_is_of_what_was_read(tmp_path, capsys):
+    """A FLAC says how long it is in its header, and that is 6 s of the 3 here."""
+    import soundfile as sf
+    path = tmp_path / "take.flac"
+    sf.write(str(path), np.stack([_take(), _take(seed=1)], axis=1), 16000)
+    data = bytearray(path.read_bytes())
+    word = int.from_bytes(data[18:26], "big")                 # the lower 36 bits of it
+    assert word % 2 ** 36 == 48000
+    data[18:26] = (word + 48000).to_bytes(8, "big")
+    path.write_bytes(data)
+    assert main(["report", str(path)]) == 0
+    out, err = capsys.readouterr()
+    assert out.startswith("3.00s @ 16000 Hz · 2 channels\n")
+    assert "3.00 s could be read of the 6.00 s" in err
+
+
+@pytest.mark.parametrize("channels", [1, 2])
+def test_a_sample_too_large_for_the_gaps_is_still_reported(tmp_path, capsys, channels):
+    y = np.stack([_take()] * channels, axis=1)
+    y[8000:9600] = 0.0
+    y[20000, 0] = 1e20
+    code, lines = _reported(tmp_path, capsys, y)
+    assert code == 1 and lines[channels - 1].split(" · ")[int(channels == 1)] == (
+        "channel 1: peak 400.0 dBFS" if channels == 2 else "peak 400.0 dBFS")
+    assert sum("gap 0.500-0.600 s" in line for line in lines) == channels - 1
+
+
 def test_the_report_holds_no_more_than_it_says(tmp_path, capsys, monkeypatch):
     """Sixteen channels of 30 s: a few are held, and one at a time is measured."""
     import tracemalloc
@@ -332,7 +413,8 @@ def test_the_repeats_of_a_folder(tmp_path, capsys):
         "day 2/d.WAV 1.875-2.875 s is day 2/d.WAV 0.100-1.100 s"]
     assert main(["repeats", str(folder), "--min-seconds", "1.5"]) == 0
     assert capsys.readouterr().out == (
-        "no passage of 1.5 s or longer is there twice in 4 file(s)\n")
+        "no passage of 1.5 s or longer was found twice in 4 file(s)\n"
+        "(Silence, a steady tone and a copy at another rate or level are not listed.)\n")
     # the same take under two names, as WAV and as FLAC, in the order of the names
     y, _ = sf.read(str(folder / "a.wav"))
     sf.write(str(folder / "B again.flac"), y, 16000)
@@ -356,6 +438,18 @@ def test_repeats_says_what_is_wrong_with_the_folder(tmp_path, capsys):
     assert main(["repeats", str(folder)]) == 2
     out, err = capsys.readouterr()
     assert out == "" and "c.wav" in err.splitlines()[-1]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="names are Unicode elsewhere")
+def test_a_name_that_is_not_utf_8_is_told_by_repeats(tmp_path):
+    import soundfile as sf
+    sf.write(str(tmp_path / "a.wav"), _take(), 16000)
+    os.rename(tmp_path / "a.wav", os.fsencode(tmp_path) + b"/caf\xe9.wav")
+    ran = _in_a_shell("repeats", tmp_path)
+    assert ran.returncode == 2 and ran.stdout == b""
+    said = ran.stderr.splitlines()[-1]
+    assert said.startswith(b"kudio repeats: Could not read audio file: ")
+    assert b"/caf\\udce9.wav (" in said
 
 
 def test_loudness_command(tmp_path, capsys):
@@ -1488,7 +1582,7 @@ def test_loudness_tells_quiet_from_silent(tmp_path, capsys):
 #: option left out; a file or folder that has to be given, by the call it goes to
 EMPTY_ARGUMENTS = [
     (["info", ""], "kudio info: Could not read audio header: '' (the path is empty)"),
-    (["report", ""], "kudio report: Could not read audio header: '' (the path is empty)"),
+    (["report", ""], "kudio report: Could not load audio file: '' (the path is empty)"),
     (["repeats", ""], "kudio repeats: folder '' (the path is empty)"),
     (["loudness", ""], "kudio loudness: Could not load audio file: '' (the path is empty)"),
     (["normalize", "", "o.wav", "--peak", "0.9"],

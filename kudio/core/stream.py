@@ -405,7 +405,7 @@ class Recorder:
                     wf.setframerate(rate)
                     wf.writeframes(data.astype(np.int16).tobytes())
 
-            _put_in_place(file_dir, 'WAV', write)
+            _put_in_place(file_dir, 'WAV', write, keep_open=True)
             log.info("Recorder: saved -> %s", file_dir)
             return True
         except MemoryError:

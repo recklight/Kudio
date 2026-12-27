@@ -236,7 +236,7 @@ kudio channel in.wav out.wav --loss 0.05 --burst 6 --conceal hold --seed 0
 |---|---|---|
 | 這裡收音訊的函式，[`dropouts`][kudio.effects.channel.dropouts] 除外 | `(frames, channels)` 陣列、NaN 或 inf（[`FeatureError`][kudio.exceptions.FeatureError]） | |
 | [`apply_rir`][kudio.core.room.apply_rir]、[`telephone`][kudio.effects.channel.telephone]、[`apply_channel`][kudio.effects.channel.apply_channel]、[`dropouts`][kudio.effects.channel.dropouts] | 超過 3.4e38、float32（它們計算或傳回的型別）放不下的樣本（`FeatureError`） | |
-| [`rir`][kudio.core.room.rir] | 不大於 0 的 `rt60`；`drr_db` 低於殘響尾巴本身在 2.5 ms 視窗內的能量（`FeatureError`） | 尾巴有樣本和直達聲一樣大、讓 `rt60` 在它周圍量 DRR 的房間，會發出警告，寫明 `rt60` 會量到多少 |
+| [`rir`][kudio.core.room.rir] | 不大於 0 的 `rt60`；`drr_db` 低於殘響尾巴本身在 2.5 ms 視窗內的能量；超過 33,554,432 個樣本的脈衝響應，48 kHz 是 11 分鐘（`FeatureError`） | 尾巴有樣本和直達聲一樣大、讓 `rt60` 在它周圍量 DRR 的房間，會發出警告，寫明 `rt60` 會量到多少 |
 | [`apply_rir`][kudio.core.room.apply_rir] | 全是零的脈衝響應（`FeatureError`） | |
 | [`rt60`][kudio.core.room.rt60] | 全是零的響應；大到平方和 float64 放不下的響應；不在 0 到 Nyquist 之間的 `band`（`FeatureError`） | 太短而量不出時間的響應，T20、T30、EDT 和擬合度都是 nan；還在響就被截掉的響應（`tail_db` 不到 45 dB、擬合是直的）會警告，`reliable()` 傳回 False；整段沉進底噪的響應 `tail_db` 一樣低，擬合度不到 0.9，`reliable()` 傳回 False，但不警告；先看 [`reliable()`][kudio.core.room.Reverberation.reliable] 再看數字 |
 | [`schroeder_curve`][kudio.core.room.schroeder_curve] | 大到平方和 float64 放不下的響應（`FeatureError`） | |

@@ -14,6 +14,7 @@ python -m kudio.cli info take.wav   # when the kudio script is not on PATH
 |---|---|---|---|
 | Inspecting a recording | [`info`](#info) | What is this file? | [`audio_info`][kudio.core.io.audio_info] |
 | | [`report`](#report) | Is it technically sound? | [`audio_report`][kudio.core.report.audio_report] |
+| | [`repeats`](#repeats) | Is anything in a folder twice? | [`find_repeats`][kudio.core.repeats.find_repeats] |
 | | [`loudness`](#loudness) | How loud is it, and where did the level move? | [`loudness`][kudio.core.loudness.loudness], [`loudness_over_time`][kudio.core.loudness.loudness_over_time], [`true_peak`][kudio.core.loudness.true_peak] |
 | | [`vad`](#vad) | Where is the speech? | [`vad`][kudio.core.vad.vad] |
 | | [`pitch`](#pitch) | What pitch is the voice on? | [`f0`][kudio.core.pitch.f0] |
@@ -32,7 +33,8 @@ python -m kudio.cli info take.wav   # when the kudio script is not on PATH
 ## What every command has in common
 
 - Audio is read at the file's own rate, and as mono by most commands; `info`
-  reports the channels as they are, and `loudness` and `normalize` keep them.
+  reports the channels as they are, `report` measures each by itself, and
+  `loudness` and `normalize` keep them.
 - A single input can be anything libsndfile reads, and with the `compressed`
   extra [m4a, aac and webm](guide/audio-files.md#formats-soundfile-does-not-read).
   The folder modes and `synth` collect `.wav` files in every subfolder, but
@@ -65,7 +67,8 @@ python -m kudio.cli info take.wav   # when the kudio script is not on PATH
 
 Every output on this page is what the command printed on these synthetic files.
 `take.wav` is ten seconds at 16 kHz, four voiced phrases with the third 12 dB
-quieter; `hot.wav` is it five times louder and clipped, `excerpt.wav` four
+quieter; `hot.wav` is it five times louder and clipped, `pair.wav` the two as
+the channels of one file, with 0.2 s missing from the first, `excerpt.wav` four
 seconds of it, `silence.wav` three seconds of zeros, `noisy.wav` it under white
 noise at 5 dB SNR, and `processed.wav` that denoised and 128 samples late.
 `raw/` holds three 44.1 kHz stereo takes, `corpus/` three talkers and two
@@ -108,6 +111,9 @@ noises, `testset/` 24 sentences of 12 talkers, clean and noisy.
     kudio.save_wave("hot.wav", np.clip(5 * y, -1, 1), sr)       # recorded too hot
     kudio.save_wave("excerpt.wav", y[int(4.2 * sr):int(8.2 * sr)], sr)
     kudio.save_wave("silence.wav", np.zeros(3 * sr, np.float32), sr)
+    pair = np.stack([y, np.clip(5 * y, -1, 1)], axis=1)         # one channel too hot,
+    pair[int(5.5 * sr):int(5.7 * sr), 0] = 0                    # the other with a gap
+    kudio.save_wave("pair.wav", pair, sr)
 
     hiss = np.random.default_rng(1).standard_normal(y.size).astype(np.float32)
     noisy = kudio.add_noise_snr(y, hiss, snr_db=5, seed=0)
@@ -168,6 +174,7 @@ described as what is there, with a warning.
 
 ```bash
 kudio report hot.wav
+kudio report pair.wav
 ```
 
 ```text
@@ -176,10 +183,45 @@ kudio report hot.wav
 · 3390 samples clipped (2.12% of the clip) — the recording was already too hot; no processing gets that back
 
 (This is a technical check. A perceptual score with no reference needs a trained model — see kudio.dnsmos.)
+10.00s @ 16000 Hz · 2 channels
+channel 1: peak -10.7 dBFS · -23.1 LUFS · SNR~34 dB · bandwidth 8000 Hz
+  gap 5.500-5.700 s, held at 0
+channel 2: peak 0.0 dBFS · -9.7 LUFS · SNR~33 dB · bandwidth 8000 Hz
+  · 3390 samples clipped (2.12% of the clip) — the recording was already too hot; no processing gets that back
+
+(This is a technical check. A perceptual score with no reference needs a trained model — see kudio.dnsmos.)
 ```
 
 The [`audio_report`][kudio.core.report.audio_report] summary and its findings;
-it exits 1 when there are any. The file is read as mono.
+it exits 1 when there are any. Each channel is measured by itself, because the mean
+of two hides one that is clipped or silent. A file with two channels has a line for
+each; with more, only the channels with something to say have one, and the last line
+counts the others.
+
+Under a channel are the stretches of 50 ms or more where it stops at one value, as
+[`find_gaps`][kudio.core.inspection.find_gaps] lists them, ten at the most. They
+leave the exit code alone, since a noise gate or a muted microphone makes them too.
+
+### repeats
+
+```bash
+kudio repeats .
+```
+
+```text
+take.wav 4.200-8.200 s is excerpt.wav 0.000-4.000 s
+```
+
+A line for each passage that is there twice, sample for sample
+([`find_repeats`][kudio.core.repeats.find_repeats]): the same file under two names,
+a take pasted into another, a buffer the recorder wrote again. It looks through the
+folder and those in it for every format soundfile reads, files whose names start with
+a dot left out, and exits 1 when it finds a passage. `--min-seconds` is the shortest to
+tell, 0.5 as it comes. One file that cannot be read ends the command with exit 2.
+
+Where it finds none it says so, and what it does not list: silence, a steady tone, and
+a copy at another rate or level. [The same passage
+twice](guide/inspection.md#the-same-passage-twice) has the rest of what it cannot find.
 
 ### loudness
 
@@ -471,8 +513,8 @@ kudio score testset/enhanced --reference testset/clean --baseline testset/noisy 
 | STOI | higher | 0.720 [0.694, 0.740] | 0.732 [0.700, 0.758] | +0.012 [+0.005, +0.022] | 0.0181 | 0.0181 | 24 | 0 |
 | SI-SDR (dB) | higher | 5.00 [4.99, 5.01] | 12.00 [11.90, 12.10] | +7.00 [+6.90, +7.10] | 0.0005 | 0.00098 | 24 | 0 |
 
-Signature for the means and the baselines: kudio:5.3.0|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|n:24|ci:kind=bootstrap_ci,method=bca,confidence=0.95,n_resamples=10000,seed=0,groups=12
-Signature for the differences: kudio:5.3.0|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|n:24|ci:kind=paired_ci,method=bca,confidence=0.95,n_resamples=10000,seed=0,groups=12
+Signature for the means and the baselines: kudio:5.4.0|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|n:24|ci:kind=bootstrap_ci,method=bca,confidence=0.95,n_resamples=10000,seed=0,groups=12
+Signature for the differences: kudio:5.4.0|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|n:24|ci:kind=paired_ci,method=bca,confidence=0.95,n_resamples=10000,seed=0,groups=12
 References: kudio, taal2011stoi, leroux2019sdr, luo2019convtasnet
 wrote 24 row(s) to scores.csv
 ```
@@ -502,7 +544,8 @@ channels; the index is what `device=` takes ([Recording and live views](guide/li
 
 | Command | Exits 1 when |
 |---|---|
-| `report` | it has any finding |
+| `report` | any channel has a finding; a gap is none |
+| `repeats` | a passage is there twice |
 | `loudness --target` | the loudness is more than 1 LU off, or the file never rises above the -70 LUFS gate |
 | `vad` | no speech is found |
 | `pitch` | no frame is voiced |

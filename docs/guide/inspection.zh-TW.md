@@ -192,11 +192,15 @@ for repeat in kudio.find_repeats([again], sr):
 的，就是複製來的：同一個檔有兩個名字、一段被貼進另一段、錄音機把緩衝區又寫了一次。
 [`find_repeats`][kudio.core.repeats.find_repeats] 收一串陣列或一串路徑，`first` 和 `second` 是
 在清單裡的編號，從 0 算起。`kudio.find_repeats(sorted(Path("takes").glob("*.wav")))` 就是查
-整個資料夾。
+整個資料夾，在 shell 裡是 [`kudio repeats takes`](../cli.md#repeats)。
 
 樣本變了的複製找不到：重新取樣過的、調過音量的、存成 MP3 的。只有一個聲道重複的也找不到，因為
-會先把各聲道平均。在同一段裡隔不到 `min_seconds` 就再出現的不列，靜音、嗡聲和測試音都是這樣；
-很短的緩衝區一直重寫也會跟著被略過，除非 `min_seconds` 設得比它短。
+會先把各聲道平均。在同一段裡隔不到 `min_seconds` 就再出現的不列，靜音、嗡聲和測試音都是這樣，
+另一個檔裡有一樣的測試音也不列；很短的緩衝區一直重寫也會跟著被略過，除非 `min_seconds` 設得比它短。
+
+從 WAV 轉成的 FLAC 樣本相同，找得到。同一段浮點數存了兩次，一次存 WAV、一次存 FLAC，就不一定：
+soundfile 存成 16 位元時，兩種格式的取整方式不一樣，有一半的樣本會差一階，所以找不到。
+`save_wave` 兩種都用同一個方式取整。
 
 WAV、AIFF 和 FLAC 一次讀一小段，用掉的記憶體跟著 `min_seconds` 走：48 kHz 的長檔，預設的 0.5 s
 是 116 MB，10 s 是 239 MB，30 s 是 661 MB，最長的 43.69 s 是 940 MB。MP3 和 Ogg 會整支解碼。
@@ -330,9 +334,10 @@ print(score.summary())
 
 ## 從命令列 {#from-the-command-line}
 
-`kudio report take.wav` 找到問題時結束碼是 1，`kudio loudness take.wav --target -23` 在沒達到
-目標時是 1；`kudio score` 給出整個測試集的平均 SRMR、WADA-SNR 或 DNSMOS
-（[命令列](../cli.md#score)）。
+`kudio report take.wav` 每個聲道各量一次，列出空白，找到問題時結束碼是 1；`kudio repeats takes` 在
+資料夾裡有一段出現兩次時是 1，`kudio loudness take.wav --target -23` 在沒達到目標時是 1；
+`kudio score` 給出整個測試集的平均 SRMR、WADA-SNR 或 DNSMOS
+（[命令列](../cli.md#inspecting-a-recording)）。
 
 ## 邊界與錯誤 {#limits-and-errors}
 

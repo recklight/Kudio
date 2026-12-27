@@ -165,7 +165,7 @@ low-pass, 2 kHz     18.24   18.17   10.31    0.02    0.93   24.95
   整個輸出上，所以不是降噪文獻裡把雜訊排除在外的語音失真指數。[^sdi]
 - `stoi`、`estoi`：短時客觀可懂度[^stoi] 和它的延伸版，是相關係數的平均，介於 -1 和 1 之間，
   語音什麼都沒留下時會略低於 0；音量、極性和一毫秒的延遲幾乎不影響。剩不到大約 0.4 s 的語音時
-  給 nan 並發出警告。
+  給 nan 並發出警告；取樣率不到 268 Hz 也一樣，因為它們最低的頻帶從 134 Hz 開始。
 - `sdr`：BSS Eval 的 SDR，[^bss] 原諒從參考到輸出的最佳 512 階因果濾波器；只能和同樣算法的 SDR
   比。
 
@@ -341,7 +341,7 @@ SAR       22.93   22.76
 | `llr`、`itakura_saito`、`cepstral_distance`、`wss`、`fw_segmental_snr`、`composite` | NaN 或 inf、兩個聲道、8 或 16 kHz 以外的取樣率 | 短於 37.5 ms、靜音的參考；大到無法平方的一對，`fw_segmental_snr` 則照滿刻度時一樣評分 |
 | `ncm`、`csii` | NaN 或 inf、兩個聲道、`ncm` 或 `csii` 不收的取樣率 | 空的或太短的一對、靜音的參考；`csii` 還有大到無法平方的一邊，`ncm` 則照滿刻度時一樣評分 |
 | `siib`、`siib_gauss` | NaN 或 inf、兩個聲道、低於 4000 Hz 或不是整數的取樣率 | 語音不到 436 個音框、靜音或常數的參考 |
-| `stoi`、`estoi`、`sdr` | 兩個聲道 | 空的一對、靜音的一邊、語音太少（STOI）、大到無法平方的一對 |
+| `stoi`、`estoi`、`sdr` | 兩個聲道；STOI 還有超過 100 kHz、又和 10 kHz 公因數太小的取樣率，例如 100003 Hz | 空的一對、靜音的一邊、大到無法平方的一對；STOI 還有語音太少和不到 268 Hz 的取樣率 |
 | [`wer`、`cer`、`eer`、F0 指標](task-metrics.md) | 配不起來的兩邊、錯誤的標籤或數值 | 沒有東西可評 |
 
 數位靜音的輸出照樣評分，不會被拒絕，因為輸出斷掉是分數應該反映的缺陷。規則怎麼測試，見
@@ -422,8 +422,8 @@ print(kudio.parse_signature(text)["lsd"])
 
 ```text
 kudio.csii high higher (0.0, 1.0) validation.md#ncm-and-csii
-kudio:5.3.0|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|lsd:n_fft=512,hop_length=256,scale=ln,match_gain=yes,eps=1e-08
-kudio:5.3.0|eer:method=linear|min_dcf:p_target=0.01,c_miss=1.0,c_fa=1.0|n:4874
+kudio:5.4.0|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|lsd:n_fft=512,hop_length=256,scale=ln,match_gain=yes,eps=1e-08
+kudio:5.4.0|eer:method=linear|min_dcf:p_target=0.01,c_miss=1.0,c_fa=1.0|n:4874
 {'n_fft': '512', 'hop_length': '256', 'scale': 'ln', 'match_gain': 'yes', 'eps': '1e-08'}
 ```
 

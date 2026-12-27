@@ -15,6 +15,7 @@ import secrets
 import shutil
 import stat
 import struct
+import tempfile
 import time
 from dataclasses import dataclass
 from functools import lru_cache
@@ -903,8 +904,9 @@ def _open_for_parts(path: Path) -> Optional[sf.SoundFile]:
         samples = _samples(path)
         head = samples and samples.head
         fh = sf.SoundFile(_Headed(path, head, samples.skip) if head else str(path))
-    # TypeError: a .raw file, it has no header
-    except (sf.LibsndfileError, TypeError, OSError):
+    # TypeError: a .raw file, it has no header. UnicodeEncodeError: a name that is not UTF-8,
+    # as Linux has them
+    except (sf.LibsndfileError, TypeError, OSError, UnicodeEncodeError):
         return None
     # a file with no length in its header says 0 frames or more than there can be
     if (_exact(fh) and fh.format != 'RAW' and fh.seekable() and 0 < fh.frames < 2 ** 62
@@ -1598,8 +1600,8 @@ def file_load(wav_dir: PathLike, sr: Optional[int] = None, mono: bool = True
     :raises ValueError: for an *sr* that is not a positive whole rate. That is
         a mistake in the call, so it is not dressed up as a bad file.
     :raises AudioIOError: when there is no such file, it is a folder or empty,
-        it cannot be read, or it holds NaN or inf and would have to be
-        resampled.
+        it cannot be read, or it would have to be resampled and holds NaN or
+        inf or would become as long as :func:`resample` refuses to make it.
 
     >>> tone = 0.5 * np.sin(2 * np.pi * 440 * np.arange(16000) / 16000)
     >>> kudio.save_wave("take.wav", tone, 16000)
@@ -1699,8 +1701,8 @@ def resample(y: np.ndarray, orig_sr: float, target_sr: float,
         integers, an array that is channels first, samples that are not finite,
         or a *res_type* there is not; for a clip that would become more than 48
         times as long and more than 268,435,456 samples, 1.07 GB; and for
-        ``'polyphase'`` between two rates that share so little, as 1000003 and
-        16000 Hz do, that its filter would take more than that.
+        ``'polyphase'`` where the larger rate over the greatest common divisor
+        of the two is more than 1,000,000, as with 1000003 and 16000 Hz.
     """
     orig_sr = _check_rate(orig_sr, 'orig_sr', whole=False, where='resample')
     target_sr = _check_rate(target_sr, 'target_sr', whole=False, where='resample')
@@ -2324,7 +2326,49 @@ def _temporary_beside(target: str) -> str:
     raise AssertionError('unreachable')
 
 
-def _put_in_place(path: PathLike, container: str, write: Callable[[str], Any]) -> None:
+def _open_here(there: os.stat_result) -> bool:
+    """Whether this program has the file *there* open, or prints to it. What it
+    reads or prints from then on would be in the one that was replaced."""
+    opened = {1, 2}
+    with contextlib.suppress(OSError):              # Windows has no such folder
+        opened.update(int(name) for name in os.listdir('/dev/fd') if name.isdigit())
+    for number in opened:
+        with contextlib.suppress(OSError):          # closed by now, as that of listdir is
+            if os.path.samestat(os.fstat(number), there):
+                return True
+    return False
+
+
+def _begun(temporary: str, there: Optional[os.stat_result]) -> bool:
+    """Make *temporary*, still empty, for what is to take the place of the file
+    *there*, so that nobody can read in it what that one is closed to. False
+    when that file is in a folder that takes no new one."""
+    mode = 0o666 if there is None else stat.S_IMODE(there.st_mode) | 0o600
+    try:
+        os.close(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode))
+    except OSError as e:
+        if there is None or e.errno not in (errno.EACCES, errno.EPERM, errno.EROFS):
+            raise
+        return False
+    return True
+
+
+def _put_over(target: str, write: Callable[[str], Any]) -> None:
+    """Have *write* make *target* where it is, because nothing can take its
+    place. It is made in the system's temporary folder and copied over the file
+    there, which so stays as it was when libsndfile gives up. Where that folder
+    takes nothing either, it is written straight to *target*."""
+    if os.path.exists(target):
+        with contextlib.suppress(OSError), tempfile.TemporaryDirectory() as folder:
+            made = os.path.join(folder, 'made')
+            write(made)
+            if _overwrite(made, target):
+                return
+    write(target)
+
+
+def _put_in_place(path: PathLike, container: str, write: Callable[[str], Any],
+                  keep_open: bool = False) -> None:
     """Have *write* make *path*: in a temporary file beside it, which takes its
     place when it is whole.
 
@@ -2335,7 +2379,11 @@ def _put_in_place(path: PathLike, container: str, write: Callable[[str], Any]) -
     Windows does not let a file be replaced while another program has it open.
     The finished one is then copied over it, if it opens for writing; a disk
     that fails in the middle of that does damage the file. :func:`_settle` has
-    where else that is so.
+    where else that is so, and it is so in a folder that takes no new file, for
+    10:30.wav on Windows, which is a stream of the file 10 that nothing can be
+    moved to, and with *keep_open* for a file this program has open itself.
+    :func:`save_wave` replaces that one, so that the old file can be read in
+    blocks while the new one is written under its name.
 
     A link stays one, and the file it points to is replaced. What is no
     ordinary file, /dev/null for one, is written as it is, and so is a link
@@ -2357,13 +2405,20 @@ def _put_in_place(path: PathLike, container: str, write: Callable[[str], Any]) -
     if there is not None and not os.access(target, os.W_OK):
         # replacing it would only ask for the folder's permission
         raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+    if (os.name == 'nt' and ':' in os.path.basename(target)
+            or keep_open and there is not None and _open_here(there)):
+        _put_over(target, write)
+        return
     if container in _BY_NAME:
         _put_by_name(target, write)
         return
     temporary = _temporary_beside(target)
     try:
-        write(temporary)
-        _settle(temporary, target)
+        if _begun(temporary, there):
+            write(temporary)
+            _settle(temporary, target)
+        else:
+            _put_over(target, write)
     except BaseException as e:
         with contextlib.suppress(OSError):
             os.unlink(temporary)
@@ -2383,8 +2438,8 @@ def _not_put(path: PathLike, e: Exception) -> AudioIOError:
 def _moved(made: PathLike, path: Path) -> None:
     """Put *made*, a finished WAV file, at *path* as :func:`save_wave` puts one there."""
     def move(name: str) -> None:
-        # what is there already is no ordinary file, and is written as it is
-        if not os.path.exists(name):
+        # a pipe is written to
+        if os.path.isfile(name) or not os.path.exists(name):
             with contextlib.suppress(OSError):      # another disk, reached through a link
                 _replace(str(made), name)
                 return
@@ -2489,10 +2544,13 @@ def save_wave(path: PathLike, wave: np.ndarray, sr: int,
     ``.aif`` AIFF.
 
     The file is written beside *path* and replaces it when it is whole, so a
-    write that fails leaves the file that was there as it was. The one exception
-    is a file that another program has open on Windows, which is overwritten
-    with the finished one: if the disk fails in the middle of that, the file is
-    damaged.
+    write that fails leaves the file that was there as it was. Some files cannot
+    be replaced and are overwritten with the finished one: if the disk fails in
+    the middle of that, the file is damaged. On Windows it is one that another
+    program has open, elsewhere one mounted by itself into a container and
+    somebody else's in a folder like ``/tmp``, and on both one in a folder that
+    takes no new files. It does not wait until the new file is on the disk, so
+    a power cut right after it can still cost both.
 
     A write cut off where nothing gets to clean up after it -- the process
     killed, the window closed, the power gone -- leaves what it had written
@@ -2525,9 +2583,10 @@ def save_wave(path: PathLike, wave: np.ndarray, sr: int,
     the files it clipped once they are all written, and says nothing per file.
 
     :raises ValueError: for an *sr* or *d_sample* that is not a positive whole
-        rate, and for a *wave* that is neither ``(frames,)`` nor ``(frames,
-        channels)`` with 1 to 1024 channels, that is channels first, or that
-        holds 64-bit integers.
+        rate, for a *d_sample* that would make the clip as long as
+        :func:`resample` refuses to make it, and for a *wave* that is neither
+        ``(frames,)`` nor ``(frames, channels)`` with 1 to 1024 channels, that is
+        channels first, or that holds 64-bit integers.
     :raises AudioIOError: for a *subtype* the format does not hold, with the
         ones it does, for Vorbis past 255 channels or 200 kHz, which crash
         libsndfile, and if any sample is NaN or inf, before anything is

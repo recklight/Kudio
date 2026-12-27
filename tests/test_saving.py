@@ -8,6 +8,7 @@ How save_wave does it is tested in test_io.py.
 from __future__ import annotations
 
 import builtins
+import contextlib
 import errno
 import io
 import os
@@ -15,6 +16,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 
 import numpy as np
@@ -87,6 +89,9 @@ SAVES = {
     'Recorder.save': ("take.wav", _take),
 }
 
+EVERY_SAVE = {**SAVES, 'save_wave': ("clip.wav", lambda p, n, d: kudio.save_wave(
+    p, np.linspace(-0.5, 0.5, 1600 * n), 16000))}
+
 
 class _HalfFull:
     """An open file on a disk with room for half of what it is given."""
@@ -107,6 +112,26 @@ class _HalfFull:
 
     def __exit__(self, *why):
         self._fh.close()
+
+
+@contextlib.contextmanager
+def _closed(folder):
+    """*folder* while no file can be made in it, and those it has can be written to."""
+    if os.name == 'nt':
+        deny = ["icacls", str(folder), "/deny", "*S-1-1-0:(WD)"]            # everybody
+        subprocess.run(deny, check=True, capture_output=True)
+    else:
+        folder.chmod(0o555)
+    try:
+        with contextlib.suppress(PermissionError):
+            (folder / "new").touch()
+            pytest.skip("root makes files in every folder")
+        yield
+    finally:
+        if os.name == 'nt':
+            subprocess.run([*deny[:2], "/remove:d", "*S-1-1-0"], check=True, capture_output=True)
+        else:
+            folder.chmod(0o755)
 
 
 def _break_off(monkeypatch, error):
@@ -165,9 +190,11 @@ def test_a_disk_that_cannot_be_told_to_keep_it_is_written_to_all_the_same(tmp_pa
         def fsync(fd):
             raise OSError(number, os.strerror(number))
         monkeypatch.setattr(os, "fsync", fsync)
-    refuse(errno.EINVAL)                            # there is no such call for this one
+    for n, number in enumerate((errno.EINVAL, errno.ENOSYS, errno.ENOTSUP), 2):
+        refuse(number)                              # there is no such call for this one
+        kudio.save_labels(path, _labels(n))
+        assert kudio.load_labels(path) == _labels(n)
     kudio.save_labels(path, _labels(2))
-    assert kudio.load_labels(path) == _labels(2)
     refuse(errno.EIO)                               # there is, and it failed
     with pytest.raises(OSError, match="error"):
         kudio.save_labels(path, _labels())
@@ -302,16 +329,103 @@ def test_the_file_a_script_prints_to_is_written_where_it_is(tmp_path):
 
 
 @posix
-def test_a_file_in_a_folder_that_takes_no_new_one_is_written_where_it_is(tmp_path):
+@pytest.mark.parametrize("name", EVERY_SAVE)
+def test_a_file_this_program_has_open_has_the_new_content(tmp_path, name):
+    """tempfile.NamedTemporaryFile is one: it is saved to by its name and read by its handle.
+    A wave file is replaced, so that a long one can be read in blocks while what they become
+    is saved under its name."""
+    file, save = EVERY_SAVE[name]
+    save(tmp_path / file, 1, tmp_path)
+    before = (tmp_path / file).read_bytes()
+    with open(tmp_path / file, "rb") as fh:
+        save(tmp_path / file, 2, tmp_path)
+        after = (tmp_path / file).read_bytes()
+        assert after != before and fh.read() == (before if name == 'save_wave' else after)
+
+
+@pytest.mark.parametrize("name", EVERY_SAVE)
+def test_a_file_in_a_folder_that_takes_no_new_one_is_overwritten(tmp_path, name):
+    file, save = EVERY_SAVE[name]
+    folder = tmp_path / "closed"
+    folder.mkdir()
+    save(folder / file, 1, tmp_path)
+    save(tmp_path / file, 2, tmp_path)
+    with _closed(folder):
+        before = (folder / file).read_bytes()
+        save(folder / file, 2, tmp_path)
+        assert [p.name for p in folder.iterdir()] == [file]
+        assert (folder / file).read_bytes() != before
+        if file != "scores.xlsx":                   # it has the time in it
+            assert (folder / file).read_bytes() == (tmp_path / file).read_bytes()
+
+
+def test_a_wave_that_cannot_be_written_leaves_the_one_in_a_closed_folder(tmp_path):
+    """FLAC takes 8 channels, which libsndfile finds once it has emptied the file."""
+    path = tmp_path / "take.flac"
+    kudio.save_wave(path, np.zeros(1600), 16000)
+    before = path.read_bytes()
+    with _closed(tmp_path), pytest.raises(kudio.AudioIOError, match="with 9 channels"):
+        kudio.save_wave(path, np.zeros((1600, 9)), 16000)
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("number", [errno.EACCES, errno.EPERM, errno.EROFS, errno.ENOSPC],
+                         ids=lambda n: errno.errorcode[n])
+@pytest.mark.parametrize("room", [True, False], ids=["", "no temporary folder"])
+def test_only_a_folder_that_is_closed_is_a_reason_to_overwrite(tmp_path, monkeypatch, number,
+                                                               room):
+    """A container that is read-only, with one file mounted into it to be written to, has no
+    temporary folder either."""
     path = kudio.save_labels(tmp_path / "a.txt", _labels())
-    tmp_path.chmod(0o555)
-    try:
-        if os.access(tmp_path, os.W_OK):
-            pytest.skip("root writes in every folder")
+    real = os.open
+
+    def refuse(name, *args, **kwargs):
+        if str(name).endswith(".tmp"):
+            raise OSError(number, os.strerror(number), str(name))
+        return real(name, *args, **kwargs)
+
+    def nowhere(*args, **kwargs):
+        raise FileNotFoundError(errno.ENOENT, "No usable temporary directory found")
+    monkeypatch.setattr(os, "open", refuse)
+    if not room:
+        monkeypatch.setattr(tempfile, "TemporaryDirectory", nowhere)
+    if number == errno.ENOSPC:
+        with pytest.raises(OSError) as caught:
+            kudio.save_labels(path, _labels(2))
+        assert (caught.value.errno, caught.value.filename) == (number, str(path))
+        assert kudio.load_labels(path) == _labels()
+    else:
         kudio.save_labels(path, _labels(2))
         assert kudio.load_labels(path) == _labels(2)
-    finally:
-        tmp_path.chmod(0o755)
+        with pytest.raises(PermissionError if number != errno.EROFS else OSError):
+            kudio.save_labels(tmp_path / "new.txt", _labels())
+    assert [p.name for p in tmp_path.iterdir()] == ["a.txt"]
+
+
+@posix
+def test_a_file_that_may_be_written_and_not_read_is_saved(tmp_path):
+    """save_wave reads back what it wrote, before it has the permissions of the old file."""
+    path = tmp_path / "take.wav"
+    kudio.save_wave(path, np.zeros(1600), 16000)
+    path.chmod(0o200)
+    kudio.save_wave(path, np.zeros(3200), 16000)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o200
+    path.chmod(0o600)
+    assert kudio.audio_info(path).duration == 0.2
+
+
+def test_a_finished_file_is_moved_and_not_copied(tmp_path, monkeypatch):
+    """What enhance_folder has its processes write, one long recording after another."""
+    import shutil
+
+    from kudio.core.io import _moved
+    monkeypatch.setattr(shutil, "copyfile", None)
+    for path in (tmp_path / "new.wav", tmp_path / "there.wav"):
+        kudio.save_wave(tmp_path / "there.wav", np.zeros(1600), 16000)
+        kudio.save_wave(tmp_path / "made.wav", np.zeros(3200), 16000)
+        _moved(tmp_path / "made.wav", path)
+        assert kudio.audio_info(path).duration == 0.2
+        assert not (tmp_path / "made.wav").exists()
 
 
 @pytest.mark.parametrize("number", [errno.EBUSY, errno.EPERM], ids=["a mount", "in /tmp"])
@@ -330,11 +444,18 @@ def test_a_file_nothing_can_take_the_place_of_is_overwritten(tmp_path, monkeypat
 
 
 @windows
-def test_a_name_with_a_colon_is_a_stream_of_another_file(tmp_path):
-    path = tmp_path / "10:30.txt"
-    for n in (1, 2):
-        assert kudio.load_labels(kudio.save_labels(path, _labels(n))) == _labels(n)
-    assert [p.name for p in tmp_path.iterdir()] == ["10"]
+@pytest.mark.parametrize("name", EVERY_SAVE)
+def test_a_name_with_a_colon_is_a_stream_of_another_file(tmp_path, name):
+    file, save = EVERY_SAVE[name]
+    folder = tmp_path / "saved"
+    folder.mkdir()
+    stream = folder / f"10:30{os.path.splitext(file)[1]}"
+    for n in (2, 1):                                # the second one is shorter
+        save(tmp_path / file, n, tmp_path)
+        save(stream, n, tmp_path)
+        if file != "scores.xlsx":                   # it has the time in it
+            assert stream.read_bytes() == (tmp_path / file).read_bytes()
+    assert stream.stat().st_size and [p.name for p in folder.iterdir()] == ["10"]
 
 
 @windows
@@ -367,12 +488,14 @@ def test_what_a_killed_program_leaves_is_taken_for_no_file_of_its_kind(tmp_path,
             "cfg.yaml": "kudio.KudioConfig(name={0!r}).write_config(p, exist_ok=True)"}[file]
     path = tmp_path / file
     exec(save.format("mine"), {"kudio": kudio, "p": str(path)})
+    path.chmod(0o600)
     before = path.read_bytes()
     run = subprocess.run([sys.executable, "-c", "import os, sys, kudio; p = sys.argv[1]; "
                           "os.fsync = lambda fd: os._exit(9); " + save.format("new"), str(path)])
     assert run.returncode == 9 and path.read_bytes() == before
     left, = set(tmp_path.iterdir()) - {path, tmp_path / "take.wav"}
     assert re.fullmatch(rf"\.kudio-{re.escape(file)}\.[0-9a-f]{{8}}\.tmp", left.name)
+    assert left.stat().st_mode == path.stat().st_mode, "and as closed to others as the file"
     assert list(tmp_path.glob("*.txt")) + list(tmp_path.glob("*.yaml")) == [path]
     assert kudio.check_input(tmp_path) == ([tmp_path / "take.wav"], [])
     if file == "cfg.yaml":
@@ -384,8 +507,7 @@ def test_what_a_killed_program_leaves_is_taken_for_no_file_of_its_kind(tmp_path,
 
 @pytest.mark.parametrize("broken", [False, True], ids=["whole", "breaks off"])
 def test_a_program_may_move_it_into_place_itself(tmp_path, monkeypatch, broken):
-    """KudioStudio writes its markers to take.labels.part.json and moves that over
-    take.labels.json."""
+    """A program may write take.labels.part.json and move that over take.labels.json."""
     path = kudio.save_labels(tmp_path / "take.labels.json", _labels())
     part = path.with_name("take.labels.part.json")
 

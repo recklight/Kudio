@@ -187,7 +187,8 @@ filtering and delay do: the first number to read for a denoiser.
   literature,[^sdi] which leaves the noise out.
 - `stoi`, `estoi`: short-time objective intelligibility[^stoi] and its extended
   version, means of correlations from -1 to 1, a little under 0 where nothing of the speech is left;
-  gain, polarity and 1 ms of delay barely move them. Under about 0.4 s of speech: nan, with a warning.
+  gain, polarity and 1 ms of delay barely move them. Under about 0.4 s of speech: nan, with a warning,
+  and so at a rate under 268 Hz, because their lowest band begins at 134 Hz.
 - `sdr`: BSS Eval's SDR,[^bss] which forgives the best 512-tap causal filter from
   reference to output; compare it only with SDR computed the same way.
 
@@ -390,7 +391,7 @@ positive number.
 | `llr`, `itakura_saito`, `cepstral_distance`, `wss`, `fw_segmental_snr`, `composite` | NaN or inf, two channels, a rate other than 8 or 16 kHz | a pair under 37.5 ms, a silent reference; a pair too loud to square, which `fw_segmental_snr` scores as it scores the pair at full scale |
 | `ncm`, `csii` | NaN or inf, two channels, a rate `ncm` or `csii` does not take | an empty or too short pair, a silent reference; for `csii`, a side too loud to square, which `ncm` scores as it scores the pair at full scale |
 | `siib`, `siib_gauss` | NaN or inf, two channels, a rate under 4000 Hz or not whole | under 436 frames of speech, a silent or constant reference |
-| `stoi`, `estoi`, `sdr` | two channels | an empty pair, a silent side, too little speech (STOI), a pair too loud to square |
+| `stoi`, `estoi`, `sdr` | two channels; for STOI, a rate over 100 kHz that shares too little with 10 kHz, such as 100003 Hz | an empty pair, a silent side, a pair too loud to square; for STOI, too little speech and a rate under 268 Hz |
 | [`wer`, `cer`, `eer`, the F0 measures](task-metrics.md) | sides that do not pair up, bad labels or values | nothing to score |
 
 An output that is digital silence is scored, not refused, since dropping out is
@@ -487,8 +488,8 @@ print(kudio.parse_signature(text)["lsd"])
 
 ```text
 kudio.csii high higher (0.0, 1.0) validation.md#ncm-and-csii
-kudio:5.3.0|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|lsd:n_fft=512,hop_length=256,scale=ln,match_gain=yes,eps=1e-08
-kudio:5.3.0|eer:method=linear|min_dcf:p_target=0.01,c_miss=1.0,c_fa=1.0|n:4874
+kudio:5.4.0|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|lsd:n_fft=512,hop_length=256,scale=ln,match_gain=yes,eps=1e-08
+kudio:5.4.0|eer:method=linear|min_dcf:p_target=0.01,c_miss=1.0,c_fa=1.0|n:4874
 {'n_fft': '512', 'hop_length': '256', 'scale': 'ln', 'match_gain': 'yes', 'eps': '1e-08'}
 ```
 

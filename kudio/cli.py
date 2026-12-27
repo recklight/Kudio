@@ -33,7 +33,7 @@ import os
 import sys
 import traceback
 import warnings
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from pathlib import Path
 from typing import Optional, Sequence
 
@@ -601,30 +601,39 @@ def _channels(kudio, path: str, info):
 def _cmd_report(kudio, args) -> int:
     """``kudio report``. Each channel is measured on its own: in the mean of two,
     one that clips is a loud one that does not."""
-    info = kudio.audio_info(args.file, peak=False)
-    several = info.channels > 1
+    if os.path.isfile(args.file):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")         # file_blocks says it of the file as well
+            info = kudio.audio_info(args.file, peak=False)
+        sr, channels, each = info.sr, info.channels, _channels(kudio, args.file, info)
+    else:
+        # what comes out of a pipe can be read once; a folder and no file at all are refused
+        whole, sr = kudio.file_load(args.file, sr=None, mono=False)
+        channels = 1 if whole.ndim == 1 else whole.shape[1]
+        each = [whole] if channels == 1 else (whole[:, i].copy() for i in range(channels))
     found = clean = 0
-    for number, y in enumerate(_channels(kudio, args.file, info), 1):
+    for number, y in enumerate(each, 1):
         with warnings.catch_warnings():
             # the report lists the samples that are not finite itself, first
             warnings.filterwarnings("ignore", message=r"audio_report\(\): \d+ of the")
-            report = kudio.audio_report(y, info.sr)
+            report = kudio.audio_report(y, sr)
         problems = report.problems()
         found += bool(problems)
         gaps = ()
         if report.peak_dbfs > float("-inf"):        # nan with samples that are not finite
             # 16 samples are the fewest find_gaps takes, and more than 50 ms under 320 Hz
-            gaps = kudio.find_gaps(y, info.sr, min_seconds=max(0.05, 16 / info.sr)).spans
+            with suppress(kudio.FeatureError):      # a sample of 1e20 is past what it squares
+                gaps = kudio.find_gaps(y, sr, min_seconds=max(0.05, 16 / sr)).spans
         lines = [f"gap {gap.start:.3f}-{gap.end:.3f} s, held at {gap.value:.6g}"
                  for gap in gaps[:_MOST_GAPS]]
         if len(gaps) > _MOST_GAPS:
             rest = gaps[_MOST_GAPS:]
             lines.append(f"and {len(rest)} more, "
                          f"{sum(gap.end - gap.start for gap in rest):.3f} s of them")
-        if several:
+        if channels > 1:
             if number == 1:
-                print(f"{info.duration:.2f}s @ {info.sr} Hz · {info.channels} channels")
-            if problems or lines or info.channels == 2:
+                print(f"{report.duration:.2f}s @ {sr} Hz · {channels} channels")
+            if problems or lines or channels == 2:
                 print(f"channel {number}: {str(report).split(' · ', 1)[1]}")
                 for line in [f"· {problem}" for problem in problems] + lines:
                     print(f"  {line}")
@@ -642,7 +651,7 @@ def _cmd_report(kudio, args) -> int:
             print("\n" + "\n".join(lines))
     if clean:
         print(f"{clean} channel{'s' if clean > 1 else ''} with nothing found")
-    if info.channels == 2 and not found:
+    if channels == 2 and not found:
         print("\nNothing wrong that a measurement can see.")
     # a technically clean recording is not the same as one that sounds
     # good; say so rather than let the empty list read as a verdict
@@ -675,8 +684,9 @@ def _cmd_repeats(kudio, args) -> int:
         print(f"{names[passage.second]} {second:.3f}-{second + passage.duration:.3f} s is "
               f"{names[passage.first]} {first:.3f}-{first + passage.duration:.3f} s")
     if not found:
-        print(f"no passage of {args.min_seconds:g} s or longer is there twice in "
-              f"{len(files)} file(s)")
+        print(f"no passage of {args.min_seconds:g} s or longer was found twice in "
+              f"{len(files)} file(s)\n"
+              f"(Silence, a steady tone and a copy at another rate or level are not listed.)")
     return 1 if found else 0
 
 

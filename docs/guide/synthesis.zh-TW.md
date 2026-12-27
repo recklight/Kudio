@@ -249,7 +249,7 @@ print(len(train), len(val), len(test), len(shared), "clean files in train and te
 
 | 函式 | 拒絕 | 照做 |
 |---|---|---|
-| [`Synthesizer`][kudio.core.synth.Synthesizer] | 不存在的乾淨或雜訊輸入（`FileNotFoundError`）；-300 到 3000 dB 以外的 `snr_ratio`、不是正的有限值的 `rt60`、`clean`、`noise` 或 `root` 給了空的路徑（`ValueError`）；[`channel_spec`][kudio.effects.channel.channel_spec] 拒絕的 `channel=`（[`FeatureError`][kudio.exceptions.FeatureError]） | |
+| [`Synthesizer`][kudio.core.synth.Synthesizer] | 不存在的乾淨或雜訊輸入（`FileNotFoundError`）；-300 到 3000 dB 以外的 `snr_ratio`、不是正的有限值的 `rt60`、`clean`、`noise` 或 `root` 給了空的路徑（`ValueError`）；[`channel_spec`][kudio.effects.channel.channel_spec] 拒絕的 `channel=`（[`FeatureError`][kudio.exceptions.FeatureError]）；換成 `target_sr=` 會太長、[`resample`][kudio.core.io.resample] 不收的檔，檔頭有寫長度時在清空輸出資料夾之前就會拒絕（[`SynthesisError`][kudio.exceptions.SynthesisError]） | |
 | [`syn()`][kudio.core.synth.Synthesizer.syn] | `reg` 和 `inc` 以外的 `mode`、負的 `rdn_choice_num`、0 到 1 以外的 `p_silence`、是檔案的 `out_path`（`ValueError`）；沒有任何變化的雜訊或乾淨檔案，以及它不肯清空的 `out_path`（[`SynthesisError`][kudio.exceptions.SynthesisError]） | 要的乾淨檔案比有的多時全部都用，並發出警告；定點 subtype 下超過滿刻度的混音被削峰，發出一則警告，寫明個數和最大的峰值；`overwrite=False` 時不動不是空的資料夾，發出警告，`syn()` 傳回 `None` |
 | [`load_manifest`][kudio.core.dataset.load_manifest] | 缺 `noisy` 或 `clean` 的列（`ValueError`）、不是 JSON 的檔案 | 不認得的鍵丟掉，並發出警告 |
 | [`split_pairs`][kudio.core.dataset.split_pairs] | `val_split` 和 `test_split` 加起來不留東西給訓練集，以及指向同一個混音、內容卻不一致的兩列（`ValueError`） | 完全重複的列丟掉，並發出警告 |

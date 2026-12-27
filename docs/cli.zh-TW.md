@@ -13,6 +13,7 @@ python -m kudio.cli info take.wav   # when the kudio script is not on PATH
 |---|---|---|---|
 | 檢查錄音 | [`info`](#info) | 這是什麼檔案？ | [`audio_info`][kudio.core.io.audio_info] |
 | | [`report`](#report) | 技術上有沒有毛病？ | [`audio_report`][kudio.core.report.audio_report] |
+| | [`repeats`](#repeats) | 資料夾裡有沒有哪一段出現兩次？ | [`find_repeats`][kudio.core.repeats.find_repeats] |
 | | [`loudness`](#loudness) | 多大聲，音量在哪裡變了？ | [`loudness`][kudio.core.loudness.loudness]、[`loudness_over_time`][kudio.core.loudness.loudness_over_time]、[`true_peak`][kudio.core.loudness.true_peak] |
 | | [`vad`](#vad) | 語音在哪裡？ | [`vad`][kudio.core.vad.vad] |
 | | [`pitch`](#pitch) | 聲音的音高是多少？ | [`f0`][kudio.core.pitch.f0] |
@@ -30,8 +31,8 @@ python -m kudio.cli info take.wav   # when the kudio script is not on PATH
 
 ## 每個指令都一樣的地方 {#what-every-command-has-in-common}
 
-- 音訊以檔案本身的取樣率讀取，大部分指令讀成單聲道；`info` 照實回報聲道，`loudness` 和
-  `normalize` 保留聲道。
+- 音訊以檔案本身的取樣率讀取，大部分指令讀成單聲道；`info` 照實回報聲道，`report` 每個聲道
+  各量各的，`loudness` 和 `normalize` 保留聲道。
 - 單一輸入可以是 libsndfile 讀得了的任何格式，裝了 `compressed` 套件組還能讀
   [m4a、aac 和 webm](guide/audio-files.md#formats-soundfile-does-not-read)。資料夾模式和 `synth`
   收集每個子資料夾裡的 `.wav` 檔，檔名以「.」開頭的除外，例如 macOS 拷到隨身碟時在每個檔
@@ -53,7 +54,8 @@ python -m kudio.cli info take.wav   # when the kudio script is not on PATH
 ## 範例檔案 {#the-example-files}
 
 這一頁的每個輸出，都是指令在這些合成檔案上實際印出的內容。`take.wav` 是 16 kHz、十秒，四句
-有聲的語句，第三句小 12 dB；`hot.wav` 是它放大五倍再削峰，`excerpt.wav` 是其中四秒，
+有聲的語句，第三句小 12 dB；`hot.wav` 是它放大五倍再削峰，`pair.wav` 把這兩個放進同一個檔的
+兩個聲道，第一個聲道少了 0.2 秒，`excerpt.wav` 是其中四秒，
 `silence.wav` 是三秒的零，`noisy.wav` 是它混上 5 dB SNR 的白雜訊，`processed.wav` 是那個再
 降噪、晚 128 個樣本。`raw/` 有三個 44.1 kHz 立體聲錄音，`corpus/` 有三個說話者和兩種雜訊，
 `testset/` 有 12 個說話者的 24 句，乾淨和有雜訊的各一份。
@@ -95,6 +97,9 @@ python -m kudio.cli info take.wav   # when the kudio script is not on PATH
     kudio.save_wave("hot.wav", np.clip(5 * y, -1, 1), sr)       # recorded too hot
     kudio.save_wave("excerpt.wav", y[int(4.2 * sr):int(8.2 * sr)], sr)
     kudio.save_wave("silence.wav", np.zeros(3 * sr, np.float32), sr)
+    pair = np.stack([y, np.clip(5 * y, -1, 1)], axis=1)         # one channel too hot,
+    pair[int(5.5 * sr):int(5.7 * sr), 0] = 0                    # the other with a gap
+    kudio.save_wave("pair.wav", pair, sr)
 
     hiss = np.random.default_rng(1).standard_normal(y.size).astype(np.float32)
     noisy = kudio.add_noise_snr(y, hiss, snr_db=5, seed=0)
@@ -154,6 +159,7 @@ peak      : 0.2922
 
 ```bash
 kudio report hot.wav
+kudio report pair.wav
 ```
 
 ```text
@@ -162,10 +168,39 @@ kudio report hot.wav
 · 3390 samples clipped (2.12% of the clip) — the recording was already too hot; no processing gets that back
 
 (This is a technical check. A perceptual score with no reference needs a trained model — see kudio.dnsmos.)
+10.00s @ 16000 Hz · 2 channels
+channel 1: peak -10.7 dBFS · -23.1 LUFS · SNR~34 dB · bandwidth 8000 Hz
+  gap 5.500-5.700 s, held at 0
+channel 2: peak 0.0 dBFS · -9.7 LUFS · SNR~33 dB · bandwidth 8000 Hz
+  · 3390 samples clipped (2.12% of the clip) — the recording was already too hot; no processing gets that back
+
+(This is a technical check. A perceptual score with no reference needs a trained model — see kudio.dnsmos.)
 ```
 
-[`audio_report`][kudio.core.report.audio_report] 的摘要和它的發現；有發現時結束碼是 1。檔案讀成
-單聲道。
+[`audio_report`][kudio.core.report.audio_report] 的摘要和它的發現；有發現時結束碼是 1。每個聲道
+各量各的，因為兩個聲道一平均，其中一個削波或整段沒聲音就看不出來。兩個聲道的檔，每個聲道都有
+一行；更多聲道時只列有話要說的，其他的在最後一行報個數。
+
+聲道底下列的是值停住 50 ms 以上的地方，也就是 [`find_gaps`][kudio.core.inspection.find_gaps]
+找到的空白，最多十段。空白不影響結束碼，因為噪音閘和按了靜音的麥克風也會留下空白。
+
+### repeats {#repeats}
+
+```bash
+kudio repeats .
+```
+
+```text
+take.wav 4.200-8.200 s is excerpt.wav 0.000-4.000 s
+```
+
+逐個樣本都相同、出現兩次的段落，一段一行（[`find_repeats`][kudio.core.repeats.find_repeats]）：
+同一個檔有兩個名字、一段被貼進另一段、錄音機把緩衝區又寫了一次。它會找這個資料夾和底下各層裡
+soundfile 讀得了的每種格式，檔名以「.」開頭的不算；找到時結束碼是 1。`--min-seconds` 是最短要多長
+才列，沒給時是 0.5。有一個檔讀不了就會以結束碼 2 停下來。
+
+沒有找到時會說沒有，並寫出哪些不會列：靜音、持續的音，以及取樣率或音量不同的複本。其他找不到的
+情形，看[同一段出現兩次](guide/inspection.md#the-same-passage-twice)。
 
 ### loudness {#loudness}
 
@@ -444,8 +479,8 @@ kudio score testset/enhanced --reference testset/clean --baseline testset/noisy 
 | STOI | higher | 0.720 [0.694, 0.740] | 0.732 [0.700, 0.758] | +0.012 [+0.005, +0.022] | 0.0181 | 0.0181 | 24 | 0 |
 | SI-SDR (dB) | higher | 5.00 [4.99, 5.01] | 12.00 [11.90, 12.10] | +7.00 [+6.90, +7.10] | 0.0005 | 0.00098 | 24 | 0 |
 
-Signature for the means and the baselines: kudio:5.3.0|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|n:24|ci:kind=bootstrap_ci,method=bca,confidence=0.95,n_resamples=10000,seed=0,groups=12
-Signature for the differences: kudio:5.3.0|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|n:24|ci:kind=paired_ci,method=bca,confidence=0.95,n_resamples=10000,seed=0,groups=12
+Signature for the means and the baselines: kudio:5.4.0|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|n:24|ci:kind=bootstrap_ci,method=bca,confidence=0.95,n_resamples=10000,seed=0,groups=12
+Signature for the differences: kudio:5.4.0|sr:16000|pair:aligned=no,cut=shorter,limit=0.5|si_sdr|stoi|n:24|ci:kind=paired_ci,method=bca,confidence=0.95,n_resamples=10000,seed=0,groups=12
 References: kudio, taal2011stoi, leroux2019sdr, luo2019convtasnet
 wrote 24 row(s) to scores.csv
 ```
@@ -472,7 +507,8 @@ kudio devices
 
 | 指令 | 結束碼為 1 的情況 |
 |---|---|
-| `report` | 有任何發現 |
+| `report` | 任一個聲道有發現；空白不算 |
+| `repeats` | 有一段出現兩次 |
 | `loudness --target` | 響度差超過 1 LU，或檔案從沒高過 -70 LUFS 門檻 |
 | `vad` | 找不到語音 |
 | `pitch` | 沒有有聲音框 |
