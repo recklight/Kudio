@@ -4,6 +4,7 @@
     kudio devices                       # list input/output audio devices
     kudio info  file.wav                # duration / sr / channels / peak
     kudio report file.wav               # reference-free health check
+    kudio repeats recordings/           # samples that are there twice
     kudio loudness file.wav             # integrated, range, true peak
     kudio loudness file.wav --target -23   # exit 1 if it misses EBU R 128
     kudio normalize in.wav out.wav --lufs -23
@@ -47,8 +48,10 @@ log = logging.getLogger("kudio.cli")
 #: command. Given as '' they are refused before the command runs: each is read
 #: as `if args.write_to:`, so '' would pass for an option left out, and synth
 #: would make --out the folder "mixed" and empty it. A file or folder that has
-#: to be given is refused by the call it goes to.
+#: to be given is refused by the call it goes to, but for the folder of repeats:
+#: Path('') is the one the shell is in.
 _PATH_OPTIONS = {
+    "repeats": ("folder",),
     "compare": ("reference", "write_to"),
     "vad": ("split_to",),
     "pitch": ("labels",),
@@ -114,6 +117,15 @@ def build_parser() -> argparse.ArgumentParser:
              "channel, and where one stops at a value; exits 1 when it has any "
              "finding, so it works in a shell test, and a gap alone is none")
     s_report.add_argument("file")
+
+    s_rep = sub.add_parser(
+        "repeats",
+        help="the passages that are in the files of a folder twice, sample for "
+             "sample (kudio.find_repeats); exits 1 when there is one")
+    s_rep.add_argument("folder", help="searched with the folders in it, for every "
+                                      "format soundfile reads")
+    s_rep.add_argument("--min-seconds", type=float, default=0.5,
+                       help="the shortest passage to tell (default: 0.5)")
 
     s_loud = sub.add_parser(
         "loudness", help="integrated loudness in LUFS (BS.1770), plus range, "
@@ -437,7 +449,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     logger.setLevel(logging.DEBUG if args.verbose else logging.INFO)
     for dest in _PATH_OPTIONS.get(args.command, ()):
         if empty(getattr(args, dest)):
-            name = dest if dest == "file" else "--" + dest.replace("_", "-")
+            name = (dest if dest in ("file", "folder") else
+                    "--" + dest.replace("_", "-"))
             return _fail(args, f"{name} {EMPTY}")
 
     with warnings.catch_warnings():
@@ -638,6 +651,35 @@ def _cmd_report(kudio, args) -> int:
     return 1 if found else 0
 
 
+def _cmd_repeats(kudio, args) -> int:
+    """``kudio repeats``, a line for each passage."""
+    from kudio._progress import tqdm
+    from kudio.core.dataset_score import _audio_suffixes
+
+    folder, suffixes = Path(args.folder), _audio_suffixes()
+    # by the name in the folder, so that the order is the same on every system
+    files = sorted((path for path in folder.rglob("*")
+                    if path.suffix.lower() in suffixes and not path.name.startswith(".")
+                    and path.is_file()),
+                   key=lambda path: path.as_posix()) if folder.is_dir() else []
+    if not files:
+        return _fail(args, f"{args.folder} " + (
+            "holds no audio file in a format soundfile reads" if folder.is_dir()
+            else "is not a folder" if folder.exists() else "does not exist"))
+    with tqdm(total=len(files), desc="[kudio] Repeats") as bar:
+        found = kudio.find_repeats(files, min_seconds=args.min_seconds,
+                                   progress=lambda done, *_: bar.update(done - bar.n))
+    names = [path.relative_to(folder).as_posix() for path in files]
+    for passage in found:
+        first, second = passage.first_start, passage.second_start
+        print(f"{names[passage.second]} {second:.3f}-{second + passage.duration:.3f} s is "
+              f"{names[passage.first]} {first:.3f}-{first + passage.duration:.3f} s")
+    if not found:
+        print(f"no passage of {args.min_seconds:g} s or longer is there twice in "
+              f"{len(files)} file(s)")
+    return 1 if found else 0
+
+
 def _cmd_score(kudio, args) -> int:
     """``kudio score``. Standard output carries the table alone, in the format
     asked for, so that ``> table.tex`` or ``--format json > summary.json``
@@ -729,6 +771,9 @@ def _run(args) -> int:
 
     elif args.command == "report":
         return _cmd_report(kudio, args)
+
+    elif args.command == "repeats":
+        return _cmd_repeats(kudio, args)
 
     elif args.command == "loudness":
         # the channels as they are: BS.1770 weights and sums them, and the

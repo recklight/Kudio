@@ -69,6 +69,7 @@ def _write_speech(path, sr=16000, seconds=6.0, seed=0):
 
 @pytest.mark.parametrize("argv", [
     ["report", "x.wav"],
+    ["repeats", "x", "--min-seconds", "2"],
     ["loudness", "x.wav"],
     ["normalize", "a.wav", "b.wav", "--lufs", "-23"],
     ["vad", "x.wav"],
@@ -306,6 +307,55 @@ def test_the_report_at_a_low_rate_and_of_no_samples(tmp_path, capsys):
         assert main(["report", str(path)]) == 2
         out, err = capsys.readouterr()
         assert (out, err) == ("", "kudio report: audio_report(): got an empty waveform\n")
+
+
+def _recordings(root):
+    """Four takes of noise: b has a second of a, and d a second of itself."""
+    import soundfile as sf
+    takes = 0.1 * np.random.default_rng(0).standard_normal((4, 48000))
+    takes[1, 4000:20000] = takes[0, 8000:24000]
+    takes[3, 30000:46000] = takes[3, 1600:17600]
+    for name, y in zip(("a.wav", "b.wav", "day 2/c.flac", "day 2/d.WAV"), takes):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        sf.write(str(root / name), y, 16000)
+    (root / "notes.txt").write_text("not audio")
+    (root / "._a.wav").write_bytes(b"Finder's")
+    return root
+
+
+def test_the_repeats_of_a_folder(tmp_path, capsys):
+    import soundfile as sf
+    folder = _recordings(tmp_path / "in")
+    assert main(["repeats", str(folder)]) == 1
+    assert capsys.readouterr().out.splitlines() == [
+        "b.wav 0.250-1.250 s is a.wav 0.500-1.500 s",
+        "day 2/d.WAV 1.875-2.875 s is day 2/d.WAV 0.100-1.100 s"]
+    assert main(["repeats", str(folder), "--min-seconds", "1.5"]) == 0
+    assert capsys.readouterr().out == (
+        "no passage of 1.5 s or longer is there twice in 4 file(s)\n")
+    # the same take under two names, as WAV and as FLAC, in the order of the names
+    y, _ = sf.read(str(folder / "a.wav"))
+    sf.write(str(folder / "B again.flac"), y, 16000)
+    assert main(["repeats", str(folder)]) == 1
+    assert capsys.readouterr().out.splitlines()[:2] == [
+        "a.wav 0.000-3.000 s is B again.flac 0.000-3.000 s",
+        "b.wav 0.250-1.250 s is B again.flac 0.500-1.500 s"]
+
+
+def test_repeats_says_what_is_wrong_with_the_folder(tmp_path, capsys):
+    folder = _recordings(tmp_path / "in")
+    (tmp_path / "none").mkdir()
+    for argument, said in [
+            (folder / "a.wav", f"{folder / 'a.wav'} is not a folder"),
+            (tmp_path / "gone", f"{tmp_path / 'gone'} does not exist"),
+            (tmp_path / "none", f"{tmp_path / 'none'} holds no audio file in a format "
+                                f"soundfile reads")]:
+        assert main(["repeats", str(argument)]) == 2
+        assert capsys.readouterr() == ("", f"kudio repeats: {said}\n")
+    (folder / "c.wav").write_bytes(b"not a wave file")
+    assert main(["repeats", str(folder)]) == 2
+    out, err = capsys.readouterr()
+    assert out == "" and "c.wav" in err.splitlines()[-1]
 
 
 def test_loudness_command(tmp_path, capsys):
@@ -1164,6 +1214,7 @@ def _error_paths(tmp_path):
                                            "--metrics", "snr", "--groups", "("],
         "--groups with no group": ["score", folder, "--reference", folder, "--metrics", "snr",
                                    "--groups", "abc"],
+        "repeats in a folder without audio": ["repeats", folder],
         "loudness of samples not finite": ["loudness", broken],
         "normalize digital silence": ["normalize", silent, out, "--lufs", "-23"],
         "normalize --peak 2": ["normalize", take, out, "--peak", "2"],
@@ -1181,6 +1232,7 @@ def _error_paths(tmp_path):
         # refused by what the command calls
         "info, no file": ["info", nothing],
         "report, no file": ["report", nothing],
+        "repeats, no folder": ["repeats", nothing],
         "loudness, no file": ["loudness", nothing],
         "normalize, no file": ["normalize", nothing, out],
         "enhance, no file": ["enhance", nothing, out],
@@ -1201,12 +1253,14 @@ def _error_paths(tmp_path):
 _ERROR_CASES = [
     "an empty path", "--split-to a file", "--per-item rows.txt",
     "--groups that does not compile", "--groups with no group",
+    "repeats in a folder without audio",
     "loudness of samples not finite", "normalize digital silence", "normalize --peak 2",
     "normalize under the gate", "enhance --set q", "enhance --jobs for one file",
     "compare --noise and --noises",
     "room --make with a file", "room with nothing to do", "channel with nothing asked",
     "convert of no samples", "synth --channel-loss alone", "trim of no samples",
-    "info, no file", "report, no file", "loudness, no file", "normalize, no file",
+    "info, no file", "report, no file", "repeats, no folder", "loudness, no file",
+    "normalize, no file",
     "enhance, no file", "compare, no file", "vad, no file", "pitch, no file",
     "align, no file", "score, no folder", "room, no file", "channel, no file",
     "convert, no file", "synth, no folder", "trim, no file"]
@@ -1221,7 +1275,7 @@ def test_every_error_path_has_a_case(tmp_path):
     import kudio.cli as cli
     rows = _error_paths(tmp_path)
     assert sorted(rows) == sorted(_ERROR_CASES)
-    assert inspect.getsource(cli).count("_fail(args, ") - 1 == 18 == sum(
+    assert inspect.getsource(cli).count("_fail(args, ") - 1 == 19 == sum(
         1 for name in rows if "," not in name)
     sub, = [a for a in build_parser()._actions if isinstance(a, argparse._SubParsersAction)]
     assert {argv[0] for name, argv in rows.items() if "," in name} == set(sub.choices) - {
@@ -1435,6 +1489,7 @@ def test_loudness_tells_quiet_from_silent(tmp_path, capsys):
 EMPTY_ARGUMENTS = [
     (["info", ""], "kudio info: Could not read audio header: '' (the path is empty)"),
     (["report", ""], "kudio report: Could not read audio header: '' (the path is empty)"),
+    (["repeats", ""], "kudio repeats: folder '' (the path is empty)"),
     (["loudness", ""], "kudio loudness: Could not load audio file: '' (the path is empty)"),
     (["normalize", "", "o.wav", "--peak", "0.9"],
      "kudio normalize: Could not load audio file: '' (the path is empty)"),
