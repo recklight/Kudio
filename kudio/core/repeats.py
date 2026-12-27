@@ -445,9 +445,9 @@ def find_repeats(clips: Sequence[Union[np.ndarray, PathLike]], sr: Optional[int]
 
     WAV, AIFF and FLAC files are read a piece at a time, and what is kept of each is about two
     hashes every *min_seconds*, so many hours of them can be gone through. An MP3, an Ogg,
-    anything that takes ffmpeg, a WAV or FLAC whose header does not say how long it is, and a
-    FLAC that ends before its header says are decoded whole, one or two at a time: 0.7 GB for an
-    hour at 48 kHz, and twice that while one is put together.
+    anything that takes ffmpeg, and a FLAC whose header does not say how long it is, or that
+    ends before its header says, are decoded whole, one or two at a time: 0.7 GB for an hour at
+    48 kHz, and twice that while one is put together.
 
     :param clips: a list of arrays, ``(frames,)`` or ``(frames, channels)``, or a list of
         paths. For the files of a folder, sort them into the order they were recorded in.

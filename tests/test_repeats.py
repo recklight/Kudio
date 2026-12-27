@@ -497,6 +497,47 @@ def test_a_wav_that_was_cut_short_is_said_once(tmp_path):
     assert ["cut short" in str(w.message) for w in caught] == [True]
 
 
+#: where the length of the samples is behind the name of the chunk they are in, and one that is
+#: none: 0 from a recorder that was stopped, the largest there is from a program that streams.
+#: An AU can say 2.2 GB as well, and libsndfile reads nothing of one that says so
+NO_LENGTH = {'0 in a WAV': ('wav', b'data', 4, struct.pack('<I', 0), 1),
+             'all ones in a WAV': ('wav', b'data', 4, b'\xff' * 4, 0),
+             '0 in an AIFF': ('aiff', b'SSND', 4, struct.pack('>I', 8), 1),
+             '0 in an AU': ('au', b'.snd', 8, bytes(4), 1),
+             '2.2 GB in an AU': ('au', b'.snd', 8, struct.pack('>I', 2_200_000_000), 1),
+             '0 in a CAF': ('caf', b'data', 4, struct.pack('>q', 4), 1)}
+
+
+@pytest.mark.parametrize("name", NO_LENGTH)
+def test_a_file_whose_header_has_no_length_is_read_in_parts(tmp_path, monkeypatch, name):
+    """An hour of one takes 1.4 GB decoded whole."""
+    kind, chunk, at, number, notes = NO_LENGTH[name]
+    monkeypatch.setattr(repeats, '_source', lambda path: pytest.fail("it is decoded whole"))
+    paths = [tmp_path / f"{k}.{kind}" for k in range(3)]
+    for path, y in zip(paths, _three()):
+        kudio.save_wave(path, y, SR)
+        data = bytearray(path.read_bytes())
+        there = data.index(chunk) + at
+        data[there:there + len(number)] = number
+        path.write_bytes(bytes(data))
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        found = find_repeats(paths)
+    assert _in_samples(found) == THREE
+    said = "the header says" if 'GB' in name else "the length of its samples as 0"
+    assert [said in str(w.message) for w in caught] == [True] * 3 * notes, "once for each"
+
+
+@pytest.mark.parametrize("kind", ["wav", "aiff", "au", "caf"])
+def test_a_file_without_a_sample_has_no_passage(tmp_path, kind):
+    path = tmp_path / f"a.{kind}"
+    kudio.save_wave(path, np.zeros(0), SR)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert find_repeats([path, path]) == []
+        assert repeats._opened([path], 0, None).frames == 0
+
+
 def test_a_flac_with_fewer_samples_than_its_header_says(tmp_path):
     """file_load reads it. soundfile goes to no place in one, and with it the whole list was
     refused, the good files as well."""

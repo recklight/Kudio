@@ -12,7 +12,6 @@ from __future__ import annotations
 import contextlib
 import errno
 import os
-import stat
 from pathlib import Path, PurePath
 from typing import Any, Iterator, Optional, Union
 
@@ -111,18 +110,16 @@ def put(path: Union[str, PurePath], data: bytes, what: str = 'file') -> None:
 
 
 def _stays(path: Union[str, PurePath]) -> bool:
-    """Whether *path* has to be written where it is: a pipe or a device, the
-    file this program prints to, which would go on printing into the one that
-    was replaced, a file in a folder that takes no new ones, or 10:30.txt,
-    which on Windows is a stream of the file 10 and cannot be moved to."""
+    """Whether the file *path* has to be written where it is: the one this
+    program prints to, which would go on printing into the one that was
+    replaced, one in a folder that takes no new ones, or 10:30.txt, which on
+    Windows is a stream of the file 10 and cannot be moved to."""
     if os.name == 'nt' and ':' in os.path.basename(path):
         return True
     try:
         there = os.stat(path)
     except OSError:
         return False
-    if not stat.S_ISREG(there.st_mode):
-        return True
     for fd in (1, 2):
         with contextlib.suppress(OSError):
             if os.path.samestat(os.fstat(fd), there):

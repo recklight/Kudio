@@ -837,12 +837,11 @@ def _caf_samples(f: BinaryIO, start: bytes) -> Optional[_Samples]:
                     + edits, skip=f.tell())
 
 
-def _shortfall(path: PathLike) -> Optional[Tuple[float, int]]:
-    """``(seconds, bytes)`` of a WAV, RF64, AIFF or AU that ends before its samples do: how
-    long its header says it is, and how much of that is missing. None for one
+def _shortfall(samples: Optional[_Samples]) -> Optional[Tuple[float, int]]:
+    """``(seconds, bytes)`` of the *samples* of a WAV, RF64, AIFF or AU that ends before they
+    do: how long its header says it is, and how much of that is missing. None for one
     that is whole, or short by a block at most, and for any other file.
     """
-    samples = _samples(path)
     if samples is None or not samples.told or not samples.per_second:
         return None
     missing = samples.told - samples.there
@@ -857,12 +856,16 @@ def _warn_zero_length(path: PathLike, frames: int, sr: int) -> None:
 
 def _warn_cut(path: PathLike, frames: int, sr: int) -> None:
     """Say so when a file ends before its header says, which libsndfile reads as
-    a shorter recording. Only the header and the size of the file are looked
-    at, so it is said of a file whose samples nobody asked for as well."""
+    a shorter recording, and when the header says 0. Only the header and the size
+    of the file are looked at, so it is said of a file whose samples nobody asked
+    for as well."""
     try:
-        short = _shortfall(path)
+        samples = _samples(path)
     except OSError:
         return
+    if samples and samples.head and samples.told == 0:
+        _warn_zero_length(path, frames, sr)
+    short = _shortfall(samples)
     if short:
         seconds, missing = short
         warn(f"{path}: the header says {seconds:.2f} s and {frames / sr:.2f} s are there, "
@@ -897,7 +900,7 @@ def _open_for_parts(path: Path) -> Optional[sf.SoundFile]:
     open: :func:`_source` decodes that one, or says why not."""
     try:
         samples = _samples(path)
-        head = samples and samples.told is None and samples.head
+        head = samples and samples.head
         fh = sf.SoundFile(_Headed(path, head, samples.skip) if head else str(path))
     # TypeError: a .raw file, it has no header
     except (sf.LibsndfileError, TypeError, OSError):
@@ -1150,8 +1153,6 @@ class _Read(_Source):
     def warn(self) -> None:
         if self.frames is not None:
             _warn_cut(self.path, self.frames, self.rate)
-        if self.no_length:
-            _warn_zero_length(self.path, self.frames, self.rate)
         if self.said > (self.frames or 0) and not self.every:
             warn(f"{self.path}: the header says {self.said / self.rate:.2f} s and "
                  f"{self.frames / self.rate:.2f} s are there. The file may have been cut short.")
@@ -2303,7 +2304,9 @@ def _put_in_place(path: PathLike, container: str, write: Callable[[str], Any]) -
     where else that is so.
 
     A link stays one, and the file it points to is replaced. What is no
-    ordinary file, /dev/null for one, is written as it is.
+    ordinary file, /dev/null for one, is written as it is, and so is a link
+    that names no path: ``/dev/fd/63``, which a shell has for ``>(gzip)``, says
+    ``pipe:[4026]``, and of a file that was deleted its old name.
 
     The temporary file is deleted when the write fails or is interrupted. A
     process that is killed, or a machine that loses power, leaves it there,
@@ -2311,11 +2314,11 @@ def _put_in_place(path: PathLike, container: str, write: Callable[[str], Any]) -
     """
     target = os.path.realpath(path) if os.path.islink(path) else str(path)
     try:
-        there: Optional[os.stat_result] = os.stat(target)
+        there: Optional[os.stat_result] = os.stat(path)
     except OSError:
         there = None
-    if there is not None and not stat.S_ISREG(there.st_mode):
-        write(target)
+    if there is not None and not (stat.S_ISREG(there.st_mode) and os.path.exists(target)):
+        write(str(path))
         return
     if there is not None and not os.access(target, os.W_OK):
         # replacing it would only ask for the folder's permission

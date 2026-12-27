@@ -2516,10 +2516,10 @@ def test_an_rf64_of_more_than_4_gb_is_held_to_its_header(tmp_path, sine):
 @pytest.mark.parametrize("head", [{'riff': b'RF64'}, {'riff': b'RIFX'}, {'riff': b'FORM'},
                                   {'form': b'AVI '}], ids=str)
 def test_the_same_chunks_in_another_container_are_not_judged(tmp_path, head):
-    from kudio.core.io import _shortfall
+    from kudio.core.io import _samples, _shortfall
     path = _listed(tmp_path / "a.wav", FMT, _data(32000, 16000))
-    assert _shortfall(path) == (1.0, 16000)
-    assert _shortfall(_listed(path, FMT, _data(32000, 16000), **head)) is None
+    assert _shortfall(_samples(path)) == (1.0, 16000)
+    assert _shortfall(_samples(_listed(path, FMT, _data(32000, 16000), **head))) is None
 
 
 @pytest.mark.parametrize("average", [0, 1, 0xFFFFFFFF])
@@ -2641,7 +2641,7 @@ def test_no_header_is_too_broken_for_its_samples_to_be_looked_for(tmp_path, monk
 
 def test_no_header_is_too_broken_to_be_looked_at(tmp_path, sine):
     """Whatever is in it, the answer is a number of bytes or none."""
-    from kudio.core.io import _shortfall
+    from kudio.core.io import _samples, _shortfall
     path = tmp_path / "take.wav"
     save_wave(path, sine[:500], 16000)
     whole = path.read_bytes()
@@ -2654,10 +2654,10 @@ def test_no_header_is_too_broken_to_be_looked_at(tmp_path, sine):
         cut.append(bytes(broken))
     for content in cut:
         path.write_bytes(content)
-        short = _shortfall(path)
+        short = _shortfall(_samples(path))
         assert short is None or (short[0] > 0 and short[1] > 0)
     path.write_bytes(_riff(*[(b'JUNK', 0, b'')] * 10000, FMT, _data(32000, 10)))
-    assert _shortfall(path) is None, "given up after so many"
+    assert _shortfall(_samples(path)) is None, "given up after so many"
 
 
 def test_a_cut_file_can_be_made_one_that_is_not_read(tmp_path, sine):

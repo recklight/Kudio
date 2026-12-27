@@ -253,6 +253,28 @@ def test_a_pipe_is_written_to(tmp_path):
     assert pipe.is_fifo()
 
 
+@posix
+def test_what_a_shell_has_for_a_command_is_written_to(tmp_path):
+    """>(gzip) is /dev/fd/63, a link that says pipe:[4026]. No file has that name."""
+    out, into = os.pipe()
+    with open(out, "rb") as read:
+        with open(into, "wb"):
+            kudio.save_labels(f"/dev/fd/{into}", _labels(), fmt="audacity")
+        got = read.read()
+    assert got == kudio.save_labels(tmp_path / "a.txt", _labels()).read_bytes()
+
+
+@posix
+def test_a_file_that_was_deleted_is_written_while_it_is_open(tmp_path):
+    """What tempfile.TemporaryFile makes, by its number: the link says "a.txt (deleted)"."""
+    with open(tmp_path / "a.txt", "w+b") as fh:
+        os.unlink(tmp_path / "a.txt")
+        kudio.save_labels(f"/dev/fd/{fh.fileno()}", _labels(), fmt="audacity")
+        got = fh.read()
+    assert os.listdir(tmp_path) == []
+    assert got == kudio.save_labels(tmp_path / "b.txt", _labels()).read_bytes()
+
+
 #: a script that saves to where it prints, and prints another line after that
 PRINTS = """import sys, kudio
 kudio.save_labels(sys.argv[1], [kudio.Label(0.0, 1.0, 'a')], fmt='audacity')
