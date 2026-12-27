@@ -6,6 +6,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
+from io import BytesIO
 from pathlib import Path
 from typing import Callable, Optional, Sequence, Tuple, Union
 
@@ -1174,10 +1175,9 @@ class Standardizer:
         path = Path(path)
         if path.suffix != '.npz':
             path = path.parent / (path.name + '.npz')
-        _textfile.in_the_way(path, 'statistics file')
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with _textfile.said(path, 'statistics file', 'write'):
-            np.savez(str(path), mean=self.mean, std=self.std)
+        data = BytesIO()
+        np.savez(data, mean=self.mean, std=self.std)
+        _textfile.put(path, data.getvalue(), what='statistics file')
         return path
 
     @classmethod

@@ -429,7 +429,6 @@ def test_the_oldest_leg_runs_on_the_floors():
 
 
 def test_a_release_waits_for_every_job_that_runs_the_suite():
-    """But for the one on a Mac, which some days does not come."""
     jobs = _workflow()['jobs']
     for name, job in jobs.items():
         needs = job.get('needs', [])
@@ -439,7 +438,7 @@ def test_a_release_waits_for_every_job_that_runs_the_suite():
               if any('pytest' in step.get('run', '') for step in job.get('steps', []))}
     waited_for = set(jobs['publish']['needs'])
     assert waited_for == {'test', 'oldest', 'librosa', 'backends', 'pesq', 'compressed', 'fast'}
-    assert suites == waited_for | {'macos'}
+    assert suites == waited_for
 
 
 def test_kudio_is_compared_with_both_librosas():

@@ -158,7 +158,7 @@ def save_manifest(path: PathLike, pairs: Sequence[Pair]) -> Path:
     path = Path(path)
     pairs = _pairs(pairs, 'save_manifest')
     text = _json_text([_portable(asdict(p)) for p in pairs], 'save_manifest', 'row')
-    _textfile.write(path, text, parents=True, what='manifest')
+    _textfile.write(path, text, what='manifest')
     return path
 
 
@@ -360,7 +360,7 @@ def save_labels(path: PathLike, labels: Sequence[Label],
             # finer at 192 kHz, so the rounding cannot move a boundary
             lines.append(f"{start:.6f}\t{end:.6f}\t{words}\n")
         text, newline = "".join(lines), "\n"
-    _textfile.write(path, text, newline=newline, parents=True, what='label file')
+    _textfile.write(path, text, newline=newline, what='label file')
     return path
 
 

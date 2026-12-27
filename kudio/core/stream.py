@@ -22,7 +22,8 @@ from kudio._numbers import count, flag, within
 from kudio._samples import as_float, channels_last
 from kudio.core._policy import warn
 from kudio.core.buffer import AudioBuffer
-from kudio.core.io import PathLike, _check_rate, _read_native, _reason, check_file
+from kudio.core.io import (PathLike, _check_rate, _put_in_place, _read_native, _reason,
+                           check_file)
 from kudio.exceptions import DeviceError
 from kudio.util import check as _check
 from kudio.util.check import CheckDevice
@@ -396,11 +397,15 @@ class Recorder:
                 data = np.clip(np.round(data), np.iinfo(np.int16).min,
                                np.iinfo(np.int16).max).astype(np.int16)
                 rate = resample
-            with wave.open(file_dir, 'wb') as wf:
-                wf.setnchannels(self.channels)
-                wf.setsampwidth(2)  # int16
-                wf.setframerate(rate)
-                wf.writeframes(data.astype(np.int16).tobytes())
+
+            def write(name: str) -> None:
+                with wave.open(name, 'wb') as wf:
+                    wf.setnchannels(self.channels)
+                    wf.setsampwidth(2)  # int16
+                    wf.setframerate(rate)
+                    wf.writeframes(data.astype(np.int16).tobytes())
+
+            _put_in_place(file_dir, 'WAV', write)
             log.info("Recorder: saved -> %s", file_dir)
             return True
         except MemoryError:

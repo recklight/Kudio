@@ -1,14 +1,18 @@
 # -*- coding: utf-8 -*-
-"""Writing a manifest, a label file or a config in one piece.
+"""Writing a manifest, a label file, a config or a table in one piece.
 
 Opening a file for writing empties it. A value JSON or YAML has no form for,
 met with the first rows already written, leaves half a manifest where a whole
-one was, so the text is finished first and the file opened last.
+one was, so the text is finished first. A full disk or a program that is
+stopped does the same, so it is written beside the file that is there and
+takes its place when it is whole.
 """
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
+import stat
 from pathlib import Path, PurePath
 from typing import Any, Iterator, Optional, Union
 
@@ -66,14 +70,61 @@ def in_the_way(path: Union[str, PurePath], what: str) -> None:
 
 
 def write(path: Union[str, PurePath], text: str, newline: Optional[str] = None,
-          parents: bool = False, what: str = 'file') -> None:
-    """*text* to *path* in UTF-8, with its folder made first if *parents*.
-    Text UTF-8 cannot hold, a lone surrogate out of a file name say, is refused
-    before either is touched. *what* the file is, ``'label file'``, is what a
-    refusal to open it calls it."""
-    text.encode("utf-8")
+          what: str = 'file') -> None:
+    """*text* to *path* in UTF-8, as :func:`put` puts it there, its lines ended
+    the way ``open()`` ends them for *newline*. Text UTF-8 cannot hold, a lone
+    surrogate out of a file name say, is refused before anything is touched."""
+    if newline is None:
+        text = text.replace("\n", os.linesep)
+    put(path, text.encode("utf-8"), what)
+
+
+def put(path: Union[str, PurePath], data: bytes, what: str = 'file') -> None:
+    """*data* to *path*, with its folder made first. *what* the file is,
+    ``'label file'``, is what a refusal to open it calls it.
+
+    It takes the place of the file there the way a wave file of
+    :func:`kudio.save_wave` does, once it is whole and on the disk: a name can
+    get there before what is in the file, and a machine that loses power in
+    between would come back with an empty one."""
+    from kudio.core.io import _put_in_place
+
+    def whole(name: str) -> None:
+        with open(name, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            try:
+                os.fsync(fh.fileno())
+            except OSError as e:
+                # what has no disk to go to, a pipe say, or no such call.
+                # Windows says EBADF whatever the reason
+                if e.errno not in (errno.EINVAL, errno.EBADF):
+                    raise
+
     in_the_way(path, what)
-    if parents:
-        Path(path).parent.mkdir(parents=True, exist_ok=True)
-    with said(path, what, 'write'), open(path, "w", encoding="utf-8", newline=newline) as fh:
-        fh.write(text)
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    with said(path, what, 'write'):
+        if _stays(path):
+            whole(str(path))
+        else:
+            _put_in_place(path, '', whole)
+
+
+def _stays(path: Union[str, PurePath]) -> bool:
+    """Whether *path* has to be written where it is: a pipe or a device, the
+    file this program prints to, which would go on printing into the one that
+    was replaced, a file in a folder that takes no new ones, or 10:30.txt,
+    which on Windows is a stream of the file 10 and cannot be moved to."""
+    if os.name == 'nt' and ':' in os.path.basename(path):
+        return True
+    try:
+        there = os.stat(path)
+    except OSError:
+        return False
+    if not stat.S_ISREG(there.st_mode):
+        return True
+    for fd in (1, 2):
+        with contextlib.suppress(OSError):
+            if os.path.samestat(os.fstat(fd), there):
+                return True
+    return not os.access(os.path.dirname(os.path.realpath(path)), os.W_OK)

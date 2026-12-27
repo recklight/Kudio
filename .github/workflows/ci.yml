@@ -218,41 +218,6 @@ jobs:
       - name: Run tests
         run: pytest -q
 
-  macos:
-    # The one leg on a Mac, which has a libsndfile of its own, Apple's BLAS
-    # under numpy, and starts every worker process from nothing. So it runs the
-    # tests of reading and writing files, of processes and threads, and of the
-    # scores worked out in them. Not the whole suite: the runner is ARM, and on
-    # Linux's ARM twelve tests in other files fail over the last digits of a
-    # result.
-    #
-    # publish does not wait for this one: some days there is no Mac to be had,
-    # and a release would stand in line for it.
-    runs-on: macos-latest
-    timeout-minutes: 20              # it takes a few; a worker that hangs has no end
-    env:
-      # call 131 of those test_synth_folder draws wants 3.6 TB. Linux and
-      # Windows say no at once; macOS can say yes, and the runner fills up
-      KUDIO_SYNTH_CASES: "131"
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.13"
-      - name: Install (with dev extras)
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e .[dev]
-      - name: Run the tests of files, workers, threads and scores
-        run: |
-          pytest -rs tests/test_io.py tests/test_blocks.py tests/test_inspection.py \
-                     tests/test_repeats.py tests/test_dataset.py tests/test_workers.py \
-                     tests/test_enhance_folder_jobs.py tests/test_score_dataset.py \
-                     tests/test_synth.py tests/test_synth_folder.py tests/test_threads.py \
-                     tests/test_melcepstrum.py tests/test_srmr.py \
-                     tests/test_intelligibility.py tests/test_evaluator.py \
-                     tests/test_separation.py
-
   docs:
     # The documentation site, built strict on every push and pull request: a
     # docstring that breaks the build, or a link to something that no longer

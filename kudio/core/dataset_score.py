@@ -140,6 +140,7 @@ import json
 import math
 import numbers
 import re
+from io import StringIO
 from pathlib import Path, PurePath
 from typing import (Any, Dict, Iterable, List, Mapping, NamedTuple, Optional,
                     Sequence, Tuple, Union)
@@ -1119,20 +1120,16 @@ class DatasetScore:
         if suffix not in ('.csv', '.jsonl'):
             raise ValueError(f"save_rows(): the rows go to a .csv or a .jsonl file, not "
                              f"{path.name}")
-        _textfile.in_the_way(path, 'row file')
-        path.parent.mkdir(parents=True, exist_ok=True)
+        text = StringIO(newline='')
         if suffix == '.jsonl':
-            with _textfile.said(path, 'row file', 'write'), \
-                    open(path, 'w', encoding='utf-8', newline='\n') as fh:
-                for row in self.rows:
-                    fh.write(json.dumps(row, ensure_ascii=False, default=str) + '\n')
-            return path
-        with _textfile.said(path, 'row file', 'write'), \
-                open(path, 'w', encoding='utf-8', newline='') as fh:
-            writer = csv.DictWriter(fh, fieldnames=self._fields())
+            for row in self.rows:
+                text.write(json.dumps(row, ensure_ascii=False, default=str) + '\n')
+        else:
+            writer = csv.DictWriter(text, fieldnames=self._fields())
             writer.writeheader()
             for row in self.rows:
                 writer.writerow(self._flat(row))
+        _textfile.write(path, text.getvalue(), newline='', what='row file')
         return path
 
     def _flat(self, row: Mapping[str, Any]) -> Dict[str, Any]:

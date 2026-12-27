@@ -258,7 +258,7 @@ class KudioConfig(Dict):
             value = e.args[-1]
             raise ValueError(f"KudioConfig.write_config(): the config holds {value!r}, and YAML "
                              f"has no plain form for a {type(value).__name__}") from None
-        _textfile.write(str(file), text, parents=True, what='config file')
+        _textfile.write(str(file), text, what='config file')
         log.info("Config written to %s", file)
         return True
 

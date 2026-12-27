@@ -2139,19 +2139,27 @@ def _overwrite(source: str, target: str) -> bool:
 
 def _settle(new: str, target: str) -> None:
     """Move the finished file *new* to *target*, with the permissions of the
-    file there. On Windows, where another program has that one open, *new* is
-    copied over it instead, if it opens for writing."""
+    file there. Where nothing can take that one's place, *new* is copied over
+    it instead, if it opens for writing: on Windows a file that another program
+    has open, elsewhere one that is mounted by itself, as ``docker run -v
+    ./cfg.yaml:/app/cfg.yaml`` does, or somebody else's in a folder like
+    ``/tmp``."""
     try:
         there: Optional[os.stat_result] = os.stat(target)
     except OSError:
         there = None
     if there is not None:
+        # the group people share it by, and its owner where this is root
+        for whose in ((-1, there.st_gid), (there.st_uid, -1)):
+            with contextlib.suppress(OSError, AttributeError):  # Windows has no chown
+                os.chown(new, *whose)
         with contextlib.suppress(OSError):
             os.chmod(new, stat.S_IMODE(there.st_mode))
     try:
         _replace(new, target)
-    except PermissionError:
-        if os.name != 'nt' or there is None or not _overwrite(new, target):
+    except OSError as e:
+        if (there is None or e.errno not in (errno.EACCES, errno.EPERM, errno.EBUSY)
+                or not _overwrite(new, target)):
             raise
         os.unlink(new)
 
@@ -2281,7 +2289,7 @@ def _temporary_beside(target: str) -> str:
     raise AssertionError('unreachable')
 
 
-def _put_in_place(path: Path, container: str, write: Callable[[str], Any]) -> None:
+def _put_in_place(path: PathLike, container: str, write: Callable[[str], Any]) -> None:
     """Have *write* make *path*: in a temporary file beside it, which takes its
     place when it is whole.
 
@@ -2291,7 +2299,8 @@ def _put_in_place(path: Path, container: str, write: Callable[[str], Any]) -> No
 
     Windows does not let a file be replaced while another program has it open.
     The finished one is then copied over it, if it opens for writing; a disk
-    that fails in the middle of that does damage the file.
+    that fails in the middle of that does damage the file. :func:`_settle` has
+    where else that is so.
 
     A link stays one, and the file it points to is replaced. What is no
     ordinary file, /dev/null for one, is written as it is.
@@ -2318,9 +2327,12 @@ def _put_in_place(path: Path, container: str, write: Callable[[str], Any]) -> No
     try:
         write(temporary)
         _settle(temporary, target)
-    except BaseException:
+    except BaseException as e:
         with contextlib.suppress(OSError):
             os.unlink(temporary)
+        if isinstance(e, OSError) and e.filename == temporary:
+            # said of the file that was asked for, and not in Windows' own language
+            raise OSError(e.errno, os.strerror(e.errno), str(path)) from e
         raise
 
 

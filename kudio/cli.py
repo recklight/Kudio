@@ -587,7 +587,7 @@ def _cmd_score(kudio, args) -> int:
         print(f"wrote {len(result.rows)} row(s) to {path}", file=sys.stderr)
     if args.bib:
         bib = Path(args.bib)
-        _textfile.write(bib, result.cite(), parents=True, what='BibTeX file')
+        _textfile.write(bib, result.cite(), what='BibTeX file')
         print(f"wrote {len(result.references)} BibTeX entries to {bib}", file=sys.stderr)
     return 1 if result.unscored else 0
 
