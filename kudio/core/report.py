@@ -253,43 +253,41 @@ def _clipped_run_count(y: np.ndarray, shortest: int = _CLIP_RUN) -> int:
     different warning. Only a run of near-identical samples pinned at the rail
     is information that has actually been destroyed.
     """
-    pinned = np.abs(y) >= _CLIP_LEVEL
-    if not pinned.any():
+    # every run at once: a badly clipped minute has a hundred thousand of them
+    pinned = np.flatnonzero(np.abs(y) >= _CLIP_LEVEL)
+    if not pinned.size:
         return 0
-    edges = np.diff(np.concatenate(([0], pinned.view(np.int8), [0])))
-    starts = np.nonzero(edges == 1)[0]
-    stops = np.nonzero(edges == -1)[0]
+    size = np.abs(y[pinned])
+    first, lengths = _neighbours(pinned)
+    level = np.maximum.reduceat(size, first)
+    rise = level - _CLIP_LEVEL
+    # inf counts as pinned to the rail and it is not clipping: it is a broken
+    # sample, which `audio_report` counts and reports on its own. And a run
+    # within 1e-4 of 0.999 as a whole is flat whatever it traces: no telling.
+    told = np.isfinite(level) & (rise > _CLIP_FLATNESS)
+    # the plateau is the part at the run's own level: a waveform reaching it
+    # leaves a sample at 0.9993 or so in front, and taking the run as a whole
+    # lost every plateau that had one, however long
+    least = np.where(told, level - _CLIP_FLATNESS, np.nan)
+    flat = pinned[size >= np.repeat(least, lengths)]
+    if not flat.size:
+        return 0
+    # ...but a smooth peak has a top within 1e-4 too: near level m it falls as
+    # a parabola, so sqrt(1e-4 / (m - 0.999)) of its run above 0.999 stays
+    # within 1e-4 of m, 0.32 of it at full scale, and below about 100 Hz at
+    # 48 kHz that is three samples or more. A plateau counts when it holds
+    # twice the share a smooth peak would.
+    top, tops = _neighbours(flat)
+    own = np.searchsorted(pinned[first], flat[top], side='right') - 1
+    smooth = np.sqrt(_CLIP_FLATNESS / rise[own])
+    return int(tops[(tops >= shortest) & (tops >= 2.0 * smooth * lengths[own])].sum())
 
-    total = 0
-    for start, stop in zip(starts, stops):
-        if stop - start < shortest:
-            continue
-        run = np.abs(y[start:stop])
-        if not np.all(np.isfinite(run)):
-            # inf counts as pinned to the rail and it is not clipping: it is a
-            # broken sample, which `audio_report` counts and reports on its
-            # own. Measuring its flatness means `inf - inf`, and all that
-            # produces is a warning about the arithmetic.
-            continue
-        # the plateau is the part at the run's own level: a waveform reaching
-        # it leaves a sample at 0.9993 or so in front, and taking the run as a
-        # whole lost every plateau that had one, however long
-        level = float(run.max())
-        flat = (run >= level - _CLIP_FLATNESS).view(np.int8)
-        bounds = np.diff(np.concatenate(([0], flat, [0])))
-        lengths = np.nonzero(bounds == -1)[0] - np.nonzero(bounds == 1)[0]
-        # ...but a smooth peak has a top within 1e-4 too: near level m it
-        # falls as a parabola, so sqrt(1e-4 / (m - 0.999)) of its run above
-        # 0.999 stays within 1e-4 of m, 0.32 of it at full scale, and below
-        # about 100 Hz at 48 kHz that is three samples or more. A plateau
-        # counts when it holds twice the share a smooth peak would.
-        rise = level - _CLIP_LEVEL
-        if rise <= _CLIP_FLATNESS:
-            continue            # the whole run is within 1e-4: no telling
-        smooth = np.sqrt(_CLIP_FLATNESS / rise)
-        kept = (lengths >= shortest) & (lengths >= 2.0 * smooth * len(run))
-        total += int(lengths[kept].sum())
-    return total
+
+def _neighbours(at: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """Where each run of consecutive numbers in the rising *at* starts, and how
+    many it holds."""
+    first = np.concatenate(([0], np.flatnonzero(np.diff(at) > 1) + 1))
+    return first, np.diff(first, append=len(at))
 
 
 def _bandwidth(y: np.ndarray, sr: int) -> float:

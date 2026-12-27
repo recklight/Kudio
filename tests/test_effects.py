@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+import tracemalloc
 import warnings
 
 import numpy as np
@@ -160,6 +161,30 @@ def test_reverb():
     y = _tone(seconds=0.5)
     wet = reverb(y, sr=16000)
     assert wet.shape == y.shape and np.all(np.isfinite(wet))
+
+
+@pytest.mark.parametrize("sr, delay_ms", [(100_000_000, 50.0), (16000, 1e9), (16000, 1e308)])
+def test_echoes_past_the_end_of_the_clip_take_no_memory(sr, delay_ms):
+    """Eight of them, 50 ms apart, are 40 million samples at 100 MHz."""
+    y = _tone(seconds=0.1)
+    reverb(y, 16000)                                # what it imports is not counted
+    tracemalloc.start()
+    try:
+        wet = reverb(y, sr, delay_ms=delay_ms)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 60e6, round(peak / 1e6)
+    assert np.allclose(wet, y, atol=1e-6)
+
+
+def test_every_echo_in_a_long_clip_is_heard():
+    y = np.zeros(1_300_000, np.float32)
+    y[0] = 0.5
+    wet = reverb(y, 8_000_000)                      # 50 ms is 400,000 samples
+    heard = np.flatnonzero(np.abs(wet) > 1e-3)
+    assert heard.tolist() == [0, 400_000, 800_000, 1_200_000]
+    assert wet[heard] == pytest.approx([0.5, 0.15, 0.045, 0.0135], abs=1e-5)
 
 
 def test_spec_augment_masks():

@@ -1143,9 +1143,11 @@ class Synthesizer:
 
         spec = channel_spec(self.channel) if channels else {}
         if spec:
-            # the band, the codec and the bits go by the rate
+            # the band, the codec and the bits go by the rate, and a second of
+            # noise shows whether they work, or a million samples of it
             for sr in sorted(mixed):
-                noise = 0.1 * np.random.default_rng(0).standard_normal(max(sr, 1000))
+                noise = 0.1 * np.random.default_rng(0).standard_normal(
+                    min(max(sr, 1000), 1 << 20))
                 apply_channel(noise, sr, dict(spec, loss=0.0), seed=0)
         if spec and float(spec['loss']) > 0.5 and spec['burst'] is not None:
             # The packets go by the length and the seed of every output. As

@@ -70,6 +70,10 @@ _C80_MS = 80.0
 #: Half-width of the window counted as the direct sound, in milliseconds.
 _DIRECT_MS = 2.5
 
+#: The longest response :func:`rir` makes, in samples. It goes by the rate, and
+#: a damaged header can say any: half a second at 20 MHz takes 660 MB.
+_MOST_SAMPLES = 2 ** 25
+
 #: How far EDT and T30 may disagree before the measurement stops counting as
 #: one. A sanity bound, not a figure from the standard -- see
 #: :meth:`Reverberation.reliable`.
@@ -267,8 +271,9 @@ def rir(sr: int, rt60: float = 0.5, *, drr_db: float = 0.0,
     :returns: the impulse response, float32, the direct sound at sample 0.
     :raises FeatureError: for an *rt60* or *seconds* that is not above 0, a
         *drr_db* that is not finite or is below what the tail carries in the
-        direct sound's window, and a response that ends inside that window,
-        its first 2.5 ms, with nothing after it to set the direct sound against.
+        direct sound's window, a response that ends inside that window, its
+        first 2.5 ms, with nothing after it to set the direct sound against,
+        and one of more than 33554432 samples, 11 minutes at 48 kHz.
 
     >>> ir = kudio.rir(16000, rt60=0.6, drr_db=6.0, seed=0)
     >>> room = kudio.rt60(ir, 16000)
@@ -281,12 +286,18 @@ def rir(sr: int, rt60: float = 0.5, *, drr_db: float = 0.0,
     length = rt60 * 1.5 if seconds is None else within(
         seconds, 'seconds', 'rir', FeatureError, above=0,
         of=' of seconds (None is 1.5 times rt60)')
+    asked = (f"seconds={length:g} is" if seconds is not None else
+             f"rt60={rt60:g} makes it 1.5 times that, {length:g} s,")
+    if length * sr > _MOST_SAMPLES:
+        raise FeatureError(
+            f"rir(): {asked} {length * sr:.0f} samples at {sr} Hz, and it makes "
+            f"{_MOST_SAMPLES} at the most. If the rate is right, "
+            + ("pass a shorter seconds=" if seconds is not None else
+               "lower rt60 or pass a shorter seconds="))
     n = int(round(length * sr))
     half = int(round(_DIRECT_MS / 1000.0 * sr))
     least = half + 2                    # the direct sample, its window, one after
     if n < least:
-        asked = (f"seconds={length:g} is" if seconds is not None else
-                 f"rt60={rt60:g} makes it 1.5 times that, {length:g} s,")
         raise FeatureError(
             f"rir(): {asked} {n} samples at {sr} Hz, and nothing of it lies past "
             f"the direct sound's first {_DIRECT_MS:g} ms; it takes at least "

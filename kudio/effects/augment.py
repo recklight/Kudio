@@ -417,8 +417,16 @@ def reverb(y: np.ndarray, sr: int, decay: float = 0.3,
     if real(delay_ms) is None or delay_ms <= 0:
         raise FeatureError(f"reverb(): delay_ms has to be a finite number of milliseconds above 0, "
                            f"got {delay_ms!r}")
-    delay = max(1, int(sr * delay_ms / 1000.0))
-    ir_len = delay * 8
+    # integer audio in float first: abs(-32768) stays -32768 in int16, so a
+    # sample pinned there would be missed as the peak (20000, not 32768)
+    x, back = _read(y, 'reverb')
+    finite(np.asarray(x), 'reverb', FeatureError)
+    if not x.size:
+        return back(x)
+    # an echo past the end of the clip is not heard
+    longest = max(x.size, 1 << 20)
+    delay = max(1, int(min(sr * delay_ms / 1000.0, longest)))
+    ir_len = min(delay * 8, longest)
     impulse = np.zeros(ir_len, dtype=np.float32)
     t = 0
     amp = 1.0
@@ -426,12 +434,6 @@ def reverb(y: np.ndarray, sr: int, decay: float = 0.3,
         impulse[t] += amp
         amp *= decay
         t += delay
-    # integer audio in float first: abs(-32768) stays -32768 in int16, so a
-    # sample pinned there would be missed as the peak (20000, not 32768)
-    x, back = _read(y, 'reverb')
-    finite(np.asarray(x), 'reverb', FeatureError)
-    if not x.size:
-        return back(x)
     wet = _each_channel(x, lambda c: fftconvolve(c, impulse)[:len(c)], 'reverb')
     peak = np.max(np.abs(wet)) + 1e-12
     return back(wet / peak * np.max(np.abs(x)))

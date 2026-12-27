@@ -211,6 +211,25 @@ def test_a_response_too_short_for_its_drr_says_seconds_is_too_short(seconds):
     assert kudio.rir(SR, rt60=0.5, seconds=0.02, seed=0).size == 320
 
 
+def test_a_room_longer_than_there_is_a_use_for_is_refused(monkeypatch):
+    """The rate comes from a file's header, and a damaged one says any: 3 to 71 GB."""
+    with pytest.raises(FeatureError) as caught:
+        kudio.rir(2 ** 31 - 1)
+    assert str(caught.value) == (
+        "rir(): rt60=0.5 makes it 1.5 times that, 0.75 s, 1610612735 samples at 2147483647 "
+        "Hz, and it makes 33554432 at the most. If the rate is right, lower rt60 or pass a "
+        "shorter seconds=")
+    with pytest.raises(FeatureError, match=r"^rir\(\): seconds=3000 is 48000000 samples at 16000 "
+                                           r"Hz, .* right, pass a shorter seconds=$"):
+        kudio.rir(SR, seconds=3000)
+    with pytest.raises(FeatureError, match=r"^rir\(\): rt60=1e\+308 makes it "):
+        kudio.rir(SR, rt60=1e308)
+    monkeypatch.setattr("kudio.core.room._MOST_SAMPLES", 8000)
+    assert kudio.rir(SR, seconds=0.5, seed=0).size == 8000
+    with pytest.raises(FeatureError, match=" is 8001 samples "):
+        kudio.rir(SR, seconds=8001 / SR, seed=0)
+
+
 def test_a_drr_the_tail_cannot_reach_is_refused_rather_than_approximated():
     with pytest.raises(FeatureError, match="drr_db"):
         kudio.rir(SR, rt60=0.5, drr_db=-60.0, seed=0)

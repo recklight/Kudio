@@ -358,6 +358,17 @@ def test_the_ncm_bands_are_those_of_ma_hu_and_loizou_at_8_khz():
     assert (edges16[0], edges16[-1]) == (pytest.approx(300.0), pytest.approx(7400.0))
 
 
+def test_csii_makes_no_filters_for_a_pair_it_cannot_score(monkeypatch):
+    """They go by the rate: at 20 MHz, 680 MB of them for 1000 samples."""
+    monkeypatch.setattr(intelligibility, '_csii_setup', lambda sr: pytest.fail("made them"))
+    y = 0.1 * np.random.default_rng(0).standard_normal(1000)
+    with pytest.warns(UserWarning, match=r"needs at least 900000 samples \(45\.0 ms at 2e\+07 Hz\)"
+                                         r".* has 1000; scored nan"):
+        assert np.isnan(csii(y, y, 20_000_000)).all()
+    with pytest.warns(UserWarning, match="ref is digital silence throughout"):
+        assert np.isnan(csii(np.zeros(1000), y, 8000)).all()
+
+
 def test_the_csii_filters_peak_at_their_centres_and_the_table_sums_to_1():
     _, _, nfft, _, filters, weights = intelligibility._csii_setup(8000.0)
     peaks = np.argmax(filters, axis=1) * 8000 / nfft

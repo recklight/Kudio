@@ -1,10 +1,13 @@
 # -*- coding: utf-8 -*-
 """audio_report: what can be measured with no clean reference to compare to."""
+import sys
+
 import numpy as np
 import pytest
 
 import kudio
 from kudio import audio_report, resample
+from kudio.core.report import _clipped_run_count
 from kudio.exceptions import FeatureError
 
 SR = 16000
@@ -436,6 +439,64 @@ def test_a_plateau_is_counted_when_the_sample_before_it_is_not_on_it():
     report = audio_report(y, SR)
     assert report.clipped_samples == 8
     assert report.full_scale_samples == 10
+
+
+def _clipped_one_run_after_another(y, shortest):
+    """The count written out: the runs of 0.999 or more, and in each the
+    stretches within 1e-4 of its highest sample."""
+    def runs(flags):
+        found, start = [], None
+        for i, on in enumerate([*flags, False]):
+            if on and start is None:
+                start = i
+            elif not on and start is not None:
+                found.append((start, i))
+                start = None
+        return found
+
+    size, total = np.abs(y), 0
+    for start, stop in runs(size >= 0.999):
+        run = size[start:stop]
+        level = run.max()
+        if not np.isfinite(level) or level - 0.999 <= 1e-4:
+            continue
+        smooth = np.sqrt(1e-4 / (level - 0.999)) * len(run)
+        total += sum(b - a for a, b in runs(run >= level - 1e-4)
+                     if b - a >= shortest and b - a >= 2.0 * smooth)
+    return total
+
+
+@pytest.mark.filterwarnings("error")
+def test_the_clipped_samples_are_those_of_each_run_on_its_own():
+    counted = 0
+    for seed in range(600):
+        rng = np.random.default_rng(seed)
+        at = np.arange(int(rng.integers(1, 300)))
+        wave = np.sin(2 * np.pi * 10 ** rng.uniform(-3.5, -1) * at + rng.uniform(0, 6))
+        y = [np.clip(rng.uniform(1, 4) * wave, -1, 1),
+             np.round(32767 * wave) / 32768,
+             np.clip(rng.uniform(0.3, 5) * rng.standard_normal(len(at)), -1, 0.9992),
+             0.999 + rng.uniform(-1e-4, 4e-4, len(at)),
+             rng.choice([0.9989, 0.999, 0.9991, 0.9999, 1.0, -1.0, 1.0001, 0.2, 1.2, np.inf,
+                         -np.inf, np.nan], len(at))][seed % 5]
+        for shortest in (1, 3, 8):
+            want = _clipped_one_run_after_another(y, shortest)
+            assert _clipped_run_count(y, shortest) == want, (seed, shortest)
+            counted += want > 0
+    assert counted > 300
+
+
+def test_a_run_of_clipped_samples_costs_no_calls_of_its_own():
+    """A minute of 48 kHz with its peaks cut off has 100,000 runs, and one
+    after another they took two thirds of the report's time."""
+    y = np.tile([1.0, 1.0, 1.0, 0.0], 5000)
+    calls = []
+    sys.setprofile(lambda frame, event, arg: calls.append(event))
+    try:
+        found = _clipped_run_count(y, 3)
+    finally:
+        sys.setprofile(None)
+    assert found == 15000 and len(calls) < 500
 
 
 @pytest.mark.parametrize("hz,sr", [(30, 16000), (50, 48000), (100, 48000), (80, 44100),

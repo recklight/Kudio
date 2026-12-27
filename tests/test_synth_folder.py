@@ -432,9 +432,29 @@ def test_a_rate_no_header_holds_empties_nothing(folder, monkeypatch):
         folder.build().syn(seed=0, target_sr=10 ** 12)
 
 
-def test_a_room_that_does_not_fit_in_memory_empties_nothing(folder):
-    with folder.refused(MemoryError):
+def test_a_room_longer_than_there_is_a_use_for_empties_nothing(folder):
+    with folder.refused(kudio.FeatureError, match=r"rt60=.* samples at 16000 Hz, and it makes "
+                                                  r"33554432 at the most"):
         folder.build(rt60=1e12).syn(seed=0)
+
+
+def test_a_room_that_does_not_fit_in_memory_empties_nothing(folder, monkeypatch):
+    """24 million samples: one that long is made once before the folder is emptied."""
+    def full(sr, **kwargs):
+        raise MemoryError("Unable to allocate 1.00 GiB for an array")
+    monkeypatch.setattr("kudio.core.room.rir", full)
+    with folder.refused(MemoryError):
+        folder.build(rt60=1000.0).syn(seed=0)
+
+
+def test_a_channel_is_tried_on_a_million_samples_at_the_most(folder, monkeypatch):
+    """A second of noise at the rate of the files, which a header can put anywhere."""
+    tried = []
+    real = link.apply_channel
+    monkeypatch.setattr(link, "apply_channel", lambda y, sr, *args, **kwargs: (
+        tried.append((sr, len(y))), real(y, sr, *args, **kwargs))[1])
+    folder.build(channel='telephone').syn(seed=0, target_sr=2_000_000)
+    assert tried == [(2_000_000, 1 << 20), (2_000_000, 400_000)]
 
 
 # -- the names ------------------------------------------------------------------

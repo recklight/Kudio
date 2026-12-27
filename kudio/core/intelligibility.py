@@ -496,18 +496,23 @@ def _csii_rate(sr) -> float:
     return float(rate)
 
 
+def _csii_frame(sr: float) -> Tuple[int, int]:
+    """``(frame, hop)`` in samples: 30 ms rounded the way MATLAB rounds, halves
+    away from zero, and a quarter of it, rounded down."""
+    size = int(math.floor(_FRAME_MS * sr / 1000.0 + 0.5))
+    return size, size // 4
+
+
 @functools.lru_cache(maxsize=8)
 def _csii_setup(sr: float):
     """``(frame, hop, nfft, window, filters, weights)`` at *sr*.
 
-    The frame is 30 ms rounded the way MATLAB rounds, halves away from zero;
-    the hop a quarter of it, rounded down; the FFT the next power of two at
-    or above twice the frame. The filters are CSII.m's rounded exponentials
+    The frame and the hop are :func:`_csii_frame`'s, the FFT the next power of
+    two at or above twice the frame. The filters are CSII.m's rounded exponentials
     over bins 0 .. nfft/2 - 1, ``(1 + p g) exp(-p g)`` with
     ``g = |1 - f / fc|`` and ``p = 4 fc / bandwidth``, each 1 at its centre.
     """
-    size = int(math.floor(_FRAME_MS * sr / 1000.0 + 0.5))
-    hop = size // 4
+    size, hop = _csii_frame(sr)
     nfft = 1 << (2 * size - 1).bit_length()
     half = nfft // 2
     n = np.arange(1, size + 1)
@@ -596,7 +601,7 @@ def csii(ref: np.ndarray, deg: np.ndarray, sr: float) -> CsiiScore:
     rate = _csii_rate(sr)
     ref, deg = _paired(ref, deg, 'csii')
     nan = float('nan')
-    size, hop, nfft, window, filters, weights = _csii_setup(rate)
+    size, hop = _csii_frame(rate)
     n = len(ref)
     count = _frame_count(n, size, hop)
     if count < 2:
@@ -613,6 +618,8 @@ def csii(ref: np.ndarray, deg: np.ndarray, sr: float) -> CsiiScore:
              "no speech to compare deg with; scored nan")
         return CsiiScore(nan, nan, nan)
 
+    # after the length: the filters go by the rate, 680 MB of them at 20 MHz
+    _, _, nfft, window, filters, weights = _csii_setup(rate)
     clean = ref + _EPS
     processed = deg + _EPS
     frames_c = frame_view(clean, size, hop)[:count]
