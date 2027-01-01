@@ -2,7 +2,7 @@
 
 Each metric in the table below was compared with the implementation its
 published numbers come from, or, where there is none, with its definition
-worked out a second way; `tonal_lines`, `find_gaps`, `seam_ratio`,
+worked out a second way; `tonal_lines`, `find_gaps`, `find_flat_tops`, `seam_ratio`,
 `find_repeats`, `same_channels` and the band limit, clipping count and sample
 grid of `audio_report` have neither and are checked on signals whose answer is known.
 The sections under the table say where each definition comes from, and the last
@@ -41,6 +41,7 @@ scripts, since their recordings are not committed.
 | `audio_report`'s `clipped_samples`, `full_scale_samples` | no implementation; 1000 smooth peaks, 409 cut sines, an overdriven voice | no smooth peak counted; every plateau of a sine driven 1.01 times or more counted in full |
 | `audio_report`'s `sample_step`, `grid_bits` | no implementation; 7 known grids and 4 clips without one | 0 |
 | `find_gaps` | no implementation; 200 gaps put into noise, 90 minutes of noise without one; the same files whole and in blocks | all 200 found and nothing else; none in the 90 minutes, but up to 2290 stretches in six of them are `unsure` where the noise is under half a step; 0 between blocks and whole |
+| `find_flat_tops` | no implementation; the 10,802 clean clips of VoiceBank-DEMAND's training set at 16 and at 48 kHz, as they are, turned down to a peak of -30 and -39.5 dBFS, and stored at -36 and -30 dBFS and turned up to -3; 520 and 208 of them cut, turned down by 6 to 30 dB and dithered. I settled the limits on these clips, and I cut them in a program, so recordings may do worse | none is found in them as they are; of the clips turned down or up, 0.02% at the most, but for a peak of -39.5 dBFS at 48 kHz, where it is 0.34%; cut at 0.7 of the peak, 95.8% are found at 16 kHz and 99.5% at 48, and cut at 0.9, 25% and 79 to 88% |
 | `seam_ratio` | no implementation; 6000 cuts in each of three noises, with 0, 1 and 137 samples missing; the same in speech, clean and in noise, with 0 missing at all of its 65 million places | with none missing 1.36 at the most in noise, and over 2 at 224 of the 65 million places in speech; with 137 missing over 2 in 99.7% of the seams under 200 Hz, 75.0% under 1 kHz, 30.7% in speech, none in white noise |
 | `find_repeats` | no implementation; 1800 passages of exactly `min_seconds` copied from one clip into another; 2 hours of noise without a copy | all 1800 found in the right place and nothing else; none in the 2 hours |
 | `same_channels` | no implementation; the six microphones of each of two meetings in the [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/), two by two, in 911 stretches of 30 s; 156 clips of VoiceBank-DEMAND's training set, each beside a copy that is upside down, 3 samples later, up to 20 dB softer and rounded to 16 bits by itself. I settled the limits on these recordings, so others may do worse | no two microphones told as one, and -8.9 dB left between the closest two; with the first at -35 to -60 dBFS RMS every copy is found, but for one at -80 dBFS with dither, where none is |
@@ -298,6 +299,64 @@ A gap of 100 ms in white noise of one step is in `spans` 100 times out of 100,
 and in noise of half a step in `unsure` 100 times out of 100. Last, 300 files
 with 2498 gaps in all are read whole and in blocks of 0.3 to 4 s:
 `Gaps.join` gives the same start, end, value, surroundings and step for each.
+
+## Flat tops: `find_flat_tops`
+
+Defined by
+:   kudio itself. A flat top is three samples or more in a row, each within 2.5
+    steps of 16 bits of the one before and all of them within 5, whose highest is
+    within 2.5 steps of the highest sample of the clip, with the clip 40 steps or
+    more under it within two samples of either end. The bottoms are held against
+    the lowest sample. It takes two. Where the steps of the clip itself are larger,
+    as in 8 bits, it has to fall by (4/3 (n + 3) / (n - 1))² of those on both sides of
+    n samples: a round peak that rests on one step for n samples falls by
+    ((n + 3) / (n - 1))² at the most.
+
+Whatever is found in the 10,802 clean training clips of VoiceBank-DEMAND I count as
+wrong, though I have not checked that none of them was clipped when it was recorded. So
+many of them have any:
+
+| Clean clips | 16 kHz | 48 kHz |
+|---|---|---|
+| as they are | 0 | 0 |
+| turned down to a peak of -30 dBFS, in 16 bits | 1 | 1 |
+| turned down to a peak of -39.5 dBFS, in 16 bits | 1 | 37 |
+| stored in 16 bits at a peak of -36 dBFS, then turned up to -3 | 0 | 2 |
+| stored in 16 bits at a peak of -30 dBFS, then turned up to -3 | 0 | 0 |
+
+And so many are found of those I cut in a program, turned down by 6, 20 or 30 dB and
+stored in 16 bits with triangular dither:
+
+| Cut at, of the peak | 16 kHz, 520 clips | 48 kHz, 208 clips |
+|---|---|---|
+| 0.9 | 25% | 79 to 88% |
+| 0.7 | 95.8% | 99.5% |
+| 0.5 | 99.6% | 100% |
+
+The limits were settled on these clips, and a program cuts more cleanly than a recorder,
+so neither table says how it does on recordings I have not seen. No script of
+`tools/validation/` works these out.
+
+## Two channels: `same_channels`
+
+Defined by
+:   kudio itself. Two channels are one recording when, lined up by 512 samples at
+    the most, and the first set to the level that leaves the least, what is left is
+    40 dB or more under the second. Where every sample of both is in steps of 16
+    bits, 20 dB are enough if what is left is no more than one step.
+
+Each of two meetings of the [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/),
+ES2004a and IS1009a, has four headsets and two microphones on the table here. Two by two,
+in stretches of 30 s, they make 911 pairs in which both can be heard, and none is told as
+one recording. The closest are the two on the table, with -8.9 dB left.
+
+The copies are of 156 clips of VoiceBank-DEMAND's training set, 104 at 16 kHz and 52 at
+48: upside down, 3 samples later, as loud or 6 or 20 dB softer, each of the two rounded to
+16 bits by itself, with and without dither, and the first at -35, -40, -50 or -60 dBFS RMS.
+All are found but those at -80 dBFS with dither, of which none is: there the rounding is
+only 16 dB under the channel.
+
+The limits were settled on these recordings too, and no script works these numbers out.
 
 ## Seams: `seam_ratio`
 

@@ -66,7 +66,7 @@ from kudio.core.f0eval import (
     gross_pitch_error,
     voicing_decision_error,
 )
-from kudio.core.inspection import Gaps, find_gaps, seam_ratio
+from kudio.core.inspection import FlatTops, Gaps, find_flat_tops, find_gaps, seam_ratio
 from kudio.core.intelligibility import CsiiScore, csii, ncm
 from kudio.core.siib import siib, siib_gauss
 from kudio.core.io import (
@@ -221,7 +221,7 @@ __all__ = [
     'AudioReport', 'audio_report', 'TonalLines', 'tonal_lines',
     'SameChannels', 'same_channels',
     'DnsmosScore', 'dnsmos', 'dnsmos_p808', 'find_dnsmos_model',
-    'Gaps', 'find_gaps', 'seam_ratio', 'find_repeats',
+    'Gaps', 'find_gaps', 'FlatTops', 'find_flat_tops', 'seam_ratio', 'find_repeats',
     # what each metric is, and what to cite for it
     'METRIC_INFO', 'MetricInfo', 'metric_info', 'BIBTEX', 'cite',
     # how a result was computed, in one line beside it

@@ -60,6 +60,8 @@ TOP_LEVEL_NAMES = [
     'score_dataset', 'DatasetScore', 'MetricSummary', 'REFERENCE_FREE',
     # a long recording: a block at a time, what is missing in it and what is there twice
     'file_blocks', 'Block', 'find_gaps', 'Gaps', 'seam_ratio', 'find_repeats',
+    # what else a recorder leaves
+    'find_flat_tops', 'FlatTops',
 ]
 
 

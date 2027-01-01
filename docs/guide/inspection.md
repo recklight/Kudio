@@ -24,6 +24,7 @@ take = 0.05 * voice * words + 0.002 * rng.standard_normal(t.size)
 | Is it technically sound? | [`audio_report`][kudio.core.report.audio_report] | the core install |
 | Does a hum or a whine stand out? | [`tonal_lines`][kudio.core.lines.tonal_lines] | the core install |
 | Were samples lost, and where? | [`find_gaps`][kudio.core.inspection.find_gaps] | the core install |
+| Was it clipped, and turned down afterwards? | [`find_flat_tops`][kudio.core.inspection.find_flat_tops] | the core install |
 | Does this file go on where the last one ended? | [`seam_ratio`][kudio.core.inspection.seam_ratio] | the core install |
 | Is anything in it twice? | [`find_repeats`][kudio.core.repeats.find_repeats] | the core install |
 | Are its two channels one recording twice? | [`same_channels`][kudio.core.channels.same_channels] | the core install |
@@ -90,7 +91,9 @@ content stops at 3816 Hz, although a 16000 Hz file holds up to 8000 Hz — it wa
 ```
 
 A sample counts as clipped inside a run of `clip_run` (3) or more at 0.999 of
-full scale; float audio past 1.0 is still intact and is reported as a peak.
+full scale; float audio past 1.0 is still intact and is reported as a peak. A clip
+that was turned down after it was clipped has none of them:
+[`find_flat_tops`](#clipped-and-turned-down-afterwards) looks for those.
 
 ![Average spectrum of the take and of its upsampled copy, with the two bands the report compares at 4 kHz](../images/inspection-bandwidth-light.webp#only-light)
 ![Average spectrum of the take and of its upsampled copy, with the two bands the report compares at 4 kHz](../images/inspection-bandwidth-dark.webp#only-dark)
@@ -115,8 +118,8 @@ a comb too.
 ## Gaps, seams and repeats
 
 A report measures the clip as a whole, and half a second of nothing in an hour
-moves none of its numbers. These three look for the place itself. They are new in
-5.3, and may still change in the next minor version.
+moves none of its numbers. These four look for the place itself. They are new in
+5.3, `find_flat_tops` in 5.5, and may still change in the next minor version.
 
 ### Gaps
 
@@ -166,8 +169,65 @@ True
 [`Gaps.join`][kudio.core.inspection.Gaps.join] makes the gaps of the blocks those
 of the whole file, with a `margin` of `min_seconds` and 0.1 s or more. Blocks that do
 not overlap, as they come without a `margin`, are refused, because a gap across an
-edge would be missed. Of a file with several channels pass `block.samples[:, 0]` and
-so on, and join each channel by itself.
+edge would be missed. So are those of two files in one go: each counts its samples from
+0, and the gaps of both would come out as if they were in one. Join each file by itself,
+and each channel too: of a file with several pass `block.samples[:, 0]` and so on. With a
+`start` and an `end`, what the margins hold past them does not count.
+
+### Clipped, and turned down afterwards
+
+```python
+quiet = 0.5 * hot                    # the clipped take from above, 6 dB down
+print(kudio.audio_report(quiet, sr).clipped_samples)
+tops = kudio.find_flat_tops(quiet, sr)
+print(f"{len(tops)} flat tops at {tops.level_dbfs:.1f} dBFS, the first at {tops.times[0]:.3f} s")
+```
+
+```text
+0
+1107 flat tops at -6.0 dBFS, the first at 0.007 s
+```
+
+Turning a clipped recording down does not bring back what was cut, but nothing is at
+full scale any more, where the report counts it. What stays is that the highest points
+of the clip are all at one level, and flat. [`find_flat_tops`][kudio.core.inspection.find_flat_tops]
+lists the places where three samples or more in a row are within two steps of 16 bits
+of the highest sample, or of the lowest, and the clip falls away steeply on both sides.
+Plain dither on the way back to 16 bits, one step wide or triangular, does not hide them;
+a noise-shaped one hides some of them or nearly all. It takes two such places. What is
+at full scale is left to the report, so no place is told by both.
+
+I have tried it on speech that I cut myself, in a program, and not on recordings that are
+known to have been clipped in a recorder and turned down afterwards.
+
+None found does not mean that nothing was clipped. The tops are no longer flat where the
+clip was resampled after it was cut, after a filter or MP3, or with noise of more than a step
+or two over them, and where a part of the clip was made louder after it was cut, only that
+part is looked at.
+
+A square wave with two values and no others is found though nothing was clipped. So is a low
+tone in 8 bits or mu-law, or in a soft 16-bit recording that was turned up, where a dither or
+a fade came after and filled in the levels, and so is most speech brought to a higher rate by
+writing each sample three times. Music that a limiter has pressed against one level may be
+found too.
+
+Two kinds of clip cannot be judged, which is not the same as having none, and `reason` is
+not empty then. `'too quiet'` is a clip that is all under -40 dBFS, or empty. `'few levels'`
+is one whose samples are far apart, as in 8 bits, mu-law and A-law, or in a soft 16-bit
+recording that was turned up after it was stored: a round peak rests on one level there as a
+flat top does. So in such a clip a top is told only where the clip falls away from it by more
+levels than from any round peak. Speech that was cut off in 8 bits mostly has those and is
+found, with no `reason`. Where there are no two of them, a clip in 8 bits, mu-law or A-law
+always gets `'few levels'`, whether it was cut or not. A 16-bit recording that was turned up
+gets it only if two of its peaks do rest on a level; in most speech none do, and `reason` is
+empty. A test tone that is the same again after a few samples has few levels too, and may get
+it though it was cut.
+
+A long file goes in blocks, as with the gaps, those of one file in order: `margin=0.01`
+is enough here, and [`FlatTops.join`][kudio.core.inspection.FlatTops.join] puts them
+together. Only then is it known how high the file goes, so join them before you look: a
+block by itself can have flat tops that are lower than the top of the file, and are gone
+once joined.
 
 ### Where one file ends and the next begins
 
@@ -433,6 +493,7 @@ test set's mean SRMR, WADA-SNR or DNSMOS ([Command line](../cli.md#inspecting-a-
 | [`audio_report`][kudio.core.report.audio_report] | two channels, an empty clip, a rate that is not a positive number, samples so large that the power of a frame is past what float64 holds ([`FeatureError`][kudio.exceptions.FeatureError]) | NaN or inf samples are measured anyway, with a warning, and their count is the only finding; `lufs` is nan under 0.4 s |
 | [`tonal_lines`][kudio.core.lines.tonal_lines] | two channels, NaN or inf, samples so large that the power of a frame is past what float64 holds (`FeatureError`) | |
 | [`find_gaps`][kudio.core.inspection.find_gaps] | two channels, NaN or inf; a `min_seconds` under 16 samples, which the default is at 300 Hz and below (`FeatureError`) | |
+| [`find_flat_tops`][kudio.core.inspection.find_flat_tops] | two channels, NaN or inf (`FeatureError`) | silence, an empty clip and one too quiet have `'too quiet'` as the `reason`, and one whose samples are far apart `'few levels'`; one that never moves has none |
 | [`seam_ratio`][kudio.core.inspection.seam_ratio] | two channels, NaN or inf (`FeatureError`) | nan for a clip shorter than 512 samples, and between two clips of silence |
 | [`find_repeats`][kudio.core.repeats.find_repeats] | arrays without `sr=`, paths with it, both in one list, an array with NaN or inf; a `min_seconds` under 128 samples or over 2,097,152, 43.69 s at 48 kHz (`FeatureError`); a file that is not there, cannot be read or has NaN or inf in it (`AudioIOError`) | a clip shorter than `min_seconds` is passed over; files of different rates are not compared |
 | [`same_channels`][kudio.core.channels.same_channels] | two of different lengths, either of them with channels of its own, NaN or inf, samples so large that the power of a frame is past what float64 holds (`FeatureError`) | under 4096 samples, and where both are near silent, `reason` says so, and the levels are nan |

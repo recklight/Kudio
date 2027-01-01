@@ -8,13 +8,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+For recordings nobody has the original of. The names are new in 5.5, and may still change
+in the next minor version:
+
+- `find_flat_tops` tells where a clip was clipped and turned down afterwards, which
+  `audio_report` cannot see, because it counts at full scale. A `FlatTops` has when each
+  of them begins and the level they are at, and is empty where there are none. Where that
+  cannot be told, in a clip that is too quiet or whose samples are far apart, as in 8 bits,
+  its `reason` says so. I have tried it on speech I cut myself, not on recordings known to
+  have been clipped.
 - `same_channels` tells whether the two channels of a recording are one recording twice,
   as a recorder with one microphone writes them, or two. It lines them up, by 512
   samples at the most, and takes the first off the second at the level that leaves the
   least: a `SameChannels` has the difference in level, the delay, whether the second is
   upside down and what is left. Where nothing can be told, under 4096 samples or with
   both near silent, its `reason` says so. `SameChannels.from_blocks` does the same for a
-  file too long to hold. The names may still change in the next minor version.
+  file too long to hold.
 
 ### Changed
 
@@ -45,6 +54,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the modes, or `require` beside a kudio-fast without the counts, stops them
   before anything is scored rather than at each pair.
   `siib_gauss` has no neighbours to count and is as it was.
+
+### Fixed
+
+- `Gaps.join` takes the blocks of one file, each of them once. Given those of two files, one
+  after the other, it laid them over each other and gave the gaps of both as if they were in
+  one, and a file given twice came out like one given once. That is a `FeatureError` now. The
+  blocks of one file may come in any order, as before.
+- `Gaps.join` leaves out what lies before the *start* and after the *end* that `file_blocks`
+  was given. The blocks there have a *margin* past them, and it gave the gaps in that margin
+  too, a gap across the edge at its full length, and a `step` and an `around_std` that took in
+  the samples outside. It gives what `find_gaps` gives for that part of the file now.
+  For that it looks at the blocks at the two edges again, so with a *start* or an *end* the
+  gaps have to be those of one channel. Found in a mean of the channels they are refused there.
 
 ## [5.4.0] - 2026-12-28
 

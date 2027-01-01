@@ -184,6 +184,7 @@ CONTRACT = {
     'tonal_lines': C(kudio.tonal_lines, dict(P), ('y',),
                      dict(min_prominence_db='num', resolution_hz='pos', max_lines='count0')),
     'find_gaps': C(kudio.find_gaps, dict(P), ('y',), dict(min_seconds='pos')),
+    'find_flat_tops': C(kudio.find_flat_tops, dict(P), ('y',)),
     'seam_ratio': C(kudio.seam_ratio, dict(previous=Y, following=OTHER),
                     ('previous', 'following')),
     'find_repeats': C(_twice, dict(P), ('y',), dict(min_seconds='pos')),
@@ -337,7 +338,7 @@ def _kind(name):
 #: what a function gives back, and the settings the functions in CONTRACT take
 RECORDS = {
     'Alignment', 'CompositeScore', 'CsiiScore', 'PitScore', 'BssEval', 'ErrorCounts', 'DetCurve',
-    'DiarizationErrors', 'Turn', 'F0Errors', 'AudioInfo', 'ConvertResult', 'Block', 'Gaps',
+    'DiarizationErrors', 'Turn', 'F0Errors', 'AudioInfo', 'ConvertResult', 'Block', 'Gaps', 'FlatTops',
     'LoudnessCurve', 'AudioReport', 'TonalLines', 'DnsmosScore', 'MetricInfo', 'ConfidenceInterval',
     'PermutationResult', 'DatasetScore', 'MetricSummary', 'PitchTrack', 'Reverberation', 'Pair',
     'Label', 'EnhanceFolderResult', 'CustomEnhancer', 'Method', 'Param', 'EnhanceResult', 'STFT',

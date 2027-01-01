@@ -237,6 +237,7 @@ MONO = {
     'align(ref)': lambda y: kudio.align(y, Y[100:], SR),
     'align(deg)': lambda y: kudio.align(Y, y, SR),
     'find_gaps': lambda y: kudio.find_gaps(y, SR).step,
+    'find_flat_tops': lambda y: kudio.find_flat_tops(y, SR).times,
     'seam_ratio(previous)': lambda y: kudio.seam_ratio(y, Y),
     'seam_ratio(following)': lambda y: kudio.seam_ratio(Y, y),
     'same_channels(first)': lambda y: kudio.same_channels(y, OTHER).residual_db,

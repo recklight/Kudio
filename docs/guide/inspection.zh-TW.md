@@ -23,6 +23,7 @@ take = 0.05 * voice * words + 0.002 * rng.standard_normal(t.size)
 | 技術上有沒有毛病？ | [`audio_report`][kudio.core.report.audio_report] | 核心安裝 |
 | 有沒有突出的嗡聲或尖鳴？ | [`tonal_lines`][kudio.core.lines.tonal_lines] | 核心安裝 |
 | 有沒有掉樣本，掉在哪裡？ | [`find_gaps`][kudio.core.inspection.find_gaps] | 核心安裝 |
+| 是不是削峰了，之後才調小聲？ | [`find_flat_tops`][kudio.core.inspection.find_flat_tops] | 核心安裝 |
 | 這個檔接得上前一個檔嗎？ | [`seam_ratio`][kudio.core.inspection.seam_ratio] | 核心安裝 |
 | 有沒有一段出現兩次？ | [`find_repeats`][kudio.core.repeats.find_repeats] | 核心安裝 |
 | 兩個聲道是不是同一份？ | [`same_channels`][kudio.core.channels.same_channels] | 核心安裝 |
@@ -86,7 +87,8 @@ content stops at 3816 Hz, although a 16000 Hz file holds up to 8000 Hz — it wa
 ```
 
 樣本要在滿刻度 0.999 以上、連續 `clip_run`（3）個以上，才算被削峰；超過 1.0 的浮點音訊
-其實還完整，只會列為峰值問題。
+其實還完整，只會列為峰值問題。削峰之後又調小聲的，這裡數不到，要用
+[`find_flat_tops`](#clipped-and-turned-down-afterwards) 找。
 
 ![錄音和它升取樣後的版本的平均頻譜，標出報告在 4 kHz 比較的兩個頻帶](../images/inspection-bandwidth-light.webp#only-light)
 ![錄音和它升取樣後的版本的平均頻譜，標出報告在 4 kHz 比較的兩個頻帶](../images/inspection-bandwidth-dark.webp#only-dark)
@@ -106,8 +108,8 @@ neighbourhood; 50.00 Hz comb, 5 lines (harmonics 1-5)`。它只說哪些頻率�
 
 ## 空白、接縫和重複 {#gaps-seams-and-repeats}
 
-報告量的是整段錄音，一小時裡少了半秒，它的數字一個都不會動。這三個函式找的是位置。它們是 5.3
-新加的，下一個次版本還可能改。
+報告量的是整段錄音，一小時裡少了半秒，它的數字一個都不會動。這四個函式找的是位置。它們是 5.3
+新加的，`find_flat_tops` 是 5.5，下一個次版本還可能改。
 
 ### 空白 {#gaps}
 
@@ -151,7 +153,48 @@ True
 
 [`Gaps.join`][kudio.core.inspection.Gaps.join] 把各塊的空白合起來，和整個檔一次找的結果相同，
 條件是 `margin` 至少有 `min_seconds` 加 0.1 s。沒給 `margin` 時各塊不重疊，跨在接縫上的空白會
-漏掉，所以會拒絕。多聲道的檔案請傳 `block.samples[:, 0]` 這樣的一欄，每個聲道各自合併。
+漏掉，所以會拒絕。兩個檔的塊一起給也會拒絕：每個檔都從 0 開始數，兩邊的空白會混成一個檔的樣子，所以
+一個檔合併一次。多聲道的檔案請傳 `block.samples[:, 0]` 這樣的一欄，每個聲道各自合併。有給 `start` 和
+`end` 時，`margin` 超出去的部分不算。
+
+### 削峰之後又調小聲 {#clipped-and-turned-down-afterwards}
+
+```python
+quiet = 0.5 * hot                    # the clipped take from above, 6 dB down
+print(kudio.audio_report(quiet, sr).clipped_samples)
+tops = kudio.find_flat_tops(quiet, sr)
+print(f"{len(tops)} flat tops at {tops.level_dbfs:.1f} dBFS, the first at {tops.times[0]:.3f} s")
+```
+
+```text
+0
+1107 flat tops at -6.0 dBFS, the first at 0.007 s
+```
+
+削峰的錄音調小聲，被削掉的不會回來，只是樣本不在滿刻度上了，報告就數不到。留下來的是：整段最高
+的地方都在同一個位準，而且是平的。[`find_flat_tops`][kudio.core.inspection.find_flat_tops] 列出
+這種地方：連續三個以上的樣本，和整段最高（或最低）的樣本差在 16 位元的兩階以內，兩側又很快就掉
+下去。存回 16 位元時加的是一般的 dither（一階寬的或三角的），還是找得到；帶噪音整形的會蓋掉一部分，
+重的幾乎全蓋掉。要有兩處以上才算。在滿刻度上的留給報告數，同一處不會兩邊都報。
+
+我是用程式把語音削平來試的，沒有用真的在錄音機裡錄爆、之後又調小聲的檔試過。
+
+沒有找到，不代表沒有削峰。削峰之後又重新取樣、濾波、存成 MP3，或上面多了一兩階以上的雜訊，頂端就
+不平了；削峰之後有一段又被調大聲的，只看得到那一段。
+
+只有兩種值的方波沒有削峰也會列出來。8 位元、μ-law 或小聲錄完再調大的低音，後來又加過 dither 或淡入淡出
+的也會；用每個樣本重複三次的方式升取樣的語音，大半也會。被限幅器壓在同一個位準的音樂可能會。
+
+有兩種檔是看不出來，不是沒有，這時 `reason` 不是空的。`'too quiet'` 是整段都在 -40 dBFS 以下，或是
+空的。`'few levels'` 是樣本的值隔得很開的檔，像 8 位元、μ-law、A-law，還有很小聲存成 16 位元、之後
+再調大聲的：正常的波峰也會停在同一階上，和削平的分不開。所以這種檔裡，只有兩側掉得比正常波峰能掉的還多階
+的才列出來。在 8 位元裡削平的語音大多有這種地方，照樣找得到，`reason` 是空的。8 位元、μ-law、A-law 沒有
+兩處以上的一律回 `'few levels'`，不管有沒有削過；調大聲的 16 位元檔，要真的有波峰停在同一階上才回，語音
+大多沒有，`reason` 是空的。幾個樣本就重複一次的測試音，值也只有幾種，削過的也可能回 `'few levels'`。
+
+長檔和空白一樣分塊讀，同一個檔的塊照順序給，這裡 `margin=0.01` 就夠，再用
+[`FlatTops.join`][kudio.core.inspection.FlatTops.join] 接起來。整支讀完才知道最高到哪裡，所以要接
+起來再看：單獨一塊可能會有比整支的頂端低的平頂，接起來就不算了。
 
 ### 一個檔的結尾和下一個檔的開頭 {#where-one-file-ends-and-the-next-begins}
 
@@ -385,6 +428,7 @@ print(score.summary())
 | [`audio_report`][kudio.core.report.audio_report] | 兩個聲道、空的片段、不是正數的取樣率、大到一幀的功率 float64 放不下的樣本（[`FeatureError`][kudio.exceptions.FeatureError]） | 含 NaN 或 inf 的片段照樣量，發出警告，唯一的發現就是個數；短於 0.4 s 時 `lufs` 是 nan |
 | [`tonal_lines`][kudio.core.lines.tonal_lines] | 兩個聲道、NaN 或 inf、大到一幀的功率 float64 放不下的樣本（`FeatureError`） | |
 | [`find_gaps`][kudio.core.inspection.find_gaps] | 兩個聲道、NaN 或 inf；`min_seconds` 不到 16 個樣本，300 Hz 以下用預設值就會這樣（`FeatureError`） | |
+| [`find_flat_tops`][kudio.core.inspection.find_flat_tops] | 兩個聲道、NaN 或 inf（`FeatureError`） | 靜音、空的片段、太小聲的，`reason` 是 `'too quiet'`；樣本的值隔得很開的是 `'few levels'`；值從頭到尾不變的是沒有 |
 | [`seam_ratio`][kudio.core.inspection.seam_ratio] | 兩個聲道、NaN 或 inf（`FeatureError`） | 任一段短於 512 個樣本，或兩段都是靜音時得到 nan |
 | [`find_repeats`][kudio.core.repeats.find_repeats] | 陣列沒給 `sr=`、路徑卻給了、一份清單裡兩種都有、陣列裡有 NaN 或 inf；`min_seconds` 不到 128 個樣本或超過 2,097,152 個（48 kHz 是 43.69 s）（`FeatureError`）；不存在、讀不了或含 NaN 或 inf 的檔案（`AudioIOError`） | 比 `min_seconds` 短的片段略過；取樣率不同的檔案不互相比 |
 | [`same_channels`][kudio.core.channels.same_channels] | 兩個長度不同、其中一個自己就有好幾個聲道、NaN 或 inf、大到一幀的功率 float64 放不下的樣本（`FeatureError`） | 不到 4096 個樣本，或兩個都接近無聲時，`reason` 會說明，音量那兩欄是 nan |

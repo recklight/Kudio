@@ -205,6 +205,7 @@ REST = {
     'schroeder_curve': 'kudio.schroeder_curve(rir)[:100].sum()',
     'align': 'float(kudio.align(ref, deg, sr)[0].size)',
     'find_gaps': 'float(len(kudio.find_gaps(clip, sr).found))',
+    'find_flat_tops': 'float(len(kudio.find_flat_tops(clip, sr)))',
     'seam_ratio': 'kudio.seam_ratio(clip, ref)',
     'find_repeats': 'kudio.find_repeats([wav, wav])[0].duration',
     'same_channels': 'kudio.same_channels(clip, clip).gain_db',
