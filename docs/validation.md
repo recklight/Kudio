@@ -3,8 +3,9 @@
 Each metric in the table below was compared with the implementation its
 published numbers come from, or, where there is none, with its definition
 worked out a second way; `tonal_lines`, `find_gaps`, `find_flat_tops`, `seam_ratio`,
-`find_repeats`, `same_channels` and the band limit, clipping count and sample
-grid of `audio_report` have neither and are checked on signals whose answer is known.
+`find_repeats`, `same_channels`, `background_noise`, `find_changes` and the band limit,
+clipping count and sample grid of `audio_report` have neither and are checked on signals
+whose answer is known.
 The sections under the table say where each definition comes from, and the last
 ones how to run the scripts in `tools/validation/`.
 Differences are absolute unless marked relative.
@@ -41,10 +42,12 @@ scripts, since their recordings are not committed.
 | `audio_report`'s `clipped_samples`, `full_scale_samples` | no implementation; 1000 smooth peaks, 409 cut sines, an overdriven voice | no smooth peak counted; every plateau of a sine driven 1.01 times or more counted in full |
 | `audio_report`'s `sample_step`, `grid_bits` | no implementation; 7 known grids and 4 clips without one | 0 |
 | `find_gaps` | no implementation; 200 gaps put into noise, 90 minutes of noise without one; the same files whole and in blocks | all 200 found and nothing else; none in the 90 minutes, but up to 2290 stretches in six of them are `unsure` where the noise is under half a step; 0 between blocks and whole |
-| `find_flat_tops` | no implementation; the 10,802 clean clips of VoiceBank-DEMAND's training set at 16 and at 48 kHz, as they are, turned down to a peak of -30 and -39.5 dBFS, and stored at -36 and -30 dBFS and turned up to -3; 520 and 208 of them cut, turned down by 6 to 30 dB and dithered. I settled the limits on these clips, and I cut them in a program, so recordings may do worse | none is found in them as they are; of the clips turned down or up, 0.02% at the most, but for a peak of -39.5 dBFS at 48 kHz, where it is 0.34%; cut at 0.7 of the peak, 95.8% are found at 16 kHz and 99.5% at 48, and cut at 0.9, 25% and 79 to 88% |
+| `find_flat_tops` | no implementation; the 10,802 clean clips of VoiceBank-DEMAND's training set at 16 and at 48 kHz, as they are, turned down to a peak of -30 and -39.5 dBFS, and stored at -36 and -30 dBFS and turned up to -3; 520 and 208 of them cut, turned down by 6 to 30 dB and dithered. I settled the limits on these clips, and I cut them in a program, so recordings may do worse | none is found in them as they are; of the clips turned down or up, 0.02% at the most, but for a peak of -39.5 dBFS at 48 kHz, where it is 0.34%; cut at 0.7 of the peak, 95.8% are found at 16 kHz and 99.5% at 48, and cut at 0.9, where a cut often leaves fewer than the two it takes, 25% and 79 to 88% |
 | `seam_ratio` | no implementation; 6000 cuts in each of three noises, with 0, 1 and 137 samples missing; the same in speech, clean and in noise, with 0 missing at all of its 65 million places | with none missing 1.36 at the most in noise, and over 2 at 224 of the 65 million places in speech; with 137 missing over 2 in 99.7% of the seams under 200 Hz, 75.0% under 1 kHz, 30.7% in speech, none in white noise |
 | `find_repeats` | no implementation; 1800 passages of exactly `min_seconds` copied from one clip into another; 2 hours of noise without a copy | all 1800 found in the right place and nothing else; none in the 2 hours |
 | `same_channels` | no implementation; the six microphones of each of two meetings in the [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/), two by two, in 911 stretches of 30 s; 156 clips of VoiceBank-DEMAND's training set, each beside a copy that is upside down, 3 samples later, up to 20 dB softer and rounded to 16 bits by itself. I settled the limits on these recordings, so others may do worse | no two microphones told as one, and -8.9 dB left between the closest two; with the first at -35 to -60 dBFS RMS every copy is found, but for one at -80 dBFS with dither, where none is |
+| `background_noise` | no implementation; 4160 clips of 26 talkers of VoiceBank-DEMAND's training set at 16 kHz with noise at 0 to 20 dB, and 720 at 48 kHz; 180 stretches of noise alone. The thresholds were settled on the same talkers, so others may do worse | at 5 to 20 dB a number for 83% of the clips at 16 kHz, 0.6 dB too high on average and within 5 dB in 99.5%; a number for 15 of the 180 |
+| `find_changes` | no implementation; 1344 changes put into 5.3 hours of recordings: two meetings of the [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/), and 26 talkers of VoiceBank-DEMAND's training set one at a time. The thresholds were chosen on the same two meetings, so others may do worse | all 624 found with one talker, within 1 s; 570 of 720 in the meetings, 91 of them more than 1 s off; told of the recordings as they are: once in 3.15 hours of the meetings, never in the other 2.18; 4 times in 6.08 hours of two meetings the thresholds were not chosen on |
 
 ## Hu and Loizou's measures and the composite
 
@@ -333,9 +336,20 @@ stored in 16 bits with triangular dither:
 | 0.7 | 95.8% | 99.5% |
 | 0.5 | 99.6% | 100% |
 
-The limits were settled on these clips, and a program cuts more cleanly than a recorder,
-so neither table says how it does on recordings I have not seen. No script of
-`tools/validation/` works these out.
+That is of all the clips I cut, also of those in which fewer than two places came out flat
+for three samples, and there is nothing to find in them: cut at 0.9 they are 391 of the 520
+and 26 of the 208. Of the others at 16 kHz 98 to 99% are found.
+
+The limits were settled on the clips of these two tables. On recordings that had no part in
+that, 1594 sentences of four other talkers of VoiceBank-DEMAND and two other meetings of the
+[AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/), nothing is found in them as
+they are, and something in 3 of 1648 copies at 48 kHz turned down by 30 dB. I cut the
+sentences at 16 kHz, clean and in noise, and turned them down by 6 and 20 dB, with dither and
+without: of those in which two places or more came out flat, 99.9% are found at 0.7 and 97.8%
+or more at 0.9. At 48 kHz, and for 30 dB, I have only the clips of the table, on which the
+limits were settled: cut at 0.9 and turned down by 30 dB, 165 of 182 are found there, 91%.
+A program cuts more cleanly than a recorder, so a clip from one may do worse, and no script
+of `tools/validation/` works these numbers out.
 
 ## Two channels: `same_channels`
 
@@ -404,6 +418,70 @@ else is told. Of 100 passages one sample short of 500 ms none is told. A buffer
 written 2, 17 or 30 times is one passage. Nothing is told in silence, in tones of
 50, 441 and 1000 Hz, and in 30 minutes each of noise of 0.1, 0.12, 0.2 and 0.5
 steps, where most samples are 0 and long stretches are equal by chance.
+
+## Background noise: `background_noise`
+
+Defined by
+:   kudio itself. The frames that [`vad`][kudio.core.vad.vad] leaves out are the pauses,
+    and the floor is their mean power, without the stretches of a second or less that are
+    12 dB over their median. A lull of up to 0.2 s does not end a stretch. The SNR is the
+    mean power of the other frames less the floor, over the floor. It is given where the clip
+    has speech for a quarter of it or more, and where that has the syllables and the changes
+    from vowel to consonant of speech.
+
+The talkers are 26 of the 28 of VoiceBank-DEMAND's training set.[^vbd] Of each I put some
+sentences together, 20 s or more, with pauses of none, 30, 50 or 70% of the clip between them,
+and added one of the ten noises that come with it, or white noise. The level of the voice is
+taken from the clean clip, over what is within 25 dB of its loud parts. At 16 kHz, with
+two sets of sentences at 0 to 20 dB and one at 30:
+
+| SNR, in dB | 0 | 5 | 10 | 15 | 20 | 30 |
+|---|---|---|---|---|---|---|
+| clips with a number | 30% | 67% | 87% | 88% | 89% | 98% |
+| off by, on average | +4.7 | +1.7 | +0.7 | +0.3 | -0.3 | -2.2 |
+| 90% of them are off by | +2.5 to +6.3 | -0.6 to +4.4 | -1.1 to +3.4 | -1.1 to +2.7 | -1.9 to +2.1 | -8.2 to +1.3 |
+
+| Pauses put in, 5 to 20 dB | none | 30% | 50% | 70% |
+|---|---|---|---|---|
+| clips with a number | 96% | 94% | 90% | 49% |
+| off by, on average | +0.1 | +0.9 | +0.7 | +0.5 |
+
+At 48 kHz, with every third talker, all of the 458 numbers at 5 to 20 dB are within 5 dB, and
+80% of the clips have one. The floor is 1 dB too low on average, and by 5 dB or more in 6% of
+the clips at 16 kHz. Of 15 s of noise with nobody talking 15 in 180 have an SNR, 8 of them the
+noise of a meeting room. There was no reverberation in any of it, the thresholds were settled
+on the same talkers, and no script of `tools/validation/` works these numbers out.
+
+## Changes: `find_changes`
+
+Defined by
+:   kudio itself. The quietest tenth of every 10 s is taken, each second. A change is where
+    the medians of that over the two minutes before and the two minutes after are 5 dB or
+    more apart, and the 80th percentile of the quieter side is 2.5 dB or more under the
+    20th of the louder one.
+
+I put changes into recordings at 16 kHz, one at a time, at moments drawn at random 40 s or
+more from either end: the gain turned by -6, +6 or -12 dB, or white noise that comes on 6, 10
+or 15 dB above the quietest tenth of the frames and stays. The meetings are
+ES2004a and IS1009a of the [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/),
+each recorded by four headsets and two microphones on the table. The talkers are 26 of
+VoiceBank-DEMAND's training set,[^vbd] their clean sentences put one after another with 0.2 to
+2 s between them, over white noise 30 dB under the voice. These were told within 20 s of where
+they are, out of 120 in the meetings and 104 in the talkers:
+
+| | -6 dB | +6 dB | -12 dB | noise, 6 dB | noise, 10 dB | noise, 15 dB |
+|---|---|---|---|---|---|---|
+| meetings | 62 | 56 | 114 | 101 | 118 | 119 |
+| one talker | 104 | 104 | 104 | 104 | 104 | 104 |
+
+With one talker all are within 1 s. In the meetings 91 of the 570 are not. Before anything was
+put in, one change was told in 3.15 hours of the meetings and none in 2.18 hours of the talkers.
+The thresholds were chosen on the same two meetings, so expect less of others.
+
+Two meetings that had no part in that are TS3003a and EN2002a, again with four headsets and
+two microphones on the table. Left as they are, 4 changes were told in 6.08 hours, which is
+0.66 an hour: one in each of four of the six recordings of EN2002a, 45 to 64 s from the start.
+At two of them a low sound does stop. `tools/validation/` has no script for `find_changes`.
 
 ## SNR, SI-SDR, STOI and SDR
 

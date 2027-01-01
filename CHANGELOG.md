@@ -24,6 +24,14 @@ in the next minor version:
   upside down and what is left. Where nothing can be told, under 4096 samples or with
   both near silent, its `reason` says so. `SameChannels.from_blocks` does the same for a
   file too long to hold.
+- `background_noise` tells how loud the background is, in all and under 300 Hz, up to
+  4 kHz and over that, and how far the talker is above it. What it cannot tell is nan, and
+  `floor_reason` or `snr_reason` says why. `BackgroundNoise.from_blocks` does it for a file
+  too long to hold.
+- `find_changes` tells when the gain of a recording is turned, or a noise starts or stops
+  and stays, with the level of the background and of the voice before and after. It goes by
+  the quiet parts, so another talker over the same noise is not told. Where the pauses are
+  all zeros, one is. It takes 40 s or more, whole or in blocks (`Changes.from_blocks`).
 
 ### Changed
 
@@ -67,6 +75,11 @@ in the next minor version:
   the samples outside. It gives what `find_gaps` gives for that part of the file now.
   For that it looks at the blocks at the two edges again, so with a *start* or an *end* the
   gaps have to be those of one channel. Found in a mean of the channels they are refused there.
+
+### Documentation
+
+- `estimated_snr_db` of `audio_report` is described as what it is, how far the loud frames
+  are above the quiet ones. It is not an SNR. What it gives has not changed.
 
 ## [5.4.0] - 2026-12-28
 

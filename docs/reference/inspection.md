@@ -4,6 +4,10 @@
 
 ::: kudio.core.lines
 
+::: kudio.core.background
+
+::: kudio.core.changes
+
 ::: kudio.core.inspection
     options:
       filters: ["!^_", "!^Transient$", "!^find_transients$"]

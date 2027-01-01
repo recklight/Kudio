@@ -61,7 +61,8 @@ TOP_LEVEL_NAMES = [
     # a long recording: a block at a time, what is missing in it and what is there twice
     'file_blocks', 'Block', 'find_gaps', 'Gaps', 'seam_ratio', 'find_repeats',
     # what else a recorder leaves
-    'find_flat_tops', 'FlatTops',
+    'find_flat_tops', 'FlatTops', 'background_noise', 'BackgroundNoise',
+    'find_changes', 'Changes', 'Change',
 ]
 
 

@@ -206,6 +206,8 @@ REST = {
     'align': 'float(kudio.align(ref, deg, sr)[0].size)',
     'find_gaps': 'float(len(kudio.find_gaps(clip, sr).found))',
     'find_flat_tops': 'float(len(kudio.find_flat_tops(clip, sr)))',
+    'background_noise': 'kudio.background_noise(clip, sr).floor_dbfs',
+    'find_changes': 'kudio.find_changes(np.r_[np.tile(clip, 41), 2 * np.tile(clip, 41)], sr).found[0].time',
     'seam_ratio': 'kudio.seam_ratio(clip, ref)',
     'find_repeats': 'kudio.find_repeats([wav, wav])[0].duration',
     'same_channels': 'kudio.same_channels(clip, clip).gain_db',

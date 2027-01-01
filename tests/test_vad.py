@@ -526,3 +526,40 @@ def test_the_frames_are_not_all_spread_out_at_once(call, sr, most):
         finally:
             tracemalloc.stop()
     assert peak < most * len(y), round(peak / len(y))
+
+
+def _sentence(sr, seed):
+    """Words of a gliding voice, every other one with a hiss before it, over some noise."""
+    rng = np.random.default_rng(seed)
+    parts = []
+    for i in range(6):
+        t = np.arange(round(rng.uniform(0.08, 0.5) * sr)) / sr
+        turns = 2 * np.pi * np.cumsum(np.linspace(*rng.uniform(100, 220, 2), len(t))) / sr
+        hiss = np.diff(rng.standard_normal(round(0.08 * sr) + 1))
+        parts += [0.05 * hiss * (i % 2), sum(np.sin(k * turns) / k for k in range(1, 9)),
+                  np.zeros(round(rng.uniform(0.05, 0.6) * sr))]
+    y = 0.1 * np.concatenate(parts)
+    return y + rng.uniform(0.001, 0.02) * rng.standard_normal(len(y))
+
+
+@pytest.mark.parametrize("sr, seed, settings, spans", [
+    (8000, 0, dict(), [(0.009999999999999995, 0.5), (0.9099999999999999, 1.34),
+        (1.5799999999999998, 1.96), (2.14, 2.4299999999999997), (2.5100000000000002, 3.01),
+        (3.24, 3.48)]),
+    (16000, 1, dict(), [(0.009999999999999995, 0.44), (0.84, 1.46),
+        (1.5899999999999999, 1.9000000000000001), (2.31, 2.65), (2.99, 3.23),
+        (3.6700000000000004, 4.2299999999999995)]),
+    (44100, 2, dict(), [(0.009999999999999995, 0.33999999999999997), (0.5499999999999999, 1.04),
+        (1.24, 1.6300000000000001), (1.8399999999999999, 2.3099999999999996),
+        (2.8400000000000003, 3.15), (3.4400000000000004, 4.0200000000000005)]),
+    (16000, 3, dict(pad=0, min_silence=0.05), [(0.06, 0.22), (0.78, 1.32), (1.71, 1.92),
+        (2.18, 2.46), (2.92, 3.23), (3.47, 3.69)]),
+    (16000, 4, dict(threshold_db=3.0, flatness_max=0.6), [(0.009999999999999995, 0.63),
+        (1.0899999999999999, 1.5), (1.63, 2.71), (3.22, 3.4699999999999998),
+        (3.5500000000000003, 4.16)]),
+    (48000, 5, dict(band=(100, 4000), frame=0.02, hop=0.007), [
+        (0.012999999999999998, 0.5670000000000001), (1.014, 1.526), (1.833, 2.429),
+        (2.8200000000000003, 3.0799999999999996), (3.632, 3.941), (4.388, 4.710999999999999)]),
+])
+def test_the_spans_are_these_to_the_last_bit(sr, seed, settings, spans):
+    assert kudio.vad(_sentence(sr, seed), sr, **settings) == spans

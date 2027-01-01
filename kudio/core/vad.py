@@ -119,7 +119,8 @@ def _no_floor(where: str, db: np.ndarray, harmonic: np.ndarray, floor: float,
     """Warn of an empty answer that a clip with nothing quieter in it to take
     a floor from gave, most of it harmonic: a vowel held from end to end does
     that, and so does a steady hum."""
-    if not np.isfinite(threshold_db) or loudest - floor >= threshold_db + _NO_FLOOR_DB:
+    if not where or not np.isfinite(threshold_db) or (
+            loudest - floor >= threshold_db + _NO_FLOOR_DB):
         return
     heard = np.isfinite(db) & (db > loudest - FLOOR_REL_DB)
     share = float(np.mean(harmonic[heard]))
@@ -274,8 +275,7 @@ def _spans(y, sr, where: str, *, threshold_db, flatness_max, min_speech, min_sil
         else:
             y = lowpass(y, sr, cutoff=high)
 
-    size = max(16, int(round(frame * sr)))
-    step = max(1, int(round(hop * sr)))
+    size, step = _sizes(sr, frame, hop)
     fits(y, where, FeatureError, power=size)
     frames = frame_view(y, size, step)
     if band is not None:
@@ -288,10 +288,24 @@ def _spans(y, sr, where: str, *, threshold_db, flatness_max, min_speech, min_sil
             keep, _ = _band_bins(frames.shape[1], sr, low, high)
             if np.count_nonzero(keep) < 2:     # nothing to be flat or peaky across
                 return []
-    n_frames = frames.shape[0]
-    duration = len(y) / sr
+    return _decided(by_blocks(lambda part: _measured(part, keep), frames), len(y), sr, where,
+                    threshold_db=threshold_db, flatness_max=flatness_max, min_speech=min_speech,
+                    min_silence=min_silence, pad=pad, frame=frame, hop=hop)
 
-    rms, flatness, zcr = by_blocks(lambda part: _measured(part, keep), frames)
+
+def _sizes(sr: float, frame: float = FRAME, hop: float = HOP) -> Tuple[int, int]:
+    """How many samples a frame has, and how many lie between two."""
+    return max(16, int(round(frame * sr))), max(1, int(round(hop * sr)))
+
+
+def _decided(measured: np.ndarray, length: int, sr: float, where: str, *, threshold_db,
+             flatness_max, min_speech, min_silence, pad, frame, hop
+             ) -> List[Tuple[float, float]]:
+    """The spans of speech in a clip of *length* samples, from what :func:`_measured` gives
+    of its frames. An empty *where* keeps the warning of a clip with no quiet part back."""
+    rms, flatness, zcr = measured
+    size, step = _sizes(sr, frame, hop)
+    n_frames, duration = len(rms), length / sr
     with np.errstate(divide='ignore'):
         db = 20.0 * np.log10(np.maximum(rms, 0.0))
     finite = db[np.isfinite(db)]
@@ -323,7 +337,7 @@ def _spans(y, sr, where: str, *, threshold_db, flatness_max, min_speech, min_sil
     starts = np.nonzero(edges == 1)[0]
     stops = np.nonzero(edges == -1)[0]
     spans = [(float(a * step) / sr,
-              float(min((b - 1) * step + size, len(y))) / sr)
+              float(min((b - 1) * step + size, length)) / sr)
              for a, b in zip(starts, stops)]
     if n_frames == 1:                          # clip shorter than one frame
         spans = [(0.0, duration)] if speech[0] else []

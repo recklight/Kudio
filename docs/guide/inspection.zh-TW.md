@@ -29,7 +29,9 @@ take = 0.05 * voice * words + 0.002 * rng.standard_normal(t.size)
 | 兩個聲道是不是同一份？ | [`same_channels`][kudio.core.channels.same_channels] | 核心安裝 |
 | 聽起來多大聲？ | [`loudness`][kudio.core.loudness.loudness] 和旁邊的函式 | 核心安裝 |
 | 殘響多重？ | [`srmr`][kudio.core.srmr.srmr] | 核心安裝 |
-| 語音比雜訊高多少？ | [`wada_snr`][kudio.core.wada.wada_snr] | 核心安裝 |
+| 背景多大聲，語音比它高多少？ | [`background_noise`][kudio.core.background.background_noise] | 核心安裝 |
+| 增益是什麼時候被轉動的，雜訊是什麼時候開始的？ | [`find_changes`][kudio.core.changes.find_changes] | 核心安裝 |
+| 把樣本當成高斯雜訊裡的乾淨語音，SNR 是多少？ | [`wada_snr`][kudio.core.wada.wada_snr] | 核心安裝 |
 | 聽的人會怎麼說？ | [`dnsmos`][kudio.core.dnsmos.dnsmos] | `kudio[dnsmos]` 和 DNS-Challenge 的權重 |
 
 旁邊有乾淨原始錄音的，請到[品質評估](metrics.md)評分；所有頁面列在
@@ -67,9 +69,9 @@ print(report.problems())
 | `lufs`、`rms_dbfs` | 整合響度（短於 0.4 s 是 `nan`）和單純的 RMS | 不列 |
 | `non_finite_samples` | NaN 或 inf 的樣本 | 有就列，而且只列這一項 |
 
-SNR 估計是從最安靜的一成音框讀出底噪，所以需要含雜訊的停頓：沒有停頓時會讀到大約 1 dB，
-意思是不知道，不是很差。全部通過只是
-技術上的結論；聽起來如何要看 [DNSMOS](#dnsmos-what-a-listener-would-say)。
+`estimated_snr_db` 是大聲的音框比安靜的高多少，不是 SNR，通常比真的 SNR 高。要 SNR 請用
+[`background_noise`](#how-loud-the-background-is)。沒有含雜訊的停頓時，`estimated_snr_db` 會讀到
+大約 1 dB，意思是不知道，不是很差。全部通過只是技術上的結論；聽起來如何要看 [DNSMOS](#dnsmos-what-a-listener-would-say)。
 
 ### 削峰與頻寬受限 {#clipping-and-band-limits}
 
@@ -378,6 +380,115 @@ RT60 1.0 s  SRMR 8.11
 和殘響時用的變體。它最多用 4 個執行緒（[`KUDIO_THREADS`](../getting-started.md#kudio_threads)）。一次算
 很多長度不同的長檔時，scipy 1.10.1 會留著算過的長度，記憶體會一直增加；1.18.1 不會。
 
+## 背景有多大聲 {#how-loud-the-background-is}
+
+```python
+beat = np.sin(2 * np.pi * 4 * t)                  # an s and a vowel, four times a second
+hiss = kudio.highpass(np.random.default_rng(3).standard_normal(t.size), sr, 4000)
+talk = words * (0.05 * voice * np.clip(beat, 0, 1) + 0.01 * hiss * np.clip(-beat, 0, 1))
+fan = 0.03 * kudio.lowpass(np.random.default_rng(4).standard_normal(t.size), sr, 300)
+for clip in (talk + fan, fan):
+    noise = kudio.background_noise(clip, sr)
+    print(f"{noise.floor_dbfs:.1f} dBFS, SNR {noise.snr_db:.1f} dB, {noise.snr_reason!r}")
+```
+
+```text
+-45.1 dBFS, SNR 12.1 dB, ''
+-45.5 dBFS, SNR nan dB, 'no clear speech'
+```
+
+[`background_noise`][kudio.core.background.background_noise] 把 [`vad`][kudio.core.vad.vad] 沒選到的
+地方當成停頓。`floor_dbfs` 是停頓裡雜訊的平均功率；`low_dbfs`、`mid_dbfs`、`high_dbfs` 是其中 300 Hz
+以下、300 Hz 到 4 kHz、4 kHz 以上各有多少。`snr_db` 是有人講話時的功率減掉雜訊，再除以雜訊。這是
+5.5 新加的，下一個次版本還可能改。
+
+SNR 在 5 到 20 dB 之間可以當數字看。我用 VoiceBank-DEMAND 訓練集 28 個講者裡的 26 個試過，加上它附的
+十種雜訊和白雜訊，音量都是已知的；句子之間再插入停頓，最多佔整段的 70%，句子裡原有的停頓另外算。平均讀高
+0.6 dB，給得出數字的裡面 99.5% 差在 5 dB 以內。有 17% 給不出，大多是插了 70% 停頓的。門檻是用
+同一批講者定的，這些檔也都沒有殘響。
+
+5 dB 以下只能說「很吵」。真的是 0 dB 時會讀高 5 dB，所以讀到 5 出頭也可能是 0。20 以上只能說「乾淨」，真的是
+30 dB 時平均讀低 2 dB，二十支裡有一支低 8 dB 以上。回音大的房間，字尾會落在停頓裡，我推測會讀得偏低；很少停頓的人
+也一樣。數字在[驗證方式](../validation.md#background-noise-background_noise)。
+
+看不出來的是 nan，`floor_reason` 和 `snr_reason` 說明原因。算比例時，前後和中間的數位靜音都不算：
+
+| 原因 | 意思 |
+|---|---|
+| `'too short'` | 底噪要 1 秒以上，SNR 要 2 秒以上 |
+| `'digital silence'` | 聲音之間的零，比含雜訊的停頓還多，噪音閘會留下這種檔 |
+| `'no pauses'` | 停頓不到整段的 15% |
+| `'no clear speech'` | 只有 SNR 會有：沒有人講話、講話不到整段的四分之一（字和字之間的停頓算停頓），或被雜訊蓋住了 |
+
+會弄錯的：
+
+- 沒有清楚的說話時，底噪裡可能有沒認出來的說話。
+- 背景裡有別人講話，會當成語音。嘶聲上面每秒響 2 到 8 次的嗶聲或音符也會。沒有人講話、只有雜訊的檔，
+  12 段裡有 1 段會給 SNR。
+- 只有一個短短的字，SNR 常常給不出來。合成的字 0.8 秒、整支 2.9 秒，40 組裡放在檔頭的有 24 組給得出，
+  放在檔尾的 23 組；同一個字也可能放檔頭給得出，放檔尾給不出。
+- 從來沒停過的聲音會當成背景，風扇是，音樂也是。
+- 忽大忽小的雜訊，沒有人講話時底噪讀得偏低：車內、廚房和會議室平均低 4 到 5 dB，最多 8 dB，因為
+  `vad` 把比較大聲的那一部分當成語音了。
+- 停頓裡敲一下不算進底噪：比停頓的中位數大 12 dB 以上、又不超過 1 秒的都不算。一樣大聲但更久的是雜訊，
+  照算，中間安靜不到 0.2 秒的不算斷開。下雨、炒菜這種忽大忽小的聲音，如果只有一部分時間在響，又只比
+  其他停頓大 10 dB 左右，最大聲的那幾下還是會被拿掉，底噪低 1 到 2 dB。
+
+長檔分塊讀，一次一個聲道，結果和整支一起算相同：
+
+```python
+kudio.save_wave("talk.wav", talk + fan, sr)
+blocks = kudio.file_blocks("talk.wav", seconds=7)
+print(f"{kudio.BackgroundNoise.from_blocks(blocks, channel=0).snr_db:.1f} dB")
+```
+
+```text
+12.1 dB
+```
+
+## 錄到一半變了 {#when-the-recording-changes}
+
+```python
+clip = np.tile(talk + 0.1 * fan, 12)              # four minutes
+clip[60 * sr:] *= 0.5                             # the gain is halved after one
+clip[180 * sr:] += np.tile(fan, 3)                # and a fan comes on after three
+for change in kudio.find_changes(clip, sr).found:
+    floor, spoken = change.floor_dbfs, change.speech_dbfs
+    print(f"{change.time:5.1f} s: floor {floor[0]:.0f} to {floor[1]:.0f} dBFS, "
+          f"voice {spoken[0]:.0f} to {spoken[1]:.0f} dBFS")
+```
+
+```text
+ 60.0 s: floor -66 to -72 dBFS, voice -34 to -40 dBFS
+180.0 s: floor -72 to -44 dBFS, voice -40 to -39 dBFS
+```
+
+[`find_changes`][kudio.core.changes.find_changes] 拿某一刻前兩分鐘的安靜部分，和後兩分鐘的比，差 5 dB
+以上就列出來。靠近頭尾的地方一邊有 20 秒就比：安靜的那一邊要有 9 秒以上，大聲的那一邊要有 17 秒以上，
+才列得出來。每一處都有背景和說話聲在前後各是多少 dB：轉動增益時兩個一起動，雜訊開始時只有背景動。
+背景是那一邊所有停頓的平均，找變化只看最安靜的那幾段，所以停頓裡有呼吸聲或遠處的人聲時，前後兩個背景
+可能差不到 5 dB。那一邊的零比有雜訊的停頓還長時，背景是 nan。`find_changes` 是 5.5 新加的，下一個次版本
+還可能改。
+
+`found` 是空的、`reason` 也是空的，意思是沒有找到。短於 40 秒的看不出來，`reason` 是 `'too short'`；
+不是零的部分不到 40 秒，是 `'digital silence'`。
+
+列出來的不一定是壞掉，開窗也是變化。這些不會列：
+
+- 換人講話，或講的人走遠了，只要停頓裡有雜訊，而且沒有變；
+- 100 秒左右以內又變回去，或接著又變一次的；
+- 慢慢變的，前兩分鐘和後兩分鐘差不到 5 dB。變得比較快、又一直在變的，大約一分鐘列一次；
+- 錄到一半斷掉，後面全是零的。零在這裡不算，當作不存在，要用 `find_gaps`
+  [來找](#gaps-seams-and-repeats)；
+- 增益減半或加倍，在我拿來定門檻的那兩場會議裡大約有一半找不到，因為背景本來就忽大忽小，而 6 dB 只比
+  5 dB 多一點。
+
+有兩種情形背景沒變也會列。停頓全是零的檔，像噪音閘或通話軟體留下來的，能看的只有說話聲，換成一個大聲或小聲
+5 dB 的人就算變化。幾乎不停頓地講很久，講完的那一刻也會列。一個人講話、雜訊很穩的錄音，我試過的每一處
+時間都差在 1 秒內；會議裡六處有一處差得更多。數字在[驗證方式](../validation.md#changes-find_changes)。
+
+長檔用 `kudio.Changes.from_blocks`，用法和 `BackgroundNoise.from_blocks` 一樣。
+
 ## 雜訊有多大：WADA-SNR {#how-noisy-wada-snr}
 
 ```python
@@ -395,7 +506,8 @@ for snr_db in (0, 10, 20):
 ```
 
 [`wada_snr`][kudio.core.wada.wada_snr] 從樣本分布有多尖讀出 SNR。[^wada] 20 dB 以上時語音
-本身的影響比雜訊大，所以讀到很高的值就當作「乾淨」。
+本身的影響比雜訊大，所以讀到很高的值就當作「乾淨」。停頓會讓它讀低：白雜訊、0 到 10 dB、8 個講者，
+停頓佔一半時平均低 2.4 到 3.0 dB，佔七成時低 4.3 到 4.6。
 
 ## DNSMOS：聽的人會怎麼說 {#dnsmos-what-a-listener-would-say}
 
@@ -429,6 +541,8 @@ print(score.summary())
 | [`tonal_lines`][kudio.core.lines.tonal_lines] | 兩個聲道、NaN 或 inf、大到一幀的功率 float64 放不下的樣本（`FeatureError`） | |
 | [`find_gaps`][kudio.core.inspection.find_gaps] | 兩個聲道、NaN 或 inf；`min_seconds` 不到 16 個樣本，300 Hz 以下用預設值就會這樣（`FeatureError`） | |
 | [`find_flat_tops`][kudio.core.inspection.find_flat_tops] | 兩個聲道、NaN 或 inf（`FeatureError`） | 靜音、空的片段、太小聲的，`reason` 是 `'too quiet'`；樣本的值隔得很開的是 `'few levels'`；值從頭到尾不變的是沒有 |
+| [`background_noise`][kudio.core.background.background_noise] | 兩個聲道、NaN 或 inf、低於 1000 Hz 的取樣率、大到一幀的功率 float64 放不下的樣本；不是同一個檔、沒有照順序的塊（`FeatureError`） | 看不出來的是 nan，旁邊有原因 |
+| [`find_changes`][kudio.core.changes.find_changes] | 和 `background_noise` 相同 | 短於 40 秒的 `reason` 是 `'too short'`，不是零的部分不到 40 秒的是 `'digital silence'` |
 | [`seam_ratio`][kudio.core.inspection.seam_ratio] | 兩個聲道、NaN 或 inf（`FeatureError`） | 任一段短於 512 個樣本，或兩段都是靜音時得到 nan |
 | [`find_repeats`][kudio.core.repeats.find_repeats] | 陣列沒給 `sr=`、路徑卻給了、一份清單裡兩種都有、陣列裡有 NaN 或 inf；`min_seconds` 不到 128 個樣本或超過 2,097,152 個（48 kHz 是 43.69 s）（`FeatureError`）；不存在、讀不了或含 NaN 或 inf 的檔案（`AudioIOError`） | 比 `min_seconds` 短的片段略過；取樣率不同的檔案不互相比 |
 | [`same_channels`][kudio.core.channels.same_channels] | 兩個長度不同、其中一個自己就有好幾個聲道、NaN 或 inf、大到一幀的功率 float64 放不下的樣本（`FeatureError`） | 不到 4096 個樣本，或兩個都接近無聲時，`reason` 會說明，音量那兩欄是 nan |

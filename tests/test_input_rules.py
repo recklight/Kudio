@@ -43,6 +43,14 @@ NOISE = (0.05 * np.random.default_rng(1).standard_normal(4000)).astype(np.float3
 SPEC = kudio.waveform_to_spectrogram(Y)
 
 
+def _turned_down(y):
+    """*y* again and again for 41 s, and for 41 more at a quarter of the level."""
+    times, along = 41 * SR // max(y.shape), int(np.argmax(y.shape))
+    middle = 2.0 ** (8 * y.itemsize - 1) if y.dtype.kind == 'u' else 0.0
+    quieter = ((y - middle) / 4 + middle).astype(y.dtype)
+    return np.concatenate([y] * times + [quieter] * times, axis=along)
+
+
 def _manager(**kwargs):
     manager = kudio.AudioDataManager()
     manager.add_new_file("take", wave=[Y], **kwargs)
@@ -238,6 +246,8 @@ MONO = {
     'align(deg)': lambda y: kudio.align(Y, y, SR),
     'find_gaps': lambda y: kudio.find_gaps(y, SR).step,
     'find_flat_tops': lambda y: kudio.find_flat_tops(y, SR).times,
+    'background_noise': lambda y: kudio.background_noise(y, SR).floor_dbfs,
+    'find_changes': lambda y: round(kudio.find_changes(_turned_down(y), SR).found[0].time),
     'seam_ratio(previous)': lambda y: kudio.seam_ratio(y, Y),
     'seam_ratio(following)': lambda y: kudio.seam_ratio(Y, y),
     'same_channels(first)': lambda y: kudio.same_channels(y, OTHER).residual_db,

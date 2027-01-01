@@ -30,7 +30,9 @@ take = 0.05 * voice * words + 0.002 * rng.standard_normal(t.size)
 | Are its two channels one recording twice? | [`same_channels`][kudio.core.channels.same_channels] | the core install |
 | How loud does it sound? | [`loudness`][kudio.core.loudness.loudness] and the functions beside it | the core install |
 | How reverberant is it? | [`srmr`][kudio.core.srmr.srmr] | the core install |
-| How far is the speech above its noise? | [`wada_snr`][kudio.core.wada.wada_snr] | the core install |
+| How loud is the background, and how far is the speech above it? | [`background_noise`][kudio.core.background.background_noise] | the core install |
+| When was the gain turned, or when did a noise start? | [`find_changes`][kudio.core.changes.find_changes] | the core install |
+| What would the SNR be if the samples were spread as clean speech in Gaussian noise is? | [`wada_snr`][kudio.core.wada.wada_snr] | the core install |
 | What would a listener say? | [`dnsmos`][kudio.core.dnsmos.dnsmos] | `kudio[dnsmos]` and the DNS-Challenge weights |
 
 A recording that has its clean original beside it is scored on
@@ -70,9 +72,11 @@ stereo file a channel at a time.
 | `lufs`, `rms_dbfs` | integrated loudness (`nan` under 0.4 s) and plain RMS | never |
 | `non_finite_samples` | samples that are NaN or inf | any, reported alone |
 
-The SNR estimate reads the floor off the quietest tenth of the frames, so it
-needs pauses that hold noise: without them it reads about 1 dB, which means
-unknown, not bad. Passing everything is a technical verdict only;
+`estimated_snr_db` is how far the loud frames are above the quiet ones, and not an
+SNR. It mostly reads higher than one;
+[`background_noise`](#how-loud-the-background-is) gives an SNR. Without pauses that hold
+noise `estimated_snr_db` reads about 1 dB, which means unknown, not bad. Passing
+everything is a technical verdict only;
 [DNSMOS](#dnsmos-what-a-listener-would-say) judges how it sounds.
 
 ### Clipping and band limits
@@ -440,6 +444,138 @@ noise and reverberation together. It runs on up to four threads
 different lengths its memory keeps growing under scipy 1.10.1, which holds on to
 what it worked out for a length; under 1.18.1 it does not.
 
+## How loud the background is
+
+```python
+beat = np.sin(2 * np.pi * 4 * t)                  # an s and a vowel, four times a second
+hiss = kudio.highpass(np.random.default_rng(3).standard_normal(t.size), sr, 4000)
+talk = words * (0.05 * voice * np.clip(beat, 0, 1) + 0.01 * hiss * np.clip(-beat, 0, 1))
+fan = 0.03 * kudio.lowpass(np.random.default_rng(4).standard_normal(t.size), sr, 300)
+for clip in (talk + fan, fan):
+    noise = kudio.background_noise(clip, sr)
+    print(f"{noise.floor_dbfs:.1f} dBFS, SNR {noise.snr_db:.1f} dB, {noise.snr_reason!r}")
+```
+
+```text
+-45.1 dBFS, SNR 12.1 dB, ''
+-45.5 dBFS, SNR nan dB, 'no clear speech'
+```
+
+[`background_noise`][kudio.core.background.background_noise] takes what
+[`vad`][kudio.core.vad.vad] leaves out as the pauses. `floor_dbfs` is the mean power of
+the noise in them, and `low_dbfs`, `mid_dbfs` and `high_dbfs` are what of it is under
+300 Hz, up to 4 kHz and over that. `snr_db` is the power while somebody talks, less the
+noise, over the noise. It is new in 5.5, and may still change in the next minor version.
+
+From 5 to 20 dB the SNR can be read as a number. I tried it on 26 of the 28 talkers of
+VoiceBank-DEMAND's training set, with the ten noises that come with it and white noise added
+at a known level, and with pauses put between the sentences for up to 70% of the clip, on
+top of those in them. It was 0.6 dB too high on average, and within 5 dB in 99.5% of the
+clips it gave a number for. For 17% it gave none, most of them with the 70%. The thresholds
+were chosen on the same talkers, and there was no reverberation.
+
+Under 5 dB it only says that the noise is loud. It reads 5 dB too high at 0, so just over 5
+may be 0 as well. Over 20 it only says that the clip is clean, and at 30 it is 2 dB too low
+on average, and 8 or more in one of twenty. I would expect it to read too low in a room
+that rings on, where the ends of the words are in the pauses, and for a talker who leaves
+few pauses. [How I checked it](../validation.md#background-noise-background_noise) has the
+numbers.
+
+What cannot be told is nan, and `floor_reason` and `snr_reason` say why. Digital silence
+before, after and in between is left out of the shares:
+
+| Reason | What it means |
+|---|---|
+| `'too short'` | under 1 s for the floor, under 2 s for the SNR |
+| `'digital silence'` | more zeros between the sounds than pauses with noise in them, as a noise gate leaves it |
+| `'no pauses'` | under 15% of the clip is pauses |
+| `'no clear speech'` | for the SNR only: nobody talks, or for under a quarter of the clip with the pauses between the words counted as pauses, or the noise is over it |
+
+What it gets wrong:
+
+- With no clear speech, the floor may have speech in it that was not made out.
+- Talkers in the background are taken for speech. So are beeps and notes that come 2 to 8
+  times a second over a hiss, and 1 in 12 of the clips of noise with nobody talking had an
+  SNR.
+- One short word is often not enough for an SNR. Of 40 made-up ones, 0.8 s of them in a clip
+  of 2.9 s, 24 had one at the start of the clip and 23 at the end, and the same word can have
+  one at the start and none at the end.
+- A sound that never stops is the background, music as much as a fan.
+- Noise that comes and goes reads too low while nobody talks: by 4 to 5 dB on average in a
+  car, a kitchen and a meeting, and by 8 at the most, because `vad` took the louder part of
+  it for speech.
+- A knock in a pause is left out of the floor: whatever is 12 dB over the median level of
+  the pauses is, for a second or less. What is as loud for longer is noise, and counts, and
+  a lull of up to 0.2 s does not end it. Rain or a frying pan that is there for only a part
+  of the clip, some 10 dB over the rest and louder and softer by turns, still has its loudest
+  moments left out, and the floor is 1 to 2 dB too low.
+
+A long file goes in blocks, one channel at a time, and gives what the whole of it does:
+
+```python
+kudio.save_wave("talk.wav", talk + fan, sr)
+blocks = kudio.file_blocks("talk.wav", seconds=7)
+print(f"{kudio.BackgroundNoise.from_blocks(blocks, channel=0).snr_db:.1f} dB")
+```
+
+```text
+12.1 dB
+```
+
+## When the recording changes
+
+```python
+clip = np.tile(talk + 0.1 * fan, 12)              # four minutes
+clip[60 * sr:] *= 0.5                             # the gain is halved after one
+clip[180 * sr:] += np.tile(fan, 3)                # and a fan comes on after three
+for change in kudio.find_changes(clip, sr).found:
+    floor, spoken = change.floor_dbfs, change.speech_dbfs
+    print(f"{change.time:5.1f} s: floor {floor[0]:.0f} to {floor[1]:.0f} dBFS, "
+          f"voice {spoken[0]:.0f} to {spoken[1]:.0f} dBFS")
+```
+
+```text
+ 60.0 s: floor -66 to -72 dBFS, voice -34 to -40 dBFS
+180.0 s: floor -72 to -44 dBFS, voice -40 to -39 dBFS
+```
+
+[`find_changes`][kudio.core.changes.find_changes] compares the quiet parts of the two
+minutes before a moment with those of the two minutes after it, and tells the moment where
+they are 5 dB or more apart. At the ends of a clip 20 s are enough: a change is told there
+where the quieter side lasts 9 s or more and the louder one 17. Each change has the level of
+the background and of the voice before and after: both move when the gain is turned, and
+only the background when a noise starts. The background is the mean of all the pauses on
+that side, and the change is found by the quietest parts alone: with breaths or a talker
+further off in the pauses, the two levels can be less than 5 dB apart. It is nan where the
+zeros on that side last longer than the pauses with noise in them. `find_changes` is new in
+5.5, and may still change in the next minor version.
+
+An empty `found` with an empty `reason` says that none was found. A clip under 40 s cannot
+be told, and has `'too short'` as its `reason`; one with under 40 s of anything but zeros has
+`'digital silence'`.
+
+What is told need not be a fault: a window that is opened is a change too. These are not
+told:
+
+- another talker, or one who walks away from the microphone, as long as there is noise in
+  the pauses and it stays as it was;
+- a change that is taken back, or followed by another, within 100 s or so;
+- a slow one, of less than 5 dB from two minutes to the next two. A faster one that goes on
+  and on is told once a minute or so;
+- a recording that stops, with nothing but zeros from there on. Zeros are left out here, as
+  if they were not there; `find_gaps` [has them](#gaps-seams-and-repeats);
+- about half of the times the gain is halved or doubled in the two meetings I set it with,
+  where the background comes and goes by itself. That is 6 dB, not far over the 5.
+
+Two things are told though the background is the same. Where the pauses are all zeros, as a
+noise gate or a call leaves them, there is only the voice to go by, and one who talks 5 dB
+louder or more quietly than the one before is a change. And so is the end of a long talk
+with hardly a pause in it. With one talker in a steady noise the time was within 1 s in
+every recording I tried; in the meetings it is further off in one of six. [How I checked
+it](../validation.md#changes-find_changes) has the numbers.
+
+`kudio.Changes.from_blocks` does it for a long file, as `BackgroundNoise.from_blocks` does.
+
 ## How noisy: WADA-SNR
 
 ```python
@@ -458,7 +594,9 @@ for snr_db in (0, 10, 20):
 
 [`wada_snr`][kudio.core.wada.wada_snr] reads the SNR off how peaked the samples
 are.[^wada] Above 20 dB the speech decides more than the noise, so read high
-values as "clean".
+values as "clean". Pauses make it read low: with white noise at 0 to 10 dB and 8 talkers,
+by 2.4 to 3.0 dB on average where half of the clip is pauses, and by 4.3 to 4.6 where 70%
+is.
 
 ## DNSMOS: what a listener would say
 
@@ -494,6 +632,8 @@ test set's mean SRMR, WADA-SNR or DNSMOS ([Command line](../cli.md#inspecting-a-
 | [`tonal_lines`][kudio.core.lines.tonal_lines] | two channels, NaN or inf, samples so large that the power of a frame is past what float64 holds (`FeatureError`) | |
 | [`find_gaps`][kudio.core.inspection.find_gaps] | two channels, NaN or inf; a `min_seconds` under 16 samples, which the default is at 300 Hz and below (`FeatureError`) | |
 | [`find_flat_tops`][kudio.core.inspection.find_flat_tops] | two channels, NaN or inf (`FeatureError`) | silence, an empty clip and one too quiet have `'too quiet'` as the `reason`, and one whose samples are far apart `'few levels'`; one that never moves has none |
+| [`background_noise`][kudio.core.background.background_noise] | two channels, NaN or inf, a rate under 1000 Hz, samples so large that the power of a frame is past what float64 holds; blocks that are not one file's, in order (`FeatureError`) | nan for what cannot be told, with the reason beside it |
+| [`find_changes`][kudio.core.changes.find_changes] | as `background_noise` | a clip under 40 s has `'too short'` as the `reason`, one with under 40 s of anything but zeros `'digital silence'` |
 | [`seam_ratio`][kudio.core.inspection.seam_ratio] | two channels, NaN or inf (`FeatureError`) | nan for a clip shorter than 512 samples, and between two clips of silence |
 | [`find_repeats`][kudio.core.repeats.find_repeats] | arrays without `sr=`, paths with it, both in one list, an array with NaN or inf; a `min_seconds` under 128 samples or over 2,097,152, 43.69 s at 48 kHz (`FeatureError`); a file that is not there, cannot be read or has NaN or inf in it (`AudioIOError`) | a clip shorter than `min_seconds` is passed over; files of different rates are not compared |
 | [`same_channels`][kudio.core.channels.same_channels] | two of different lengths, either of them with channels of its own, NaN or inf, samples so large that the power of a frame is past what float64 holds (`FeatureError`) | under 4096 samples, and where both are near silent, `reason` says so, and the levels are nan |

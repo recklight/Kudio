@@ -97,8 +97,9 @@ class AudioReport:
     :param noise_floor_dbfs: the 10th percentile of the frame levels, with the
         DC offset taken out, in dBFS; ``-inf`` when a tenth of the frames or
         more are digital silence.
-    :param estimated_snr_db: loud frames against quiet frames -- an estimate,
-        not a measurement.
+    :param estimated_snr_db: how far the loud frames (their 95th percentile) are
+        above the quiet ones (their 10th). It is no SNR, and mostly reads higher
+        than one; :func:`kudio.background_noise` gives an SNR.
     :param bandwidth_hz: highest frequency still within 50 dB of the spectrum's
         peak.
     :param band_limited: the content stops at an edge with nothing but an empty
