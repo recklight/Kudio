@@ -11,7 +11,8 @@ hide:
 ![Kudio, audio processing](assets/banner.webp)
 
 Kudio 是處理音訊的 Python 函式庫，主要對象是語音。它能[讀寫檔案](guide/audio-files.md)、
-在沒有乾淨版本可比對時[檢查一段錄音](guide/inspection.md)、找出[語音和它的音高](guide/speech.md)、
+在沒有乾淨版本可比對時[檢查一段錄音](guide/inspection.md)（削峰、空白、背景多大聲、什麼時候變了）、
+找出[語音和它的音高](guide/speech.md)、
 [剪輯與擴增](guide/editing.md)片段、算[頻譜圖和模型特徵](guide/features.md)、
 像房間和電話線那樣[劣化音訊](guide/degradation.md)、[建立含雜訊的資料集](guide/synthesis.md)、
 [降噪](guide/enhancement.md)、[品質評估](guide/metrics.md)和[錄音](guide/live-audio.md)。

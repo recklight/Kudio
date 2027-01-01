@@ -467,19 +467,28 @@ the noise in them, and `low_dbfs`, `mid_dbfs` and `high_dbfs` are what of it is 
 300 Hz, up to 4 kHz and over that. `snr_db` is the power while somebody talks, less the
 noise, over the noise. It is new in 5.5, and may still change in the next minor version.
 
-From 5 to 20 dB the SNR can be read as a number. I tried it on 26 of the 28 talkers of
-VoiceBank-DEMAND's training set, with the ten noises that come with it and white noise added
-at a known level, and with pauses put between the sentences for up to 70% of the clip, on
-top of those in them. It was 0.6 dB too high on average, and within 5 dB in 99.5% of the
-clips it gave a number for. For 17% it gave none, most of them with the 70%. The thresholds
-were chosen on the same talkers, and there was no reverberation.
+From 5 to 20 dB the SNR can be read as a number, in a clip of 10 s or more. I tried it on 26
+of the 28 talkers of VoiceBank-DEMAND's training set, with the ten noises that come with it
+and white noise added at a known level, and with pauses put between the sentences for up to
+70% of the clip, on top of those in them. It was 0.6 dB too high on average, and within 5 dB
+in 99.5% of the clips it gave a number for. For 17% it gave none, most of them with the 70%.
+The thresholds were chosen on the same talkers. For four others, in clips of about 10 and
+40 s, it gave a number for 86%, and 98.8% of those were within 5 dB. There was no
+reverberation in any of it.
+
+A single sentence is often too short. Of 1180 noisy ones of these four talkers, most of them
+2 to 4 s long, 57% had a number, and 94% of those were within 5 dB. The others all read too
+high. The worst, 2.3 s long and at 8 dB, read 27. So a short clip with a high SNR may be a
+noisy one.
 
 Under 5 dB it only says that the noise is loud. It reads 5 dB too high at 0, so just over 5
-may be 0 as well. Over 20 it only says that the clip is clean, and at 30 it is 2 dB too low
-on average, and 8 or more in one of twenty. I would expect it to read too low in a room
-that rings on, where the ends of the words are in the pauses, and for a talker who leaves
-few pauses. [How I checked it](../validation.md#background-noise-background_noise) has the
-numbers.
+may be 0 as well. At 5 it is 2 dB too high on average, and 2.5 where nobody talks for half of
+the clip or more. Where the only pauses are those in the sentences, the floor can be too high
+there: by 3 to 4 dB in 1 of 6 clips. Over 20 the SNR only says that the clip is clean, and at
+30 it is 2 dB too low on average, and 8 or more in one of twenty. I would expect it to read
+too low in a room that rings on, where the ends of the words are in the pauses, and for a
+talker who leaves few pauses. [How I checked it](../validation.md#background-noise-background_noise)
+has the numbers.
 
 What cannot be told is nan, and `floor_reason` and `snr_reason` say why. Digital silence
 before, after and in between is left out of the shares:
@@ -495,15 +504,19 @@ What it gets wrong:
 
 - With no clear speech, the floor may have speech in it that was not made out.
 - Talkers in the background are taken for speech. So are beeps and notes that come 2 to 8
-  times a second over a hiss, and 1 in 12 of the clips of noise with nobody talking had an
-  SNR.
+  times a second over a hiss.
+- Noise with nobody talking has an SNR now and then: 15 of 180 clips with the noises the
+  thresholds were chosen on, and of others 8 of 404 with no voices in them, all of a kitchen,
+  and 14 of 268 with voices, 12 of them of a meeting. These 22 read 1 to 8 dB.
+- Over the noise of a meeting room the clip reads too clean: 13 of 69 by more than 5 dB, and
+  10 at the most.
 - One short word is often not enough for an SNR. Of 40 made-up ones, 0.8 s of them in a clip
   of 2.9 s, 24 had one at the start of the clip and 23 at the end, and the same word can have
   one at the start and none at the end.
 - A sound that never stops is the background, music as much as a fan.
-- Noise that comes and goes reads too low while nobody talks: by 4 to 5 dB on average in a
-  car, a kitchen and a meeting, and by 8 at the most, because `vad` took the louder part of
-  it for speech.
+- Noise that comes and goes reads too low while nobody talks: by 4 to 8 dB on average in a
+  car, a kitchen, a meeting, an office, a bus and a metro, because `vad` took the louder part
+  of it for speech. By 11 at the most, but for 10 s of an office that read 24 too low.
 - A knock in a pause is left out of the floor: whatever is 12 dB over the median level of
   the pauses is, for a second or less. What is as loud for longer is noise, and counts, and
   a lull of up to 0.2 s does not end it. Rain or a frying pan that is there for only a part

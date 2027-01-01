@@ -10,8 +10,8 @@
 
 [English](README.md) | 繁體中文
 
-Kudio 是處理音訊的 Python 函式庫，以語音為主：檔案、特徵、效果、房間與電話線路、含雜訊資料的
-合成、降噪、錄音，以及語音論文會回報的指標。
+Kudio 是處理音訊的 Python 函式庫，以語音為主：檔案、特徵、檢查沒有乾淨版本可比對的錄音、效果、
+房間與電話線路、含雜訊資料的合成、降噪、錄音，以及語音論文會回報的指標。
 
 [文件](https://recklight.github.io/Kudio/zh-TW/)裡有每個部分的指南、命令列、API 參考，以及
 [每個指標怎麼和它的參考實作比對](https://recklight.github.io/Kudio/zh-TW/validation/)。

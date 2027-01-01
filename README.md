@@ -10,9 +10,9 @@
 
 English | [繁體中文](README.zh-TW.md)
 
-Kudio is a Python library for audio, speech most of all: files, features,
-effects, rooms and phone lines, noisy-data synthesis, denoising, recording, and
-the metrics speech papers report.
+Kudio is a Python library for audio, speech most of all: files, features, checks
+on a recording that has no clean original, effects, rooms and phone lines,
+noisy-data synthesis, denoising, recording, and the metrics speech papers report.
 
 The [documentation](https://recklight.github.io/Kudio/) has a guide to each
 part, the command line, the API reference, and

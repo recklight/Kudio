@@ -14,7 +14,8 @@ hide:
 Kudio is a Python library for audio, speech most of all. It
 [reads and writes files](guide/audio-files.md),
 [checks a recording](guide/inspection.md) with no clean copy to compare it
-with, finds [speech and its pitch](guide/speech.md),
+with (clipping, gaps, how loud the background is and when it changes), finds
+[speech and its pitch](guide/speech.md),
 [edits and augments](guide/editing.md) clips, computes
 [spectrograms and model features](guide/features.md),
 [degrades audio](guide/degradation.md) the way rooms and phone lines do,

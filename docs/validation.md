@@ -46,7 +46,7 @@ scripts, since their recordings are not committed.
 | `seam_ratio` | no implementation; 6000 cuts in each of three noises, with 0, 1 and 137 samples missing; the same in speech, clean and in noise, with 0 missing at all of its 65 million places | with none missing 1.36 at the most in noise, and over 2 at 224 of the 65 million places in speech; with 137 missing over 2 in 99.7% of the seams under 200 Hz, 75.0% under 1 kHz, 30.7% in speech, none in white noise |
 | `find_repeats` | no implementation; 1800 passages of exactly `min_seconds` copied from one clip into another; 2 hours of noise without a copy | all 1800 found in the right place and nothing else; none in the 2 hours |
 | `same_channels` | no implementation; the six microphones of each of two meetings in the [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/), two by two, in 911 stretches of 30 s; 156 clips of VoiceBank-DEMAND's training set, each beside a copy that is upside down, 3 samples later, up to 20 dB softer and rounded to 16 bits by itself. I settled the limits on these recordings, so others may do worse | no two microphones told as one, and -8.9 dB left between the closest two; with the first at -35 to -60 dBFS RMS every copy is found, but for one at -80 dBFS with dither, where none is |
-| `background_noise` | no implementation; 4160 clips of 26 talkers of VoiceBank-DEMAND's training set at 16 kHz with noise at 0 to 20 dB, and 720 at 48 kHz; 180 stretches of noise alone. The thresholds were settled on the same talkers, so others may do worse | at 5 to 20 dB a number for 83% of the clips at 16 kHz, 0.6 dB too high on average and within 5 dB in 99.5%; a number for 15 of the 180 |
+| `background_noise` | no implementation; 4160 clips of 26 talkers of VoiceBank-DEMAND's training set at 16 kHz with noise at 0 to 20 dB, and 720 at 48 kHz; 180 stretches of noise alone. The thresholds were settled on these. At 5 to 20 dB also 2160 clips of four other talkers and 1180 single sentences of theirs, and 672 stretches of noise alone | at 5 to 20 dB and 16 kHz a number for 83% of the clips, 0.6 dB too high on average and within 5 dB in 99.5%; of the other talkers 86% and 98.8%, and of the single sentences 57% and 93.7%, the rest too high; a number for 15 of the 180 and 22 of the 672 |
 | `find_changes` | no implementation; 1344 changes put into 5.3 hours of recordings: two meetings of the [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/), and 26 talkers of VoiceBank-DEMAND's training set one at a time. The thresholds were chosen on the same two meetings, so others may do worse | all 624 found with one talker, within 1 s; 570 of 720 in the meetings, 91 of them more than 1 s off; told of the recordings as they are: once in 3.15 hours of the meetings, never in the other 2.18; 4 times in 6.08 hours of two meetings the thresholds were not chosen on |
 
 ## Hu and Loizou's measures and the composite
@@ -449,8 +449,39 @@ two sets of sentences at 0 to 20 dB and one at 30:
 At 48 kHz, with every third talker, all of the 458 numbers at 5 to 20 dB are within 5 dB, and
 80% of the clips have one. The floor is 1 dB too low on average, and by 5 dB or more in 6% of
 the clips at 16 kHz. Of 15 s of noise with nobody talking 15 in 180 have an SNR, 8 of them the
-noise of a meeting room. There was no reverberation in any of it, the thresholds were settled
-on the same talkers, and no script of `tools/validation/` works these numbers out.
+noise of a meeting room. The thresholds were settled on these talkers.
+
+Four talkers of the corpus had no part in that, the other two of the training set and the two
+of the test set. I put their sentences together in clips of about 10 and 40 s, as they are or
+with pauses between them, so that nobody talks for half or 70% of the clip, and added white
+noise and the noises of the corpus, five of which were new as well. The single sentences are
+the noisy files of the corpus as they come, at 16 kHz. At 5 to 20 dB:
+
+| | Clips | With a number | Within 5 dB | On average | The worst |
+|---|---|---|---|---|---|
+| 16 kHz, 10 and 40 s | 2160 | 86.3% | 98.8% | +0.7 | +10.1 |
+| 48 kHz, 10 s, the two of the test set | 720 | 86.9% | 99.4% | +0.9 | +5.2 |
+| single sentences | 1180 | 56.5% | 93.7% | +1.4 | +19.0 |
+
+Every clip that is further off than 5 dB reads too high. At 16 kHz there are 22 of them, 13
+with the noise of a meeting room, where 56 of 69 are within 5 dB. None of the 282
+sentences under 2 s has a number, and 74% of the 800 of 2 to 4 s have one. The worst lasts
+2.3 s and reads 27.2 dB for 8.2. The SNRs the corpus gives for its files are 0.6 dB lower on
+average than mine, and by those 90.1% of 674 numbers are within 5 dB.
+
+At 5 dB the SNR is 2.0 dB too high on average, and 2.5 where nobody talks for half of the clip
+or more. With only the pauses of the sentences the floor is 3 dB or more too high in 31 of 180
+clips, and 3.9 at the most.
+
+Of 672 stretches of noise alone, of 10 and 40 s, 8 of the 404 with no voices in them have an
+SNR, all of a kitchen, and 14 of the 268 with voices, 12 of them of a meeting. They read 1 to
+8 dB. The floor is too low by 4.4 dB on average in the car, 5.3 in the meeting, 5.6 in the bus,
+6.0 in the metro, 6.9 in the kitchen and 7.9 in the office, where one of 10 s is 24 too low,
+and by 3 or less in the others. I put these stretches together from pieces and brought each
+piece to the same level, which makes a lone sound louder than it was.
+
+There was no reverberation in any of these clips, and no script of `tools/validation/` works
+the numbers out.
 
 ## Changes: `find_changes`
 

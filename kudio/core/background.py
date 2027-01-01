@@ -144,7 +144,9 @@ def background_noise(y: np.ndarray, sr: int) -> BackgroundNoise:
     floor, over the floor. Read it as a number from 5 to 20 dB. With 26 talkers of
     VoiceBank-DEMAND's training set, its ten noises and white noise, and no reverberation, it
     gave one for 83% of the clips, and 99.5% of those were within 5 dB of what I had added. The
-    thresholds were chosen on the same talkers.
+    thresholds were chosen on the same talkers. On four others it was 98.8%, in clips of 10 s
+    or more. In single sentences, most of them 2 to 4 s long, it was 94%, and the others all
+    read too high, one of 2.3 s by 19 dB, so a short clip with a high SNR may be a noisy one.
     Under 5 it says that the noise is loud, and no more: it is 5 dB too high at 0, so just over 5
     may be 0 too. Over 20 it says that the clip is clean, and it is too low there, by 2 dB on
     average at 30, because the breath and the ends of the words are in the pauses too. I would
@@ -168,8 +170,9 @@ def background_noise(y: np.ndarray, sr: int) -> BackgroundNoise:
     A sound that goes on evenly from end to end, a chord or a hum, is the background, because
     nothing in the clip tells an organ from a fan.
 
-    The floor is too low where the noise comes and goes and nobody talks: by 4 to 5 dB on
-    average in a car, a kitchen and a meeting, where the louder part was taken for speech.
+    The floor is too low where the noise comes and goes and nobody talks: by 4 to 8 dB on
+    average in a car, a kitchen, a meeting, an office, a bus and a metro, where the louder part
+    was taken for speech.
 
     For a file too long to hold there is :meth:`BackgroundNoise.from_blocks`.
 

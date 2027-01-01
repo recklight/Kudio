@@ -26,8 +26,9 @@ in the next minor version:
   file too long to hold.
 - `background_noise` tells how loud the background is, in all and under 300 Hz, up to
   4 kHz and over that, and how far the talker is above it. What it cannot tell is nan, and
-  `floor_reason` or `snr_reason` says why. `BackgroundNoise.from_blocks` does it for a file
-  too long to hold.
+  `floor_reason` or `snr_reason` says why. Give it 10 s or more: a noisy sentence of 2 to 4 s
+  can come out as a clean one. `BackgroundNoise.from_blocks` does it for a file too long to
+  hold.
 - `find_changes` tells when the gain of a recording is turned, or a noise starts or stops
   and stays, with the level of the background and of the voice before and after. It goes by
   the quiet parts, so another talker over the same noise is not told. Where the pauses are
@@ -805,7 +806,8 @@ later.
   index every recording function takes.
 - `kudio.cite()` gives the Zenodo concept DOI, 10.5281/zenodo.24219274.
 
-[Unreleased]: https://github.com/recklight/Kudio/compare/v5.4.0...HEAD
+[Unreleased]: https://github.com/recklight/Kudio/compare/v5.5.0...HEAD
+[5.5.0]: https://github.com/recklight/Kudio/releases/tag/v5.5.0
 [5.4.0]: https://github.com/recklight/Kudio/releases/tag/v5.4.0
 [5.3.0]: https://github.com/recklight/Kudio/releases/tag/v5.3.0
 [5.2.0]: https://github.com/recklight/Kudio/releases/tag/v5.2.0

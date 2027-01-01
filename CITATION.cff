@@ -5,8 +5,8 @@ abstract: "Audio toolkit, speech most of all: I/O, recording, features, noisy-da
 type: software
 authors:
   - alias: "RL"
-version: "5.4.0"
-date-released: "2026-12-28"
+version: "5.5.0"
+date-released: ""
 # the concept DOI, which Zenodo points at the newest release
 doi: "10.5281/zenodo.24219274"
 license: MIT
