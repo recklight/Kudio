@@ -25,6 +25,7 @@ take = 0.05 * voice * words + 0.002 * rng.standard_normal(t.size)
 | 有沒有掉樣本，掉在哪裡？ | [`find_gaps`][kudio.core.inspection.find_gaps] | 核心安裝 |
 | 這個檔接得上前一個檔嗎？ | [`seam_ratio`][kudio.core.inspection.seam_ratio] | 核心安裝 |
 | 有沒有一段出現兩次？ | [`find_repeats`][kudio.core.repeats.find_repeats] | 核心安裝 |
+| 兩個聲道是不是同一份？ | [`same_channels`][kudio.core.channels.same_channels] | 核心安裝 |
 | 聽起來多大聲？ | [`loudness`][kudio.core.loudness.loudness] 和旁邊的函式 | 核心安裝 |
 | 殘響多重？ | [`srmr`][kudio.core.srmr.srmr] | 核心安裝 |
 | 語音比雜訊高多少？ | [`wada_snr`][kudio.core.wada.wada_snr] | 核心安裝 |
@@ -205,6 +206,44 @@ soundfile 存成 16 位元時，兩種格式的取整方式不一樣，有一半
 WAV、AIFF 和 FLAC 一次讀一小段，用掉的記憶體跟著 `min_seconds` 走：48 kHz 的長檔，預設的 0.5 s
 是 116 MB，10 s 是 239 MB，30 s 是 661 MB，最長的 43.69 s 是 940 MB。MP3 和 Ogg 會整支解碼。
 
+## 兩個聲道，還是同一份 {#two-channels-or-one-twice}
+
+```python
+copy = 0.5 * np.roll(take, 3)                     # 3 samples later, 6 dB down
+hiss = 0.002 * np.random.default_rng(1).standard_normal(t.size)
+another = 0.025 * np.roll(voice * words, 3) + hiss          # with a noise of its own
+for other in (copy, another):
+    both = kudio.same_channels(take, other)
+    print(f"{both.same}: {both.gain_db:+.1f} dB, {both.delay} samples later, "
+          f"{both.residual_db:.0f} dB left")
+```
+
+```text
+True: -6.0 dB, 3 samples later, -120 dB left
+False: -6.0 dB, 3 samples later, -18 dB left
+```
+
+只有一支麥克風的錄音機常常照樣存成立體聲，單聲道的檔匯出成立體聲，看起來也像兩支麥克風。
+[`same_channels`][kudio.core.channels.same_channels] 先把兩個聲道對齊，把第一個調到剩最少的音量，再從第二個
+減掉。剩下的比第二個低 40 dB 以上，就是同一份。其中一個調小聲以後兩個各自存成 16 位元，音量又小的時候，捨入
+會讓剩下的多一點，所以 16 位元的檔，剩下的只要不超過一階，低 20 dB 就算。`inverted` 是第二個上下顛倒，直流
+偏移不算。它是 5.5 新加的，下一個次版本還可能改。
+
+對齊只找前後各 512 個樣本，48 kHz 是 11 ms，16 kHz 是 32 ms；頭尾各 512 個樣本不比。穩定的單音每過一個週期
+又一樣，這時給的是對得上的裡面最短的那個；差半個週期的，是 0 個樣本、上下顛倒。
+
+有一邊另外處理過的複本找不到：加過效果、存過 MP3、重新取樣過的，差的不是整數個樣本的，中間延遲或音量變過的
+也是。有些錄音機會另外錄一個小聲的聲道當備份，和第一個聲道只差在削峰的地方，所以挑一段 `audio_report`
+數不到削峰的來比。兩支麥克風都收到同一個嗡聲或低頻隆隆聲，又比其他聲音大 40 dB 時，會被當成同一份；16 位元的
+檔，聲道在 -50 dBFS 以下、其他聲音又不到一階時，大 20 dB 就會。不是同一份的，`residual_db` 說差多少：混音裡
+放在正中間的人聲，兩個聲道就只差在它旁邊的聲音。在 -1 dB 以上就是沒有關係，`delay` 不用看。
+
+不到 4096 個樣本，或兩個聲道都在 -70 dBFS RMS 以下時，判斷不出來，這和「不一樣」是兩回事：這時 `reason` 是
+`'too short'` 或 `'too quiet'`。只有一個聲道沒聲音，就是不一樣，`reason` 是空的。
+
+長檔分段讀，不用 margin：`kudio.SameChannels.from_blocks(kudio.file_blocks("long.wav"))` 和整支一起讀的
+結果相同。超過兩個聲道時，用 `channels=(0, 2)` 說要比哪兩個。錄音機每幾分鐘換一個檔的，一個檔問一次。
+
 ## 聽起來有多大聲 {#how-loud-it-sounds}
 
 [`loudness`][kudio.core.loudness.loudness] 依 ITU-R BS.1770-4[^bs1770] 給出有門檻的整合響度，
@@ -348,6 +387,7 @@ print(score.summary())
 | [`find_gaps`][kudio.core.inspection.find_gaps] | 兩個聲道、NaN 或 inf；`min_seconds` 不到 16 個樣本，300 Hz 以下用預設值就會這樣（`FeatureError`） | |
 | [`seam_ratio`][kudio.core.inspection.seam_ratio] | 兩個聲道、NaN 或 inf（`FeatureError`） | 任一段短於 512 個樣本，或兩段都是靜音時得到 nan |
 | [`find_repeats`][kudio.core.repeats.find_repeats] | 陣列沒給 `sr=`、路徑卻給了、一份清單裡兩種都有、陣列裡有 NaN 或 inf；`min_seconds` 不到 128 個樣本或超過 2,097,152 個（48 kHz 是 43.69 s）（`FeatureError`）；不存在、讀不了或含 NaN 或 inf 的檔案（`AudioIOError`） | 比 `min_seconds` 短的片段略過；取樣率不同的檔案不互相比 |
+| [`same_channels`][kudio.core.channels.same_channels] | 兩個長度不同、其中一個自己就有好幾個聲道、NaN 或 inf、大到一幀的功率 float64 放不下的樣本（`FeatureError`） | 不到 4096 個樣本，或兩個都接近無聲時，`reason` 會說明，音量那兩欄是 nan |
 | [`loudness`][kudio.core.loudness.loudness] | 短於一個 400 ms 區塊的片段，訊息會指向 `block_size=`；超過五個聲道；大到一個區塊的平方和 float64 放不下的樣本（`FeatureError`） | NaN 或 inf 得到 nan 並發出警告；靜音是 `-inf` |
 | [`loudness_over_time`][kudio.core.loudness.loudness_over_time]、[`loudness_range`][kudio.core.loudness.loudness_range] | 短於 3 s 視窗的片段；大到一個區塊的平方和 float64 放不下的樣本（`FeatureError`）；`loudness_over_time` 可以給短一點的視窗量短片段 | |
 | [`normalize_lufs`][kudio.core.loudness.normalize_lufs] | 大到一個區塊的平方和 float64 放不下的樣本；float32 的片段，會被推過 3.4e38、float32 放不下的目標響度（`FeatureError`） | 被推過滿刻度的樣本照樣超過 1.0 傳回，並發出警告 |

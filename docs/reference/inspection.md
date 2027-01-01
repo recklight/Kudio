@@ -10,6 +10,8 @@
 
 ::: kudio.core.repeats
 
+::: kudio.core.channels
+
 ::: kudio.core.loudness
 
 ::: kudio.core.dnsmos

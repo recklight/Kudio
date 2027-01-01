@@ -239,6 +239,8 @@ MONO = {
     'find_gaps': lambda y: kudio.find_gaps(y, SR).step,
     'seam_ratio(previous)': lambda y: kudio.seam_ratio(y, Y),
     'seam_ratio(following)': lambda y: kudio.seam_ratio(Y, y),
+    'same_channels(first)': lambda y: kudio.same_channels(y, OTHER).residual_db,
+    'same_channels(second)': lambda y: kudio.same_channels(OTHER, y).residual_db,
     'mu_law': kudio.mu_law,
     'a_law': kudio.a_law,
     'bit_depth': kudio.bit_depth,

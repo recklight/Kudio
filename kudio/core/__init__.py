@@ -3,6 +3,7 @@
 and evaluation."""
 from kudio.core.align import MIN_CORRELATION, Alignment, align, find_delay
 from kudio.core.blocks import Block, file_blocks
+from kudio.core.channels import SameChannels, same_channels
 from kudio.core.buffer import AudioBuffer, FetchBuffer
 from kudio.core.evaluator import (
     AudioEvaluate,
@@ -218,6 +219,7 @@ __all__ = [
     'MOMENTARY', 'SHORT_TERM',
     # reference-free inspection
     'AudioReport', 'audio_report', 'TonalLines', 'tonal_lines',
+    'SameChannels', 'same_channels',
     'DnsmosScore', 'dnsmos', 'dnsmos_p808', 'find_dnsmos_model',
     'Gaps', 'find_gaps', 'seam_ratio', 'find_repeats',
     # what each metric is, and what to cite for it

@@ -187,6 +187,7 @@ CONTRACT = {
     'seam_ratio': C(kudio.seam_ratio, dict(previous=Y, following=OTHER),
                     ('previous', 'following')),
     'find_repeats': C(_twice, dict(P), ('y',), dict(min_seconds='pos')),
+    'same_channels': C(kudio.same_channels, dict(first=Y, second=OTHER), ('first', 'second')),
     'vad': C(kudio.vad, dict(P), ('y',),
              dict(threshold_db='num+inf', flatness_max='num+inf', min_speech='nonneg',
                   min_silence='nonneg+inf', pad='nonneg', frame='pos', hop='pos')),
@@ -339,7 +340,8 @@ RECORDS = {
     'DiarizationErrors', 'Turn', 'F0Errors', 'AudioInfo', 'ConvertResult', 'Block', 'Gaps',
     'LoudnessCurve', 'AudioReport', 'TonalLines', 'DnsmosScore', 'MetricInfo', 'ConfidenceInterval',
     'PermutationResult', 'DatasetScore', 'MetricSummary', 'PitchTrack', 'Reverberation', 'Pair',
-    'Label', 'EnhanceFolderResult', 'CustomEnhancer', 'Method', 'Param', 'EnhanceResult', 'STFT'}
+    'Label', 'EnhanceFolderResult', 'CustomEnhancer', 'Method', 'Param', 'EnhanceResult', 'STFT',
+    'SameChannels'}
 
 
 def test_every_public_name_is_written_down_once():

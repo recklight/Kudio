@@ -48,6 +48,7 @@ TOP_LEVEL_NAMES = [
     'der', 'diarization_errors', 'jer', 'detection_error_rate', 'load_rttm',
     # a listener's opinion, predicted
     'dnsmos', 'dnsmos_p808', 'DnsmosScore', 'find_dnsmos_model',
+    'same_channels', 'SameChannels',
     # what each metric is, and what to cite for it
     'METRIC_INFO', 'MetricInfo', 'metric_info', 'BIBTEX', 'cite',
     # how a result was computed, in one line beside it
@@ -218,7 +219,7 @@ def test_librosa_is_not_needed(folder):
 
 @pytest.mark.parametrize("args", [('soxr',), ('pesq', 'pesq'),
                                   ('kudio-fast', 'fast', 'RuntimeError: the loader said no'),
-                                  ('kudio-fast', None, None, '>=0.2,<0.3', '0.1.0')])
+                                  ('kudio-fast', None, None, '>=0.3,<0.4', '0.1.0')])
 def test_a_dependency_error_crosses_a_process_boundary_intact(args):
     """A pool worker hands its exception back pickled, and the first call to
     soxr can happen in a Synthesizer worker."""

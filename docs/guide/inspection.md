@@ -26,6 +26,7 @@ take = 0.05 * voice * words + 0.002 * rng.standard_normal(t.size)
 | Were samples lost, and where? | [`find_gaps`][kudio.core.inspection.find_gaps] | the core install |
 | Does this file go on where the last one ended? | [`seam_ratio`][kudio.core.inspection.seam_ratio] | the core install |
 | Is anything in it twice? | [`find_repeats`][kudio.core.repeats.find_repeats] | the core install |
+| Are its two channels one recording twice? | [`same_channels`][kudio.core.channels.same_channels] | the core install |
 | How loud does it sound? | [`loudness`][kudio.core.loudness.loudness] and the functions beside it | the core install |
 | How reverberant is it? | [`srmr`][kudio.core.srmr.srmr] | the core install |
 | How far is the speech above its noise? | [`wada_snr`][kudio.core.wada.wada_snr] | the core install |
@@ -233,6 +234,55 @@ with `min_seconds`. In a long file at 48 kHz it is 116 MB for the default 0.5 s,
 239 MB for 10 s, 661 MB for 30 s and 940 MB for 43.69 s, the longest it takes. An
 MP3 or an Ogg is decoded whole.
 
+## Two channels, or one twice
+
+```python
+copy = 0.5 * np.roll(take, 3)                     # 3 samples later, 6 dB down
+hiss = 0.002 * np.random.default_rng(1).standard_normal(t.size)
+another = 0.025 * np.roll(voice * words, 3) + hiss          # with a noise of its own
+for other in (copy, another):
+    both = kudio.same_channels(take, other)
+    print(f"{both.same}: {both.gain_db:+.1f} dB, {both.delay} samples later, "
+          f"{both.residual_db:.0f} dB left")
+```
+
+```text
+True: -6.0 dB, 3 samples later, -120 dB left
+False: -6.0 dB, 3 samples later, -18 dB left
+```
+
+A recorder with one microphone often writes stereo all the same, and a mono take exported
+as stereo looks like two microphones.
+[`same_channels`][kudio.core.channels.same_channels] lines the two up, sets the first to the
+level that leaves the least and takes it off the second. They are the same when what is left is
+40 dB or more under the second. Of a soft channel, more is left where both were rounded to 16
+bits after one was turned down. So in 16 bits 20 dB are enough, if what is left is no more than
+one step. `inverted` says that the second is upside down, and a DC offset does not count. It is
+new in 5.5, and may still change in the next minor version.
+
+The delay it looks for is 512 samples either way, 11 ms at 48 kHz and 32 at 16, and the first
+and the last 512 samples are not compared. Of a steady tone, which is the same again after each
+period, it tells the shortest delay that fits. Half a period late is 0 samples and upside down.
+
+It misses a copy that went through something the other did not, an effect, an MP3 or a
+resampler, one that is late by a fraction of a sample, and one whose delay or level changes on
+the way. The second channel that some recorders write at a lower level, for safety, differs
+from the first only where that one clips, so compare a stretch in which `audio_report` counts
+no clipped samples. Two microphones are told as one where a hum or a rumble that both picked up
+is 40 dB over all the rest, or 20 dB in 16 bits, in a channel under -50 dBFS where the rest is
+under one step. `residual_db` says how close two come that are not the same: a voice in the
+middle of a stereo mix is the same in both channels but for what is around it. Over -1 dB they
+have nothing in common, and `delay` says nothing.
+
+Under 4096 samples, and where both channels are under -70 dBFS RMS, nothing can be told, which
+is not the same as two different channels: `reason` is `'too short'` or `'too quiet'` then.
+Where only one of them is silent they are not the same, and `reason` is empty.
+
+A long file goes in blocks, without a margin:
+`kudio.SameChannels.from_blocks(kudio.file_blocks("long.wav"))` gives what the whole of it
+would. With more than two channels, `channels=(0, 2)` says which to compare. Of a recorder that
+starts a new file every few minutes, ask for each file by itself.
+
 ## How loud it sounds
 
 [`loudness`][kudio.core.loudness.loudness] gives gated integrated loudness in
@@ -385,6 +435,7 @@ test set's mean SRMR, WADA-SNR or DNSMOS ([Command line](../cli.md#inspecting-a-
 | [`find_gaps`][kudio.core.inspection.find_gaps] | two channels, NaN or inf; a `min_seconds` under 16 samples, which the default is at 300 Hz and below (`FeatureError`) | |
 | [`seam_ratio`][kudio.core.inspection.seam_ratio] | two channels, NaN or inf (`FeatureError`) | nan for a clip shorter than 512 samples, and between two clips of silence |
 | [`find_repeats`][kudio.core.repeats.find_repeats] | arrays without `sr=`, paths with it, both in one list, an array with NaN or inf; a `min_seconds` under 128 samples or over 2,097,152, 43.69 s at 48 kHz (`FeatureError`); a file that is not there, cannot be read or has NaN or inf in it (`AudioIOError`) | a clip shorter than `min_seconds` is passed over; files of different rates are not compared |
+| [`same_channels`][kudio.core.channels.same_channels] | two of different lengths, either of them with channels of its own, NaN or inf, samples so large that the power of a frame is past what float64 holds (`FeatureError`) | under 4096 samples, and where both are near silent, `reason` says so, and the levels are nan |
 | [`loudness`][kudio.core.loudness.loudness] | a clip shorter than one 400 ms block, pointing at `block_size=`; more than five channels; samples so large that the sum of their squares over a block is past what float64 holds (`FeatureError`) | NaN or inf give nan, with a warning; silence reads `-inf` |
 | [`loudness_over_time`][kudio.core.loudness.loudness_over_time], [`loudness_range`][kudio.core.loudness.loudness_range] | a clip shorter than the 3 s window; samples so large that the sum of their squares over a block is past what float64 holds (`FeatureError`); `loudness_over_time` takes a shorter window for a shorter clip | |
 | [`normalize_lufs`][kudio.core.loudness.normalize_lufs] | samples so large that the sum of their squares over a block is past what float64 holds; for a float32 clip, a target that would take it past 3.4e38, which float32 cannot hold (`FeatureError`) | samples it pushes past full scale come back past 1.0, with a warning |

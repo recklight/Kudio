@@ -207,6 +207,7 @@ REST = {
     'find_gaps': 'float(len(kudio.find_gaps(clip, sr).found))',
     'seam_ratio': 'kudio.seam_ratio(clip, ref)',
     'find_repeats': 'kudio.find_repeats([wav, wav])[0].duration',
+    'same_channels': 'kudio.same_channels(clip, clip).gain_db',
     'vad': 'float(len(kudio.vad(clip, sr)))',
     'vad_frames': 'kudio.vad_frames(clip, sr).sum()',
     'vad_split': 'float(len(kudio.vad_split(clip, sr)))',

@@ -6,6 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [5.5.0]
 
+### Added
+
+- `same_channels` tells whether the two channels of a recording are one recording twice,
+  as a recorder with one microphone writes them, or two. It lines them up, by 512
+  samples at the most, and takes the first off the second at the level that leaves the
+  least: a `SameChannels` has the difference in level, the delay, whether the second is
+  upside down and what is left. Where nothing can be told, under 4096 samples or with
+  both near silent, its `reason` says so. `SameChannels.from_blocks` does the same for a
+  file too long to hold. The names may still change in the next minor version.
+
 ### Changed
 
 - With kudio-fast 0.3 installed, `siib` hands the nearest neighbours and the

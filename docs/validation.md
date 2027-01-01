@@ -3,8 +3,8 @@
 Each metric in the table below was compared with the implementation its
 published numbers come from, or, where there is none, with its definition
 worked out a second way; `tonal_lines`, `find_gaps`, `seam_ratio`,
-`find_repeats` and the band limit, clipping count and sample grid of
-`audio_report` have neither and are checked on signals whose answer is known.
+`find_repeats`, `same_channels` and the band limit, clipping count and sample
+grid of `audio_report` have neither and are checked on signals whose answer is known.
 The sections under the table say where each definition comes from, and the last
 ones how to run the scripts in `tools/validation/`.
 Differences are absolute unless marked relative.
@@ -43,6 +43,7 @@ scripts, since their recordings are not committed.
 | `find_gaps` | no implementation; 200 gaps put into noise, 90 minutes of noise without one; the same files whole and in blocks | all 200 found and nothing else; none in the 90 minutes, but up to 2290 stretches in six of them are `unsure` where the noise is under half a step; 0 between blocks and whole |
 | `seam_ratio` | no implementation; 6000 cuts in each of three noises, with 0, 1 and 137 samples missing; the same in speech, clean and in noise, with 0 missing at all of its 65 million places | with none missing 1.36 at the most in noise, and over 2 at 224 of the 65 million places in speech; with 137 missing over 2 in 99.7% of the seams under 200 Hz, 75.0% under 1 kHz, 30.7% in speech, none in white noise |
 | `find_repeats` | no implementation; 1800 passages of exactly `min_seconds` copied from one clip into another; 2 hours of noise without a copy | all 1800 found in the right place and nothing else; none in the 2 hours |
+| `same_channels` | no implementation; the six microphones of each of two meetings in the [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/), two by two, in 911 stretches of 30 s; 156 clips of VoiceBank-DEMAND's training set, each beside a copy that is upside down, 3 samples later, up to 20 dB softer and rounded to 16 bits by itself. I settled the limits on these recordings, so others may do worse | no two microphones told as one, and -8.9 dB left between the closest two; with the first at -35 to -60 dBFS RMS every copy is found, but for one at -80 dBFS with dither, where none is |
 
 ## Hu and Loizou's measures and the composite
 
@@ -510,12 +511,13 @@ packages hold its counts equal to kudio's. So is the pooling of `min_cllr`,
 and they hold its blocks equal and the value the same to the bit. The search of
 `f0` adds and compares float64 numbers in the order numpy does, and they hold
 the pitch, the voicing and the probability the same to the bit. The neighbour
-counts of `siib` are whole numbers too, and the score worked out from them is the
-same to the bit on any number of threads. Where some point's k-th and (k+1)-th
-nearest others in a channel are as far from it as each other, the counts depend
-on which of the two cKDTree keeps, which comes from the tree it builds; kudio-fast
-marks such a channel and kudio counts it in Python. siib's dither makes that
-rare: none of the speech, sine and repeated clips I tried had one.
+counts of `siib` are whole numbers too, and the tests hold the score worked out
+from them the same to the bit as in Python, on one to four threads. Where some
+point's k-th and (k+1)-th nearest others in a channel are as far from it as each
+other, the counts depend on which of the two cKDTree keeps, which comes from the
+tree it builds; kudio-fast marks such a channel and kudio counts it in Python.
+siib's dither makes that rare: none of the speech, sine and repeated clips I
+tried had one.
 
 With [kudio-fast](https://pypi.org/project/kudio-fast/) installed, the loops of
 the noise trackers, the decision-directed rules, `specsub`, `multiband`,
