@@ -288,7 +288,11 @@ come out the same. kudio-fast also pools the trials of
 [`min_cllr`][kudio.core.verification.min_cllr] into blocks, whole numbers again
 and the same ones, and runs the search of [`f0`][kudio.core.pitch.f0] for the
 likeliest course through the frames, with the pitch, the voicing and the
-probability the same to the bit.
+probability the same to the bit. From 0.3 on it counts the neighbours behind
+[`siib`][kudio.core.siib.siib] too, the channels shared out among as many
+threads as [`KUDIO_THREADS`](../getting-started.md#kudio_threads) gives, and the
+score is the same to the bit: a channel in which cKDTree could have kept either
+of two neighbours as far as each other is counted in Python, as without it.
 
 It has wheels for CPython on Windows x64 and on glibc Linux (manylinux), x86_64
 and arm64, and `[fast]` asks for it only there. On any other platform, macOS
@@ -298,7 +302,7 @@ some machines from one with a wheel, and has pip build kudio-fast from source
 there, which needs Rust: musl Linux, Alpine for one, on those two processors; a
 32-bit Python on 64-bit Windows or Linux; and the free-threaded build of CPython
 3.14. `pip install kudio-fast` builds it too on a platform `[fast]` leaves out, a
-Mac for instance, though kudio-fast 0.2 has not been tested on macOS.
+Mac for instance, though kudio-fast 0.3 has not been tested on macOS.
 
 A `StreamEnhancer` copies with `copy.deepcopy` and pickles as it does without
 kudio-fast (one running `omlsa` copies but, as in 5.0.1, does not pickle either
@@ -336,7 +340,8 @@ those of `Synthesizer`, `load_waves`, `map_waves`, `score_dataset` and
 `enhance_folder`, are given the setting made in code as well.
 
 `spectral_enhance`, `estimate_noise_psd`, `trad_enhance`, `wer`, `cer`,
-`word_errors`, `char_errors`, `min_cllr` and `f0` look at the mode on every call;
+`word_errors`, `char_errors`, `min_cllr`, `f0` and `siib` look at the mode on
+every call;
 a `StreamEnhancer` when it is made and on `reset()`, and keeps the loops it took
 until then. A copy, or a stream read back from a pickle, is not made: it keeps
 the loops of the one it came from until its own `reset()`, whatever the mode.
@@ -348,9 +353,10 @@ which, for code that has to be sure.
 `require` covers the loops kudio-fast has and no others: the `mcra`, `minimum`
 and `initial` trackers, the four decision-directed rules, `specsub`,
 `multiband`, the frames of `StreamEnhancer`, those of `trad_enhance`, the edit
-distance, the pooling of `min_cllr` and the search of `f0`. The quantile noise
-estimate, the gains of `spectral_gate` and everything that is not the
-enhancement, the error rates, `min_cllr` or `f0` run in Python under every mode.
+distance, the pooling of `min_cllr`, the search of `f0` and the neighbour counts
+of `siib`. The quantile noise estimate, the gains of `spectral_gate` and
+everything that is not the enhancement, the error rates, `min_cllr`, `f0` or
+`siib` run in Python under every mode.
 So does `update()` called directly on a tracker from `make_noise_tracker` or on
 a `DecisionDirected`: kudio-fast takes over the loop over the frames, not these
 classes. In the loops it has, a setting given as a numpy scalar, such as
@@ -364,15 +370,20 @@ A pair of transcripts with a single token left to align on one side, a word or
 for `cer` a character, once the start and the end they share are set aside, is
 counted in Python under every mode: Python is just as fast there.
 
+A channel of `siib` in which kudio-fast finds a point whose k-th and (k+1)-th
+nearest others are as far from it as each other is counted in Python under every
+mode too, and under `require` without an error: the counts there depend on which
+of the two cKDTree keeps, and kudio-fast cannot tell which.
+
 [`fast_info()`][kudio._fast.fast_info] gives the mode in force, whether
 kudio-fast can be used, its version and, where it cannot be, why:
 `'not installed'`, `'no compiled module'`, `'does not import'` or
 `'other interface'`. `kudio --version` prints the same on its second line,
-`kudio-fast 0.2.0 (auto)` or `kudio-fast not used: not installed (auto)`. A
+`kudio-fast 0.3.0 (auto)` or `kudio-fast not used: not installed (auto)`. A
 kudio-fast that is installed and does not import, or is of an interface this
 kudio does not know, gets one warning in the log, and its loops run in
 Python. A build of kudio-fast without its compiled loops, which comes as a
-pure-Python wheel, is left out without one. `[fast]` installs kudio-fast 0.2.x,
+pure-Python wheel, is left out without one. `[fast]` installs kudio-fast 0.3.x,
 the series whose interface this kudio knows: kudio-fast changes it only with a
 new minor version.
 

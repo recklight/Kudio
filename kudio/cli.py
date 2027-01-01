@@ -74,7 +74,7 @@ class _Version(argparse.Action):
 
 
 def _fast_line() -> str:
-    """``kudio-fast 0.2.0 (auto)``, or why it is not used:
+    """``kudio-fast 0.3.0 (auto)``, or why it is not used:
     ``kudio-fast not used: not installed (auto)``. For one that does not
     import, what stopped it follows: --version is answered before the log is
     set up, so the warning that names it goes nowhere."""

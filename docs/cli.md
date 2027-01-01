@@ -60,7 +60,7 @@ python -m kudio.cli info take.wav   # when the kudio script is not on PATH
   and the traceback above the one-line error, which still exits 2.
   `kudio --version` prints the installed version, and on a second line
   kudio-fast's and the mode, or why it is not used:
-  `kudio-fast 0.2.0 (auto)`, `kudio-fast not used: not installed (auto)`. Where
+  `kudio-fast 0.3.0 (auto)`, `kudio-fast not used: not installed (auto)`. Where
   kudio-fast is installed and does not import, the line ends with what stopped it.
 
 ## The example files

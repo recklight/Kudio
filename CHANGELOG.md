@@ -4,6 +4,38 @@ All notable changes to **Kudio** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.5.0]
+
+### Changed
+
+- With kudio-fast 0.3 installed, `siib` hands the nearest neighbours and the
+  counts of its 420 channels to it in one call, the channels shared out among as
+  many threads as `KUDIO_THREADS` gives: four by default, or the CPUs the
+  process may run on where those are fewer, and one in a process
+  `multiprocessing` started, as for `srmr` and `ncm`, but at any length, since
+  these threads hold next to nothing of their own. The score is the same to the
+  bit on any number of threads. A channel in which some point's k-th and
+  (k+1)-th nearest others are as far from it as each other is counted in Python,
+  under every mode and under `require` without an error, the same as without
+  kudio-fast: the counts there depend on which of the two cKDTree keeps, and that
+  comes from the tree it builds. siib's dither makes such a channel rare; none of
+  the speech, sine and repeated clips I tried had one. A recording of 30 s, 26 of
+  them speech, takes 0.49 s on four threads instead of 2.09, 4.3 times as fast, and
+  one of two minutes, 105 s of them speech, 3.2 s instead of 21.8, 6.9 times; on one
+  thread it is 1.9 and 2.3 times. The times are the middle of five runs on an Intel
+  Core i5-13600K under Windows 11 with Python 3.13.9, numpy 2.5.5 and scipy 1.18.1.
+- `[fast]` asks for kudio-fast 0.3.x. Beside a 0.2, which has no `ksg_counts`,
+  `siib` keeps to Python without a word under `auto`, and under `require` it is a
+  `DependencyError`. So it is under `require` with no kudio-fast installed at all, where
+  5.4.0 worked it out in Python.
+- `siib` reads `KUDIO_THREADS` with kudio-fast or without and refuses one that is
+  no number of threads, as `srmr` and `ncm` do; where `siib` is asked for,
+  `score` and `score_dataset` refuse it before they work anything out. They look
+  for kudio-fast's counts there as well, so that a `KUDIO_FAST` that is none of
+  the modes, or `require` beside a kudio-fast without the counts, stops them
+  before anything is scored rather than at each pair.
+  `siib_gauss` has no neighbours to count and is as it was.
+
 ## [5.4.0] - 2026-12-28
 
 ### Added

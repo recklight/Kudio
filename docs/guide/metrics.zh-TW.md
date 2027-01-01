@@ -287,9 +287,11 @@ NCM.m 和 CSII.m，以 0 到 1 估計聽者還能聽懂多少語音。[^mhl09] N
 1.10.1 會留著算過的長度，記憶體會一直增加；1.18.1 不會。
 
 [`siib`][kudio.core.siib.siib] 和 [`siib_gauss`][kudio.core.siib.siib_gauss] 以每秒位元數評乾淨
-語音和輸出共有的資訊量，[^vkh18a] 用 Kraskov 估計器，[^ksg04] 或快 25 倍的高斯通道，[^vkh18b]
+語音和輸出共有的資訊量，[^vkh18a] 用 Kraskov 估計器，[^ksg04] 或高斯通道（沒裝 kudio-fast 時快 25 倍），[^vkh18b]
 照 SIIB.m 和 SIIB_Gauss.m 計算。複本得到上限 1335.76 bit/s。它們至少需要 5.4626 s 的語音，
-16 kHz 下是 87401 個樣本（作者建議 20 s 以上），聽得到音量，需要對齊，其他取樣率先轉成 16 kHz，所以分數要附上取樣率。
+16 kHz 下是 87401 個樣本（作者建議 20 s 以上），聽得到音量，需要對齊，其他取樣率先轉成 16 kHz，所以分數要附上取樣率。裝了 kudio-fast 0.3 以上時，`siib`
+的近鄰計數改用編譯版，照 `KUDIO_THREADS` 給的執行緒數一起算，分數相同：30 秒的錄音，
+1 個執行緒是 1.9 倍，4 個是 4.3 倍；兩分鐘的錄音是 2.3 倍和 6.9 倍。
 
 ## 多個聲源：SI-SDRi、PIT 和 BSS Eval {#several-sources-si-sdri-pit-and-bss-eval}
 

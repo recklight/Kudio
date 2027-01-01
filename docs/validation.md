@@ -509,7 +509,13 @@ which kudio-fast also has, is whole numbers throughout, and the tests of both
 packages hold its counts equal to kudio's. So is the pooling of `min_cllr`,
 and they hold its blocks equal and the value the same to the bit. The search of
 `f0` adds and compares float64 numbers in the order numpy does, and they hold
-the pitch, the voicing and the probability the same to the bit.
+the pitch, the voicing and the probability the same to the bit. The neighbour
+counts of `siib` are whole numbers too, and the score worked out from them is the
+same to the bit on any number of threads. Where some point's k-th and (k+1)-th
+nearest others in a channel are as far from it as each other, the counts depend
+on which of the two cKDTree keeps, which comes from the tree it builds; kudio-fast
+marks such a channel and kudio counts it in Python. siib's dither makes that
+rare: none of the speech, sine and repeated clips I tried had one.
 
 With [kudio-fast](https://pypi.org/project/kudio-fast/) installed, the loops of
 the noise trackers, the decision-directed rules, `specsub`, `multiband`,

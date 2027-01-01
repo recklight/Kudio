@@ -32,9 +32,9 @@ fitted to a listening test (their Eq. 13).
 read as Gaussian channels, -1/2 log2(1 - r^2 rho_j^2) bits each, rho_j the
 correlation of the j-th pair. It needs no estimator and no random numbers,
 and did about as well as SIIB in their evaluation of 12 measures on 11
-listening tests, at a hundredth of the time in MATLAB. Here it runs 15 times
-faster than SIIB on 17 s of speech and 70 times faster on two minutes (see
-the last note below).
+listening tests, at a hundredth of the time in MATLAB. Here, without kudio-fast,
+it runs 15 times faster than SIIB on 17 s of speech and 70 times faster on two
+minutes (see the last note below).
 
 The sources::
 
@@ -255,6 +255,9 @@ What to watch for:
   faster than the speech, SIIB^Gauss's about as the speech. On one desktop
   CPU, SIIB took 1.1 s for 17 s of speech, 2.8 s for 31 s and 29 s for two
   minutes; SIIB^Gauss took 0.08, 0.11 and 0.42 s, 15 to 70 times less.
+  With kudio-fast 0.3 the neighbour counts run compiled, the channels on as
+  many threads as KUDIO_THREADS gives, to the same score: 1.9 times as fast on
+  one thread and 4.3 on four for 26 s of speech, 2.3 and 6.9 for 105 s.
 """
 from __future__ import annotations
 
@@ -264,6 +267,7 @@ from typing import Optional, Tuple
 
 import numpy as np
 
+from kudio import _fast, _threads
 from kudio.core import evaluator as _evaluator
 from kudio.core._framing import frame_view
 from kudio.core._policy import sample_rate, warn
@@ -646,8 +650,20 @@ def _ksg(u: np.ndarray, v: np.ndarray, k: int) -> float:
     it along u and within ev along v, ends included. Then
     ``I = psi(k) - 1/k - <psi(nu) + psi(nv)> + psi(N)``.
     """
-    from scipy.spatial import cKDTree
+    return _nats(len(u), k, *_counts(u, v, k))
+
+
+def _nats(n: int, k: int, nu: np.ndarray, nv: np.ndarray) -> float:
+    """:func:`_ksg` from the counts of its *n* points."""
     from scipy.special import digamma
+
+    return float(digamma(n) + digamma(k) - 1.0 / k
+                 - np.mean(digamma(nu) + digamma(nv)))
+
+
+def _counts(u: np.ndarray, v: np.ndarray, k: int) -> Tuple[np.ndarray, np.ndarray]:
+    """nu and nv of :func:`_ksg`."""
+    from scipy.spatial import cKDTree
 
     n = len(u)
     points = np.column_stack([u, v])
@@ -662,10 +678,7 @@ def _ksg(u: np.ndarray, v: np.ndarray, k: int) -> float:
         others = np.take_along_axis(found, order, axis=1)
     eu = np.max(np.abs(u[others] - u[:, None]), axis=1)
     ev = np.max(np.abs(v[others] - v[:, None]), axis=1)
-    nu = _within(u, eu)
-    nv = _within(v, ev)
-    return float(digamma(n) + digamma(k) - 1.0 / k
-                 - np.mean(digamma(nu) + digamma(nv)))
+    return _within(u, eu), _within(v, ev)
 
 
 def _channel_bits(x: np.ndarray, y: np.ndarray) -> np.ndarray:
@@ -680,7 +693,20 @@ def _channel_bits(x: np.ndarray, y: np.ndarray) -> np.ndarray:
     v = _as_text(v) + _DITHER_UNIFORM * rng.random((n, d))
     u = np.ascontiguousarray(_standardised(u).T)
     v = np.ascontiguousarray(_standardised(v).T)
-    nats = np.array([_ksg(u[j], v[j], k) for j in range(d)])
+    # read with kudio-fast or without, so that a KUDIO_THREADS that is no number
+    # of threads is refused either way
+    threads = _threads._threads()
+    counts = _fast.kernel('ksg_counts')
+    if counts is None:
+        nats = np.array([_ksg(u[j], v[j], k) for j in range(d)])
+    else:
+        # where a point's k-th and (k+1)-th nearest others are as far from it
+        # as each other, the counts depend on which of the two cKDTree keeps,
+        # so those channels are counted here. No more threads than channels: a
+        # KUDIO_THREADS past 2**64 would not go over at all
+        nu, nv, tied = counts(u, v, k, min(threads, d))
+        nats = np.array([_ksg(u[j], v[j], k) if tied[j] else _nats(n, k, nu[j], nv[j])
+                         for j in range(d)])
     return np.round(nats, _ANSWER_DECIMALS) / math.log(2.0)
 
 
@@ -713,7 +739,9 @@ def siib(ref: np.ndarray, deg: np.ndarray, sr: int) -> float:
     and what to watch for: it hears the output's level, sees the output only
     where the reference speaks, and gives more for longer pairs. 30 s of
     speech, counted once the silence is dropped, takes about 3 s, and two
-    minutes take half a minute.
+    minutes take half a minute, in Python; with kudio-fast 0.3 or later
+    installed the counts go to it, on the threads of ``KUDIO_THREADS``, and
+    the score is the same.
 
     :param ref: the clean speech, mono. 436 frames of speech at the least
         once its silence is dropped, which takes a pair of 5.4626 s (87401

@@ -247,13 +247,15 @@ kudio-fast 也有 [`wer`][kudio.core.wer.wer]、[`cer`][kudio.core.wer.cer]、
 [`word_errors`][kudio.core.wer.word_errors] 和 [`char_errors`][kudio.core.wer.char_errors] 用的編輯距離。
 次數都是整數，和 Python 算的相同。[`min_cllr`][kudio.core.verification.min_cllr] 把試驗合併成區塊的
 那個迴圈它也有，區塊也都是整數，同樣相同。[`f0`][kudio.core.pitch.f0] 在各幀之間找最可能的走法，
-這段搜尋也有編譯版，音高、有聲無聲的判斷和機率都逐位元相同。
+這段搜尋也有編譯版，音高、有聲無聲的判斷和機率都逐位元相同。從 0.3 起，[`siib`][kudio.core.siib.siib]
+的近鄰計數它也有，通道分給 [`KUDIO_THREADS`](../getting-started.md#kudio_threads) 給的執行緒數一起算，分數
+逐位元相同：cKDTree 可能留下兩個一樣遠的鄰居其中任一個的通道，照沒裝時一樣用 Python 算。
 
 Windows x64，以及 x86_64 和 arm64 的 glibc Linux（manylinux）上的 CPython 有 wheel，`[fast]` 也只在這些平台上裝
 kudio-fast。在其他平台，包括 macOS，`pip install "kudio[fast]"` 只裝 kudio，不會報錯，迴圈照樣用 Python 跑，
 不會比沒加 `[fast]` 快。有些環境沒有 wheel，`[fast]` 卻分不出來，會讓 pip 從原始碼建置 kudio-fast，要有 Rust：
 同樣是這兩種處理器的 musl Linux，例如 Alpine；64 位元 Windows 或 Linux 上的 32 位元 Python；free-threaded 的
-CPython 3.14。`[fast]` 不裝的平台，例如 Mac，要用就 `pip install kudio-fast`，也是從原始碼建置；kudio-fast 0.2
+CPython 3.14。`[fast]` 不裝的平台，例如 Mac，要用就 `pip install kudio-fast`，也是從原始碼建置；kudio-fast 0.3
 沒有在 macOS 上測過。
 
 `StreamEnhancer` 和沒裝 kudio-fast 時一樣可以 `copy.deepcopy`、可以 pickle（`omlsa` 的串流例外：
@@ -282,15 +284,15 @@ off）和 `require`，大小寫都可以，設成空字串或只有空白就當�
 `load_waves`、`map_waves`、`score_dataset` 和 `enhance_folder` 的 workers，也會拿到程式裡設的值。
 
 `spectral_enhance`、`estimate_noise_psd`、`trad_enhance`、`wer`、`cer`、`word_errors`、`char_errors`、
-`min_cllr` 和 `f0` 每次呼叫都看一次模式；`StreamEnhancer` 只在建立和 `reset()` 時看，在那之前一直用
+`min_cllr`、`f0` 和 `siib` 每次呼叫都看一次模式；`StreamEnhancer` 只在建立和 `reset()` 時看，在那之前一直用
 當初選的迴圈。複製出來的串流，或從 pickle 讀回來的，不算新建立：不管現在是哪個模式，都沿用原本那條串流的迴圈，直到它自己 `reset()`。所以在 `off` 之下，kudio-fast 跑著時
 pickle 的串流讀回來還是用 kudio-fast；在 `require` 之下，原本用 Python 跑的讀回來還是 Python。要確定的話，
 看 [`StreamEnhancer.backend`][kudio.enhance.streaming.StreamEnhancer.backend]。
 
 `require` 只管 kudio-fast 有的那幾個迴圈：`mcra`、`minimum`、`initial` 三個追蹤器，四種
 decision-directed 規則，`specsub`、`multiband`，`StreamEnhancer` 和 `trad_enhance` 的每一幀，
-編輯距離，`min_cllr` 的區塊合併，以及 `f0` 的搜尋。quantile 的雜訊估計、`spectral_gate` 的增益，以及
-增強、錯誤率、`min_cllr` 和 `f0` 以外的東西，在哪個模式下都用 Python 跑。直接呼叫 `make_noise_tracker`
+編輯距離，`min_cllr` 的區塊合併，`f0` 的搜尋，以及 `siib` 的近鄰計數。quantile 的雜訊估計、`spectral_gate`
+的增益，以及增強、錯誤率、`min_cllr`、`f0` 和 `siib` 以外的東西，在哪個模式下都用 Python 跑。直接呼叫 `make_noise_tracker`
 給的追蹤器或 `DecisionDirected` 的 `update()` 也一樣：kudio-fast 換掉的是外面逐幀的那層迴圈，不是這兩個
 類別。在 kudio-fast 有的迴圈裡，設定給的是 numpy 純量時，例如 `omlsa` 的 `q=np.float32(0.4)`，`auto`
 會讓那個迴圈留在 Python：這時 numpy 有些步驟會換成另一種精度，編譯版迴圈不照這個走。`require` 時則丟
@@ -300,11 +302,14 @@ decision-directed 規則，`specsub`、`multiband`，`StreamEnhancer` 和 `trad_
 一對逐字稿去掉相同的頭尾後，有一邊只剩一個詞（`cer` 是一個字）要對齊時，在哪個模式下都用 Python 算，
 這時 Python 一樣快。
 
+`siib` 的通道裡，kudio-fast 找到某個點的第 k 和第 k+1 近的其他點一樣遠時，那個通道在哪個模式下也都用 Python 算，
+`require` 時也不丟錯：這時的計數要看 cKDTree 留下兩個裡的哪一個，kudio-fast 沒辦法知道。
+
 [`fast_info()`][kudio._fast.fast_info] 回傳現在的模式、kudio-fast 能不能用、它的版本，不能用時還有原因：
 `'not installed'`、`'no compiled module'`、`'does not import'` 或 `'other interface'`。`kudio --version`
-的第二行印的是同樣的內容，例如 `kudio-fast 0.2.0 (auto)` 或 `kudio-fast not used: not installed (auto)`。
+的第二行印的是同樣的內容，例如 `kudio-fast 0.3.0 (auto)` 或 `kudio-fast not used: not installed (auto)`。
 裝了 kudio-fast 卻匯入不了，或是這個 kudio 不認得它的介面，記錄裡會有一次警告，迴圈改用 Python 跑。不含
-編譯迴圈的 kudio-fast，也就是純 Python 的 wheel，則不警告，安靜地不用。`[fast]` 只裝 kudio-fast 0.2.x，
+編譯迴圈的 kudio-fast，也就是純 Python 的 wheel，則不警告，安靜地不用。`[fast]` 只裝 kudio-fast 0.3.x，
 也就是這個 kudio 認得介面的那個系列：kudio-fast 只在次版本變動時才改介面。
 
 ## 邊界與錯誤 {#limits-and-errors}

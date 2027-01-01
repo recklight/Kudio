@@ -26,7 +26,7 @@ pip install "kudio[audio,viz]"
 |---|---|---|
 | `audio` | sounddevice | [`record`][kudio.core.stream.record]、[`StreamRecorder`][kudio.core.stream.StreamRecorder]、[`play_audio`][kudio.core.stream.play_audio]、[`list_devices`][kudio.util.check.list_devices]；Linux 上要有系統的 PortAudio，Debian 和 Ubuntu 是 `libportaudio2` |
 | `pesq` | pesq | PESQ（ITU-T P.862 和 P.862.2），[`composite`][kudio.core.quality.composite] 裡也用到；PyPI 上只有原始碼，所以要有 C 編譯器，Windows 上是 MSVC Build Tools |
-| `fast` | kudio-fast | 雜訊追蹤器、decision-directed 規則、`specsub` 和 `multiband`、[`StreamEnhancer`][kudio.enhance.streaming.StreamEnhancer]、[`trad_enhance`][kudio.enhance.traditional.trad_enhance]，以及 [`wer`][kudio.core.wer.wer] 和 [`cer`][kudio.core.wer.cer] 的編輯距離、[`min_cllr`][kudio.core.verification.min_cllr] 的區塊合併和 [`f0`][kudio.core.pitch.f0] 的搜尋，這些迴圈的編譯版（[降噪](guide/enhancement.md#compiled-loops)）；用 CPython 時，在 Windows x64 和 x86_64、arm64 的 Linux 上安裝；其他平台，包括 macOS，這個套件組什麼都不加，kudio 用自己的 Python 跑。Alpine 這類 musl Linux、64 位元 Windows 或 Linux 上的 32 位元 Python，以及 free-threaded 的 CPython 3.14 沒有 wheel，要有 Rust 才能建置 |
+| `fast` | kudio-fast | 雜訊追蹤器、decision-directed 規則、`specsub` 和 `multiband`、[`StreamEnhancer`][kudio.enhance.streaming.StreamEnhancer]、[`trad_enhance`][kudio.enhance.traditional.trad_enhance]，以及 [`wer`][kudio.core.wer.wer] 和 [`cer`][kudio.core.wer.cer] 的編輯距離、[`min_cllr`][kudio.core.verification.min_cllr] 的區塊合併、[`f0`][kudio.core.pitch.f0] 的搜尋和 [`siib`][kudio.core.siib.siib] 的近鄰計數，這些迴圈的編譯版（[降噪](guide/enhancement.md#compiled-loops)）；用 CPython 時，在 Windows x64 和 x86_64、arm64 的 Linux 上安裝；其他平台，包括 macOS，這個套件組什麼都不加，kudio 用自己的 Python 跑。Alpine 這類 musl Linux、64 位元 Windows 或 Linux 上的 32 位元 Python，以及 free-threaded 的 CPython 3.14 沒有 wheel，要有 Rust 才能建置 |
 | `dnsmos` | onnxruntime | [`dnsmos`][kudio.core.dnsmos.dnsmos] 和 [`dnsmos_p808`][kudio.core.dnsmos.dnsmos_p808]；權重是 Microsoft 的，把 DNS-Challenge 的 repository clone 下來，再把裡面的 DNSMOS 資料夾傳給 `model_dir=`，或設 `KUDIO_DNSMOS_DIR` |
 | `viz` | matplotlib | [`kudio.util.visual`][kudio.util.visual] 裡的畫圖工具 |
 | `data` | pandas、openpyxl | [`AudioEvaluate.get_df`][kudio.core.evaluator.AudioEvaluate.get_df]、[`per_file`][kudio.core.evaluator.AudioEvaluate.per_file]、[`data2xlsx`][kudio.util.conv.data2xlsx] |
@@ -236,12 +236,14 @@ not a file)`，例外是 `IsADirectoryError`，沒有寫入權限時是 `Permiss
 ### KUDIO_THREADS {#kudio_threads}
 
 [`srmr`][kudio.core.srmr.srmr] 和 [`ncm`][kudio.core.intelligibility.ncm] 會同時算好幾個頻帶，一個
-執行緒算一個，開幾個執行緒分數都逐位元相同。環境變數 `KUDIO_THREADS` 是一次呼叫最多開幾個執行緒，收 1
-以上的整數。其他的值會丟 `ValueError`：`srmr`、`ncm` 本身會丟；指標裡有這兩個時，`score` 和
-`score_dataset` 在開始算之前就丟。沒設時開 4 個，這個行程能用的 CPU 不到 4 個就照 CPU 數；
+執行緒算一個，開幾個執行緒分數都逐位元相同。裝了 kudio-fast 0.3 以上時，[`siib`][kudio.core.siib.siib] 的通道
+也這樣分。環境變數 `KUDIO_THREADS` 是一次呼叫最多開幾個執行緒，收 1 以上的整數。其他的值會丟
+`ValueError`：`srmr`、`ncm`、`siib` 本身會丟，`siib` 有沒有裝 kudio-fast 都一樣；指標裡有這三個其中之一時，
+`score` 和 `score_dataset` 在開始算之前就丟。沒設時開 4 個，這個行程能用的 CPU 不到 4 個就照 CPU 數；
 檔案長的時候再少開，讓第一個以外的執行緒合計最多多用約 1 GB
 記憶體：16 kHz 下，144 秒以內 4 個，217 秒以內 3 個，434 秒以內 2 個，再長就 1 個。自己設了數字就照那個
-數字，不看長度；長檔那時要用多少記憶體，`srmr` 的 docstring 有寫。
+數字，不看長度；長檔那時要用多少記憶體，`srmr` 的 docstring 有寫。`siib` 的執行緒幾乎不另外佔記憶體，
+多長都開 4 個。
 
 它管不到 numpy 的 BLAS 函式庫開的執行緒，那邊看的是 `OPENBLAS_NUM_THREADS`、`OMP_NUM_THREADS` 或那個
 函式庫自己讀的變數；也不管 `score_dataset` 和 `enhance_folder` 的 `jobs`，那是行程數。在

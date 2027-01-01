@@ -124,9 +124,12 @@ def test_the_warnings_are_the_same(module, function, call, monkeypatch):
 
 @pytest.mark.parametrize("word", ['0', '-1', '2.5', 'two', '1_0', '٤'])
 def test_a_KUDIO_THREADS_that_is_no_number_of_threads_is_refused(word, monkeypatch):
+    """siib reads it with kudio-fast or without, once it has a pair to score."""
     monkeypatch.setenv('KUDIO_THREADS', word)
     clean, noisy = _pair(16000)
-    for call in (lambda: kudio.srmr(noisy, 16000), lambda: kudio.ncm(clean, noisy, 16000)):
+    talk, heard = _pair(16000 * 12)
+    for call in (lambda: kudio.srmr(noisy, 16000), lambda: kudio.ncm(clean, noisy, 16000),
+                 lambda: kudio.siib(talk, heard, 16000)):
         with pytest.raises(ValueError) as caught:
             call()
         assert str(caught.value) == (f"KUDIO_THREADS={word!r}: takes a whole number of "
@@ -137,7 +140,8 @@ def test_a_KUDIO_THREADS_that_is_no_number_of_threads_is_refused(word, monkeypat
     kudio.srmr(noisy, 16000, fast=True)
 
 
-@pytest.mark.parametrize("metrics", [["stoi", "ncm"], ["si_sdr", "ncm"], ["ncm", "stoi"]])
+@pytest.mark.parametrize("metrics", [["stoi", "ncm"], ["si_sdr", "ncm"], ["ncm", "stoi"],
+                                     ["stoi", "siib"]])
 def test_score_refuses_a_KUDIO_THREADS_before_it_works_out_a_metric(metrics, monkeypatch):
     clean, noisy = _pair(16000)
     monkeypatch.setenv('KUDIO_THREADS', 'two')
@@ -156,9 +160,10 @@ def test_how_many_threads_a_call_takes(monkeypatch):
     monkeypatch.setattr(_threads, '_cpus', lambda: 20)
     lengths = [1, 2314814, 2314815, 3472222, 3472223, 6944444, 6944445, 10 ** 9]
     assert [_threads._threads(n) for n in lengths] == [4, 4, 3, 3, 2, 2, 1, 1]
+    assert _threads._threads() == 4                    # siib's, whatever the length
     for cpus, threads in ((1, 1), (2, 2), (3, 3)):
         monkeypatch.setattr(_threads, '_cpus', lambda: cpus)
-        assert _threads._threads(16000) == threads
+        assert _threads._threads(16000) == _threads._threads() == threads
     for word, threads in ((' 3 ', 3), ('16', 16), ('', 3), (' ', 3)):
         monkeypatch.setenv('KUDIO_THREADS', word)
         assert _threads._threads(16000) == threads
@@ -190,7 +195,7 @@ print(_threads._cpus())
 
 
 def _asked(_):
-    return _threads._threads(16000)
+    return _threads._threads(16000), _threads._threads()
 
 
 @pytest.mark.parametrize("method", multiprocessing.get_all_start_methods())
@@ -202,14 +207,14 @@ def test_a_process_of_a_pool_takes_one_thread_unless_it_was_told(method, monkeyp
     for word, threads in (('', 1), ('3', 3))[:1 if method == 'forkserver' else 2]:
         monkeypatch.setenv('KUDIO_THREADS', word)
         with _workers.Workers(1, 'here', method=method) as team:
-            assert list(team.imap(_asked, range(2))) == [threads, threads]
+            assert list(team.imap(_asked, range(2))) == [(threads, threads)] * 2
         with context.Pool(1) as pool:
-            assert pool.map(_asked, range(2)) == [threads, threads]
+            assert pool.map(_asked, range(2)) == [(threads, threads)] * 2
         with ProcessPoolExecutor(1, mp_context=context) as pool:
-            assert list(pool.map(_asked, range(2))) == [threads, threads]
+            assert list(pool.map(_asked, range(2))) == [(threads, threads)] * 2
     monkeypatch.setenv('KUDIO_THREADS', '')
     with ThreadPoolExecutor(2) as pool:                 # a thread is no process
-        assert list(pool.map(_asked, range(2))) == [4, 4]
+        assert list(pool.map(_asked, range(2))) == [(4, 4)] * 2
 
 
 def test_a_score_once_the_program_has_ended_is_worked_out_in_one_thread():

@@ -99,7 +99,7 @@ class DependencyError(KudioError, ImportError):
     :param failed: why an installed package would not import; the message
         then says that instead of how to install it.
     :param needs: the versions that will do, as pip writes them, such as
-        ``'>=0.2,<0.3'``; without an *extra* the hint asks pip for those.
+        ``'>=0.3,<0.4'``; without an *extra* the hint asks pip for those.
     :param found: the version installed, where it is none of them.
 
     >>> print(kudio.DependencyError('pesq', extra='pesq'))

@@ -1,18 +1,19 @@
 # -*- coding: utf-8 -*-
 """The threads a call of :func:`~kudio.srmr` or :func:`~kudio.ncm` spreads its bands
-over.
+over, and one of :func:`~kudio.siib` with kudio-fast 0.3 or later its channels.
 
 Each band goes through a filter and a Fourier transform of the whole clip, both of
 which scipy works out with the interpreter's lock let go, so threads are enough to
 run several at once. A band is the same calls in the same order on any thread, and
-the score the same to the bit.
+the score the same to the bit. siib's channels go to kudio-fast, which shares them
+out among threads of its own and counts each the same on any of them.
 
 ``KUDIO_THREADS`` is the most threads one call starts. It says nothing to numpy's BLAS
 library, which has variables of its own, nor to the *jobs* of a function, which are
 processes. Not set, a call takes four, or as many as there are CPUs for the process
-where those are fewer, and fewer yet for a long clip, by :data:`_MORE`. In a process
-multiprocessing started, kudio's own workers among them, it takes one: there are others
-like it, and they have the CPUs between them.
+where those are fewer, and for srmr and ncm fewer yet for a long clip, by
+:data:`_MORE`. In a process multiprocessing started, kudio's own workers among them,
+it takes one: there are others like it, and they have the CPUs between them.
 """
 from __future__ import annotations
 
@@ -76,8 +77,10 @@ def told() -> Optional[int]:
     return int(word)
 
 
-def _threads(samples: int) -> int:
-    """How many threads a call on a clip of *samples* takes."""
+def _threads(samples: int = 0) -> int:
+    """How many threads a call on a clip of *samples* takes; 0 for a call whose
+    threads hold next to nothing of their own, siib's, which takes the same for
+    any length."""
     number = told()
     if number is not None:
         return number

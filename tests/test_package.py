@@ -332,11 +332,11 @@ def test_the_extra_for_compressed_files_is_one_that_imports():
 
 def test_the_fast_extra_takes_only_the_series_whose_interface_kudio_knows():
     """kudio-fast changes its interface number only with a minor version, so
-    one past 0.2 could be one kudio would warn about and not use. The message
+    one past 0.3 could be one kudio would warn about and not use. The message
     that says how to install it asks for the same ones."""
     from kudio import _fast
     spec, = _extras()['fast']
-    assert spec.partition(';')[0] == "kudio-fast>=0.2,<0.3" == f"kudio-fast{_fast.VERSIONS}"
+    assert spec.partition(';')[0] == "kudio-fast>=0.3,<0.4" == f"kudio-fast{_fast.VERSIONS}"
 
 
 def test_all_leaves_kudio_fast_out():

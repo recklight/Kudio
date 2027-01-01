@@ -25,13 +25,16 @@ import pytest
 from scipy.signal import get_window
 
 import kudio
-from kudio import _fast
+from kudio import _fast, _threads
 from kudio.core import _yin
 from kudio.core.verification import _pav_blocks
 from kudio.core.wer import _cost_python
 from kudio.enhance import spectral, traditional
 from kudio.enhance.spectral import METHODS, NOISE_ESTIMATORS
 from kudio.exceptions import FeatureError
+
+# the module, whatever kudio's flat API binds to the name
+_siib = importlib.import_module('kudio.core.siib')
 
 
 def clip(n=12000, sr=16000, seed=0):
@@ -102,6 +105,11 @@ class StandIn(types.ModuleType):
         search.value[:], search.t = value, 1
         search.push(voiced, unvoiced)
         value[:], back[:], jump[:] = search.value, search.back[1:], search.jump[1:]
+
+    def ksg_counts(self, u, v, k, threads):
+        self.calls.append(('ksg_counts', u.shape, k, threads))
+        nu, nv = zip(*(_siib._counts(a, b, k) for a, b in zip(u, v)))
+        return np.array(nu), np.array(nv), np.zeros(len(u), dtype=bool)
 
     def StreamCore(self, window, hop, steady, tracker, settings, rule, alpha, floor, *,
                    q=0.0, g_min=0.0):
@@ -605,8 +613,8 @@ def test_beside_a_kudio_fast_without_the_edit_distance(stand_in, monkeypatch, ca
         with pytest.raises(kudio.DependencyError) as caught:
             fn(*texts)
         assert str(caught.value) == (
-            "'kudio-fast' >=0.2,<0.3 is required for this feature, and 0.1.0 is installed. "
-            'Install it with: pip install "kudio-fast>=0.2,<0.3"')
+            "'kudio-fast' >=0.3,<0.4 is required for this feature, and 0.1.0 is installed. "
+            'Install it with: pip install "kudio-fast>=0.3,<0.4"')
     with pytest.raises(ValueError, match="hypothesis"):         # kudio's own checks come first
         fn('yes', None)
     kudio.spectral_enhance(clip(), 16000)
@@ -651,7 +659,7 @@ def test_min_cllr_beside_a_kudio_fast_without_the_pooling(stand_in, monkeypatch,
         assert kudio.min_cllr(scores, labels) == in_python(kudio.min_cllr, scores, labels)
     assert caplog.records == []
     kudio.use_fast('require')
-    with pytest.raises(kudio.DependencyError, match=r">=0\.2,<0\.3 .* 0\.1\.0 is installed"):
+    with pytest.raises(kudio.DependencyError, match=r">=0\.3,<0\.4 .* 0\.1\.0 is installed"):
         kudio.min_cllr(scores, labels)
     with pytest.warns(UserWarning, match="scored nan"):
         assert np.isnan(kudio.min_cllr(scores, np.ones_like(labels)))
@@ -699,11 +707,129 @@ def test_f0_beside_a_kudio_fast_without_the_search(stand_in, monkeypatch, caplog
         assert same_pitch(pitch(clip()), in_python(pitch, clip()))
     assert caplog.records == []
     kudio.use_fast('require')
-    with pytest.raises(kudio.DependencyError, match=r">=0\.2,<0\.3 .* 0\.1\.0 is installed"):
+    with pytest.raises(kudio.DependencyError, match=r">=0\.3,<0\.4 .* 0\.1\.0 is installed"):
         pitch(clip())
     with pytest.raises(FeatureError, match="fmin"):
         pitch(clip(), fmin=0)
     assert len(pitch(np.zeros(0))[0]) == 0
+
+
+# --------------------------------------------------------------------- siib
+
+def pair(n=96000):
+    """*n* samples siib scores and the same under as loud a noise: from 87401 on
+    every frame of clip() is kept, 6 s are 463 stacks with 4 neighbours, and no
+    more than 16 of the 420 channels reach _I_MAX, where a count gone wrong
+    would not show."""
+    ref = clip(n)
+    return ref, ref + clip(n, seed=1)
+
+
+def test_siib_hands_over_its_counts_and_gives_the_same(stand_in, monkeypatch):
+    """All 420 channels in one call, with the threads _threads gives; siib_gauss
+    has nothing to hand over."""
+    ref, deg = pair()
+    want = in_python(kudio.siib, ref, deg, 16000)
+    gauss = in_python(kudio.siib_gauss, ref, deg, 16000)
+    monkeypatch.setattr(_threads, '_threads', lambda samples=0: 7)
+    for mode in ('auto', 'require'):
+        kudio.use_fast(mode)
+        assert kudio.siib(ref, deg, 16000) == want
+        assert stand_in.calls == [('ksg_counts', (420, 463), 4, 7)]
+        stand_in.calls.clear()
+        assert kudio.siib_gauss(ref, deg, 16000) == gauss
+        assert stand_in.calls == []
+    kudio.use_fast('off')
+    assert kudio.siib(ref, deg, 16000) == want
+    assert stand_in.calls == []
+
+
+def tied_in(counts, channels, handed):
+    """*counts* that report a tie in *channels*, with counts there that would not
+    score, and keep what they were handed."""
+    def tied(u, v, k, threads):
+        nu, nv, tie = counts(u, v, k, threads)
+        nu[channels] = nv[channels] = -5
+        tie[channels] = True
+        handed.append(u)
+        return nu, nv, tie
+    return tied
+
+
+def test_a_channel_kudio_fast_finds_a_tie_in_is_counted_in_python(stand_in, monkeypatch):
+    """_ksg counts those three again, and the score is Python's, under require too."""
+    ref, deg = pair()
+    want = in_python(kudio.siib, ref, deg, 16000)
+    handed, by_python, ksg = [], [], _siib._ksg
+    monkeypatch.setattr(stand_in, 'ksg_counts', tied_in(stand_in.ksg_counts, [0, 7, 419], handed))
+    monkeypatch.setattr(_siib, '_ksg', lambda u, v, k: by_python.append(u) or ksg(u, v, k))
+    for mode in ('auto', 'require'):
+        kudio.use_fast(mode)
+        assert kudio.siib(ref, deg, 16000) == want
+        (u,) = handed
+        assert len(by_python) == 3
+        assert all(np.array_equal(a, u[j]) for a, j in zip(by_python, [0, 7, 419]))
+        handed.clear()
+        by_python.clear()
+
+
+def test_siib_beside_a_kudio_fast_without_the_counts(stand_in, monkeypatch, caplog):
+    """As min_cllr does beside an old one. A pair too short to score is nan
+    before kudio-fast is looked for, under require too."""
+    monkeypatch.delattr(StandIn, 'ksg_counts')
+    monkeypatch.setattr(stand_in, '__version__', '0.2.0', raising=False)
+    ref, deg = pair()
+    with caplog.at_level(logging.DEBUG, logger='kudio._fast'):
+        assert kudio.siib(ref, deg, 16000) == in_python(kudio.siib, ref, deg, 16000)
+    assert caplog.records == []
+    kudio.use_fast('require')
+    with pytest.raises(kudio.DependencyError, match=r">=0\.3,<0\.4 .* 0\.2\.0 is installed"):
+        kudio.siib(ref, deg, 16000)
+    assert kudio.score(ref, deg, 16000, ['siib_gauss']) == {
+        'siib_gauss': in_python(kudio.siib_gauss, ref, deg, 16000)}      # it counts nothing
+    with pytest.warns(UserWarning, match="scored nan"):
+        assert np.isnan(kudio.siib(ref[:87400], deg[:87400], 16000))
+
+
+def test_siib_without_kudio_fast_counts_every_channel_in_python(tmp_path, monkeypatch, caplog):
+    """Most installs have none, and nothing is said of it."""
+    ref, deg = pair()
+    want = in_python(kudio.siib, ref, deg, 16000)
+    by_python, ksg = [], _siib._ksg
+    monkeypatch.setattr(_siib, '_ksg', lambda u, v, k: by_python.append(k) or ksg(u, v, k))
+    _cannot('not installed', tmp_path, monkeypatch)
+    with caplog.at_level(logging.DEBUG, logger='kudio._fast'):
+        assert kudio.siib(ref, deg, 16000) == want
+    assert kudio.fast_info()['reason'] == 'not installed'
+    assert by_python == [4] * 420 and caplog.records == []
+
+
+def test_siib_starts_no_more_threads_than_it_has_channels(stand_in, monkeypatch):
+    """However many KUDIO_THREADS asks for: 2**64 would not go over to kudio-fast
+    as a number of threads at all."""
+    ref, deg = pair()
+    monkeypatch.setenv('KUDIO_THREADS', str(2 ** 64))
+    assert kudio.siib(ref, deg, 16000) == in_python(kudio.siib, ref, deg, 16000)
+    assert stand_in.calls == [('ksg_counts', (420, 463), 4, 420)]
+
+
+@pytest.mark.parametrize('word,error,said', [
+    ('require', kudio.DependencyError, r">=0\.3,<0\.4 .* 0\.2\.0 is installed"),
+    ('1', ValueError, r"^KUDIO_FAST='1': takes auto")])
+def test_score_looks_for_the_counts_before_it_works_out_a_metric(stand_in, monkeypatch, word,
+                                                                error, said):
+    """Beside a kudio-fast 0.2, as it reads KUDIO_THREADS: what would stop siib
+    stops score before anything is scored, and a score without siib does not look."""
+    monkeypatch.delattr(StandIn, 'ksg_counts')
+    monkeypatch.setattr(stand_in, '__version__', '0.2.0', raising=False)
+    monkeypatch.setenv('KUDIO_FAST', word)
+    ref, deg = clip(16000), clip(16000, seed=1)
+    with monkeypatch.context() as here:
+        here.setattr('kudio.core.evaluator._score_pair', lambda *a, **k: pytest.fail("it scored"))
+        for metrics in (['stoi', 'siib'], ['siib']):
+            with pytest.raises(error, match=said):
+                kudio.score(ref, deg, 16000, metrics)
+    assert list(kudio.score(ref, deg, 16000, ['stoi', 'si_sdr'])) == ['stoi', 'si_sdr']
 
 
 # --------------------------------------------------------------- the switch
@@ -807,7 +933,7 @@ def test_require_without_kudio_fast_stops_where_it_is_asked_for(tmp_path, monkey
     at the first call with a compiled loop. Calls with none, the quantile and
     the gate, run in Python as ever."""
     _cannot('not installed', tmp_path, monkeypatch)
-    with pytest.raises(kudio.DependencyError, match='with: pip install "kudio-fast>=0.2,<0.3"$'):
+    with pytest.raises(kudio.DependencyError, match='with: pip install "kudio-fast>=0.3,<0.4"$'):
         kudio.use_fast('require')
     assert kudio.fast_info()['mode'] == 'auto'
     monkeypatch.setenv('KUDIO_FAST', 'require')
@@ -824,12 +950,12 @@ def test_require_without_kudio_fast_stops_where_it_is_asked_for(tmp_path, monkey
 
 
 @pytest.mark.parametrize('reason,said,version', [
-    ('not installed', 'Install it with: pip install "kudio-fast>=0.2,<0.3"', None),
+    ('not installed', 'Install it with: pip install "kudio-fast>=0.3,<0.4"', None),
     ('no compiled module', 'the kudio-fast 0.2.0 installed is the build without compiled loops',
      '0.2.0'),
     ('does not import', 'importing it failed: RuntimeError: the loader said no', None),
-    ('other interface', "'kudio-fast' >=0.2,<0.3 is required for this feature, and 9.0 is "
-                        'installed. Install it with: pip install "kudio-fast>=0.2,<0.3"', '9.0'),
+    ('other interface', "'kudio-fast' >=0.3,<0.4 is required for this feature, and 9.0 is "
+                        'installed. Install it with: pip install "kudio-fast>=0.3,<0.4"', '9.0'),
 ])
 def test_require_stops_for_each_reason_kudio_fast_cannot_be_used(tmp_path, monkeypatch, reason,
                                                                  said, version):
@@ -1143,6 +1269,38 @@ def test_with_kudio_fast_f0_is_the_same(monkeypatch, y, sr, kwargs, frames, reac
     assert same_pitch(pitch(y, sr, **kwargs), want) and len(want[0]) == frames
     assert _yin.states(sr, kwargs.get('fmin', 65.0), kwargs.get('fmax', 400.0),
                        kwargs.get('hop_length', sr // 100))[1] == reach
+
+
+@pytest.mark.skipif(not hasattr(REAL, 'ksg_counts'), reason=WHY_NOT or "kudio-fast is too old")
+@pytest.mark.parametrize('n', [87401, 96000, 320000], ids=['the shortest', '6 s', '20 s'])
+def test_with_kudio_fast_siib_is_the_same_on_any_number_of_threads(monkeypatch, n):
+    """To the bit, on 1 to 4 threads; and siib_gauss, which hands nothing over."""
+    monkeypatch.setattr(_fast, '_module', REAL)
+    ref, deg = pair(n)
+    want = in_python(kudio.siib, ref, deg, 16000)
+    for threads in ('1', '2', '3', '4'):
+        monkeypatch.setenv('KUDIO_THREADS', threads)
+        assert kudio.siib(ref, deg, 16000) == want
+    assert kudio.siib_gauss(ref, deg, 16000) == in_python(kudio.siib_gauss, ref, deg, 16000)
+
+
+@pytest.mark.skipif(not hasattr(REAL, 'ksg_counts'), reason=WHY_NOT or "kudio-fast is too old")
+def test_with_kudio_fast_a_channel_it_finds_a_tie_in_is_counted_in_python(monkeypatch):
+    """It finds none in siib's own channels, which are dithered; told there are
+    three, kudio counts those and the score is still Python's."""
+    monkeypatch.setattr(_fast, '_module', REAL)
+    ref, deg = pair()
+    want = in_python(kudio.siib, ref, deg, 16000)
+    found, counts = [], REAL.ksg_counts
+
+    def watched(*given):
+        out = counts(*given)
+        found.append(bool(out[2].any()))
+        return out
+    monkeypatch.setattr(REAL, 'ksg_counts', watched)
+    assert kudio.siib(ref, deg, 16000) == want and found == [False]
+    monkeypatch.setattr(REAL, 'ksg_counts', tied_in(counts, [0, 7, 419], []))
+    assert kudio.siib(ref, deg, 16000) == want
 
 
 @needs_kudio_fast

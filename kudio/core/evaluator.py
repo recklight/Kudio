@@ -917,9 +917,12 @@ def score(ref: np.ndarray, deg: np.ndarray, sr: int,
         for m in names:
             if m in _BACKEND and not _has_module(_BACKEND[m][0]):
                 raise DependencyError(*_BACKEND[m])
-    if 'ncm' in names:
+    if 'ncm' in names or 'siib' in names:
         from kudio._threads import told
         told()                      # before anything is worked out, not after the rest
+    if 'siib' in names:
+        from kudio import _fast
+        _fast.kernel('ksg_counts')  # and what KUDIO_FAST would stop siib at
     return _score_pair(ref, deg, sr, names, pesq_mode, pesq_scale)
 
 

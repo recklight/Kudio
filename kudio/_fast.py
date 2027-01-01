@@ -7,7 +7,8 @@ for the parts of the enhancement that go frame by frame: the noise trackers,
 the decision-directed gain rules, spectral subtraction, the frames of
 :class:`~kudio.StreamEnhancer` and those of :func:`~kudio.trad_enhance`. It has
 the edit distance behind :func:`~kudio.wer` and :func:`~kudio.cer`, the pooling
-behind :func:`~kudio.min_cllr` and the search behind :func:`~kudio.f0` as well.
+behind :func:`~kudio.min_cllr`, the search behind :func:`~kudio.f0` and, from 0.3
+on, the neighbour counts behind :func:`~kudio.siib` as well.
 The extra asks for it only for CPython on Windows x64 and on Linux x86_64 and
 aarch64, where it has wheels. kudio checks what it is given first, as it does
 without it, and only then hands the loop over, so it refuses the same things with
@@ -17,7 +18,7 @@ the same messages.
 ``require``, and :func:`~kudio.fast_info` says which is in force and whether
 kudio-fast can be used. :func:`~kudio.spectral_enhance`,
 :func:`~kudio.estimate_noise_psd`, :func:`~kudio.trad_enhance`, the four
-functions of the error rates, min_cllr and f0 look on every call; a
+functions of the error rates, min_cllr, f0 and siib look on every call; a
 StreamEnhancer when it is made and on ``reset()``. A copy or a pickle read back
 is not made: it keeps the loops of the stream it was taken from until its own
 ``reset()``.
@@ -38,7 +39,10 @@ Either way an output sample is at most one float32 ulp off, apart from
 rounding noise under 1e-15 of the clip's peak; ``docs/validation.md`` has the
 comparison. The error counts and what min_cllr pools are whole numbers, and the
 same. The search of f0 adds and compares as numpy does, so the pitch, the voicing
-and the probability are kudio's to the bit.
+and the probability are kudio's to the bit. So is siib: its counts are whole
+numbers, and the same, and a channel in which cKDTree could have picked either of
+two neighbours as far as each other is counted in Python under every mode, the
+same as without kudio-fast.
 """
 from __future__ import annotations
 
@@ -56,7 +60,7 @@ log = logging.getLogger(__name__)
 API = 1
 #: The versions [fast] takes, for the install hint: without them pip would bring
 #: the newest, whose interface this kudio may not know.
-VERSIONS = '>=0.2,<0.3'
+VERSIONS = '>=0.3,<0.4'
 
 _MODES = ('auto', 'off', 'require')
 _UNSET = object()
@@ -79,11 +83,15 @@ def use_fast(mode: Optional[str]) -> Optional[str]:
     a call kudio-fast would not run as kudio does, one given a setting as a
     numpy scalar say. What has no compiled loop, the quantile noise estimate,
     the gains of ``'spectral_gate'`` and everything that is not the enhancement,
-    the error rates, min_cllr or f0, runs in Python under every mode, and so do
-    pairs of transcripts with a single token left to align on one side, which
+    the error rates, min_cllr, f0 or siib, runs in Python under every mode, and so
+    do pairs of transcripts with a single token left to align on one side, which
     Python counts just as fast. So does ``update()`` called directly on a tracker
     from ``make_noise_tracker()`` or on a ``DecisionDirected``: kudio-fast takes
-    over the loop over the frames, not these classes. ``None`` hands the choice
+    over the loop over the frames, not these classes. A channel of siib in which
+    kudio-fast finds a point's k-th and (k+1)-th nearest others as far from it as
+    each other is counted in Python under every mode as well, under ``'require'``
+    without an error: the counts there depend on which of the two cKDTree keeps.
+    ``None`` hands the choice
     back to ``KUDIO_FAST``. A copy of a :class:`~kudio.StreamEnhancer`, or one
     read back from a pickle, keeps the loops it had until its own ``reset()``,
     whatever the mode; its ``backend`` says which.
@@ -165,8 +173,8 @@ def kernel(name: str):
     """The function *name* of kudio_fast, or None for Python: where kernels()
     gives None, and beside a kudio-fast of this interface from before it had
     that function. It is good for everything it does have, so auto says nothing
-    of it; under require it is a DependencyError. Every function asked for by
-    name came with 0.2."""
+    of it; under require it is a DependencyError. edit_cost, pool_blocks and
+    search_pitch came with 0.2, ksg_counts with 0.3."""
     module = kernels()
     found = getattr(module, name, None)
     if found is None and module is not None and _mode() == 'require':

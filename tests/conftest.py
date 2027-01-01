@@ -236,10 +236,11 @@ def _fast_required():
         found = _fast._missing[1]
         raise pytest.UsageError(f"KUDIO_REQUIRE_FAST=1, and kudio-fast is not used: "
                                 f"{info['reason']}" + (f" ({found})" if found else ""))
-    for loop in ("edit_cost", "pool_blocks", "search_pitch"):
+    for loop, since in (("edit_cost", "0.2"), ("pool_blocks", "0.2"), ("search_pitch", "0.2"),
+                        ("ksg_counts", "0.3")):
         if not hasattr(_fast._loaded(), loop):
             raise pytest.UsageError(f"KUDIO_REQUIRE_FAST=1, and the kudio-fast {info['version']} "
-                                    f"installed has no {loop}; 0.2 has")
+                                    f"installed has no {loop}; {since} has")
 
 
 @pytest.fixture(scope="session")

@@ -329,11 +329,14 @@ holds on to what it worked out for a length; under 1.18.1 it does not.
 
 [`siib`][kudio.core.siib.siib] and [`siib_gauss`][kudio.core.siib.siib_gauss]
 score the information clean speech and output share, in bits per
-second,[^vkh18a] with the Kraskov estimator[^ksg04] or, 25 times faster, a
-Gaussian channel,[^vkh18b] as SIIB.m and SIIB_Gauss.m do. A copy scores the
+second,[^vkh18a] with the Kraskov estimator[^ksg04] or, 25 times faster where there is
+no kudio-fast, a Gaussian channel,[^vkh18b] as SIIB.m and SIIB_Gauss.m do. A copy scores the
 ceiling, 1335.76 bit/s. They need 5.4626 s of speech at the least, 87401
 samples at 16 kHz (20 s by the authors' advice), hear level, need the pair lined up, and take other rates to
-16 kHz first, so give the rate with the score.
+16 kHz first, so give the rate with the score. With kudio-fast 0.3 or later
+installed, the neighbour counts of `siib` run compiled on as many threads as
+`KUDIO_THREADS` gives, to the same score: a recording of 30 s is done 1.9 times as
+fast on one thread and 4.3 times on four, one of two minutes 2.3 and 6.9 times.
 
 ## Several sources: SI-SDRi, PIT and BSS Eval
 

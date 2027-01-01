@@ -417,7 +417,10 @@ STOI 和 ESTOI 都查，也做出上表那兩列呼叫 20 次的配對；它先�
 
 這一節講的是增強。kudio-fast 也有 `wer` 和 `cer` 的編輯距離，那從頭到尾都是整數，兩個套件的測試都
 要求次數和 kudio 的相等。`min_cllr` 的區塊合併也是整數，測試要求區塊相等，算出來的值逐位元相同。`f0` 的
-搜尋是 float64 的加法和比大小，順序照 numpy，測試要求音高、有聲無聲的判斷和機率都逐位元相同。
+搜尋是 float64 的加法和比大小，順序照 numpy，測試要求音高、有聲無聲的判斷和機率都逐位元相同。`siib`
+的近鄰計數也是整數，用它們算出的分數，開幾個執行緒都逐位元相同。一個通道裡某個點的第 k 和第 k+1 近的其他點
+一樣遠時，計數要看 cKDTree 留下哪一個，那是它建的樹決定的；kudio-fast 會把這種通道標出來，由 kudio 用
+Python 算。siib 加了抖動，這種情況很少：我試過的語音、正弦波和重複的片段都沒有遇到。
 
 裝了 [kudio-fast](https://pypi.org/project/kudio-fast/)，雜訊追蹤器、decision-directed 規則、
 `specsub`、`multiband`、`StreamEnhancer` 和 `trad_enhance` 的迴圈就改用編譯版跑

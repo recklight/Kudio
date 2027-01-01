@@ -1491,9 +1491,12 @@ def _score_dataset(deg, reference, baseline, metrics, sr, pesq_mode, pesq_scale,
     else:
         names = asked
     _installed(names)
-    if 'srmr' in names or 'ncm' in names:
+    if 'srmr' in names or 'ncm' in names or 'siib' in names:
         from kudio._threads import told
         told()                      # a number that is none would fail every item the same way
+    if 'siib' in names:
+        from kudio import _fast
+        _fast.kernel('ksg_counts')  # and so would what KUDIO_FAST stops siib at
 
     models: Dict[str, str] = {}
     if 'dnsmos' in names or 'dnsmos_p808' in names:

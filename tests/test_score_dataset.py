@@ -5,6 +5,7 @@ import csv
 import json
 import re
 import sys
+import types
 import warnings
 
 import numpy as np
@@ -628,7 +629,7 @@ def test_the_blas_variables_are_set_only_while_the_workers_start(testset, monkey
     assert during == [(True, set())]
 
 
-@pytest.mark.parametrize("metric", ["srmr", "ncm"])
+@pytest.mark.parametrize("metric", ["srmr", "ncm", "siib"])
 def test_a_KUDIO_THREADS_that_is_no_number_is_refused_before_the_first_item(
         testset, monkeypatch, metric):
     clean, _, enhanced = testset
@@ -639,6 +640,28 @@ def test_a_KUDIO_THREADS_that_is_no_number_is_refused_before_the_first_item(
     monkeypatch.undo()
     monkeypatch.setenv("KUDIO_THREADS", "two")              # nothing else reads it
     assert _quiet(deg=enhanced, reference=clean, metrics=["snr"]).summary[0].n == 20
+
+
+@pytest.mark.parametrize("word,error,said", [
+    ("require", kudio.DependencyError, r"0\.2\.0 is installed"),
+    ("1", ValueError, r"^KUDIO_FAST='1': takes auto")])
+def test_a_KUDIO_FAST_siib_would_stop_at_is_refused_before_the_first_item(
+        testset, monkeypatch, word, error, said):
+    """Beside a kudio-fast 0.2, which has no counts for siib, under require, or
+    with a word that is none of the modes."""
+    clean, _, enhanced = testset
+    old = types.ModuleType("kudio_fast")
+    old.__version__ = "0.2.0"
+    monkeypatch.setattr("kudio._fast._module", old)
+    monkeypatch.setattr("kudio._fast._given", None)
+    monkeypatch.setenv("KUDIO_FAST", word)
+    monkeypatch.setattr("kudio.core.dataset_score._run", lambda *a: pytest.fail("it scored"))
+    with pytest.raises(error, match=said):
+        kudio.score_dataset(deg=enhanced, reference=clean, metrics=["siib", "snr"])
+    monkeypatch.undo()
+    monkeypatch.setenv("KUDIO_FAST", word)                  # nothing else looks
+    assert _quiet(deg=enhanced, reference=clean,
+                  metrics=["snr", "siib_gauss"]).summary[0].n == 20
 
 
 @pytest.mark.skipif(not _has_module("pesq"), reason="needs the pesq package")

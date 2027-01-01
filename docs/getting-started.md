@@ -27,7 +27,7 @@ pip install "kudio[audio,viz]"
 |---|---|---|
 | `audio` | sounddevice | [`record`][kudio.core.stream.record], [`StreamRecorder`][kudio.core.stream.StreamRecorder], [`play_audio`][kudio.core.stream.play_audio], [`list_devices`][kudio.util.check.list_devices]; on Linux it needs the system's PortAudio, `libportaudio2` on Debian and Ubuntu |
 | `pesq` | pesq | PESQ (ITU-T P.862 and P.862.2), also inside [`composite`][kudio.core.quality.composite]; PyPI has it as source only, so it needs a C compiler, the MSVC Build Tools on Windows |
-| `fast` | kudio-fast | compiled loops for the noise trackers, the decision-directed rules, `specsub` and `multiband`, [`StreamEnhancer`][kudio.enhance.streaming.StreamEnhancer], [`trad_enhance`][kudio.enhance.traditional.trad_enhance], the edit distance of [`wer`][kudio.core.wer.wer] and [`cer`][kudio.core.wer.cer], the pooling of [`min_cllr`][kudio.core.verification.min_cllr] and the search of [`f0`][kudio.core.pitch.f0] ([Denoising](guide/enhancement.md#compiled-loops)); installed for CPython on Windows x64 and on x86_64 and arm64 Linux; elsewhere, macOS included, the extra adds nothing, and kudio runs its own Python. There is no wheel for Alpine and other musl Linux, for a 32-bit Python on 64-bit Windows or Linux, nor for the free-threaded CPython 3.14, and there it needs Rust to build |
+| `fast` | kudio-fast | compiled loops for the noise trackers, the decision-directed rules, `specsub` and `multiband`, [`StreamEnhancer`][kudio.enhance.streaming.StreamEnhancer], [`trad_enhance`][kudio.enhance.traditional.trad_enhance], the edit distance of [`wer`][kudio.core.wer.wer] and [`cer`][kudio.core.wer.cer], the pooling of [`min_cllr`][kudio.core.verification.min_cllr], the search of [`f0`][kudio.core.pitch.f0] and the neighbour counts of [`siib`][kudio.core.siib.siib] ([Denoising](guide/enhancement.md#compiled-loops)); installed for CPython on Windows x64 and on x86_64 and arm64 Linux; elsewhere, macOS included, the extra adds nothing, and kudio runs its own Python. There is no wheel for Alpine and other musl Linux, for a 32-bit Python on 64-bit Windows or Linux, nor for the free-threaded CPython 3.14, and there it needs Rust to build |
 | `dnsmos` | onnxruntime | [`dnsmos`][kudio.core.dnsmos.dnsmos] and [`dnsmos_p808`][kudio.core.dnsmos.dnsmos_p808]; the weights are Microsoft's, so clone the DNS-Challenge repository and pass its DNSMOS folder as `model_dir=`, or set `KUDIO_DNSMOS_DIR` |
 | `viz` | matplotlib | the plotting helpers in [`kudio.util.visual`][kudio.util.visual] |
 | `data` | pandas, openpyxl | [`AudioEvaluate.get_df`][kudio.core.evaluator.AudioEvaluate.get_df], [`per_file`][kudio.core.evaluator.AudioEvaluate.per_file], [`data2xlsx`][kudio.util.conv.data2xlsx] |
@@ -274,15 +274,18 @@ raised it.
 
 [`srmr`][kudio.core.srmr.srmr] and [`ncm`][kudio.core.intelligibility.ncm] work
 on several of their bands at once, each on a thread, and score the same to the
-bit on any number of them. The environment variable `KUDIO_THREADS` is the most
-threads one such call takes, a whole number from 1. Anything else is a
-`ValueError` from `srmr` and `ncm` themselves and, where either is asked for, from
-`score` and `score_dataset` before they work anything out. Not set, a call takes
+bit on any number of them. So does [`siib`][kudio.core.siib.siib] with its
+channels, where kudio-fast 0.3 or later is installed. The environment variable
+`KUDIO_THREADS` is the most threads one such call takes, a whole number from 1.
+Anything else is a `ValueError` from `srmr`, `ncm` and `siib` themselves, `siib`
+with kudio-fast or without, and, where one of them is asked for, from `score` and
+`score_dataset` before they work anything out. Not set, a call takes
 four, or as many as there are CPUs for the process where those are fewer, and
 fewer again for a long clip, so that the threads past the first take about 1 GB
 between them at the most: at 16 kHz, four up to 144 s, three up to 217 s, two up
 to 434 s and one from there on. A number you set is taken whatever the length, and
-the docstring of `srmr` says what a long clip then needs.
+the docstring of `srmr` says what a long clip then needs. The threads of `siib`
+hold next to nothing of their own, and it takes its four at any length.
 
 It does not reach the threads of numpy's BLAS library, which go by
 `OPENBLAS_NUM_THREADS`, `OMP_NUM_THREADS` or whatever that library reads, nor the
