@@ -6,7 +6,7 @@ type: software
 authors:
   - alias: "RL"
 version: "5.5.0"
-date-released: ""
+date-released: "2027-01-02"
 # the concept DOI, which Zenodo points at the newest release
 doi: "10.5281/zenodo.24219274"
 license: MIT
